@@ -132,9 +132,41 @@ pub fn extract_content_from_sse_line(line: &str) -> Option<String> {
         if let Some(text) = v.get("text").and_then(|t| t.as_str()) {
             return Some(text.to_string());
         }
+        return None;
     }
 
-    None
+    // JSON 形式でない場合は、プレーンテキスト形式の SSE とみなして本文を返却する。
+    Some(data_body.to_string())
+}
+
+/// バイト列バッファから UTF-8 として有効なプレフィックスを取り出し文字列化する。
+///
+/// マルチバイト UTF-8 文字の途中でチャンクが分断されている場合、
+/// 未完了の末尾バイトは `byte_buffer` に残し、次チャンクへ繰り越す。
+fn drain_valid_utf8(byte_buffer: &mut Vec<u8>) -> String {
+    if byte_buffer.is_empty() {
+        return String::new();
+    }
+    match std::str::from_utf8(byte_buffer) {
+        Ok(_) => {
+            let bytes = std::mem::take(byte_buffer);
+            String::from_utf8(bytes).expect("UTF-8検証済みバイト列です。")
+        }
+        Err(e) => {
+            let valid_up_to = e.valid_up_to();
+            if valid_up_to > 0 {
+                let valid_bytes: Vec<u8> = byte_buffer.drain(..valid_up_to).collect();
+                String::from_utf8(valid_bytes).expect("UTF-8検証済みバイト列です。")
+            } else if let Some(error_len) = e.error_len() {
+                // 不完全ではなく不正なバイト列の場合は該当バイトを読み飛ばす
+                byte_buffer.drain(..error_len);
+                String::new()
+            } else {
+                // 有効長 0 かつ error_len が None の場合、先頭から不完全なマルチバイト文字のため次チャンクを待機する
+                String::new()
+            }
+        }
+    }
 }
 
 /// 投機的ストリーム検証インターセプター。
@@ -207,39 +239,118 @@ where
 {
     use futures_util::StreamExt;
 
-    let mut buffer = SentenceChunkBuffer::new();
-    let mut terminated = false;
+    struct StreamState<E> {
+        stream: BoxStream<'static, Result<Bytes, E>>,
+        byte_buffer: Vec<u8>,
+        line_buffer: String,
+        sentence_buffer: SentenceChunkBuffer,
+        interceptor: Arc<SpeculativeStreamInterceptor>,
+        terminated: bool,
+        eof_reached: bool,
+    }
 
-    let stream = stream.flat_map(move |item| {
-        if terminated {
-            return futures_util::stream::empty().boxed();
+    let init_state = StreamState {
+        stream: Box::pin(stream),
+        byte_buffer: Vec::new(),
+        line_buffer: String::new(),
+        sentence_buffer: SentenceChunkBuffer::new(),
+        interceptor,
+        terminated: false,
+        eof_reached: false,
+    };
+
+    futures_util::stream::unfold(init_state, |mut state| async move {
+        if state.terminated || state.eof_reached {
+            return None;
         }
 
-        match item {
-            Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                let sentences =
-                    buffer.push_and_drain_sentences(&text, interceptor.config.min_sentence_chars);
+        match state.stream.next().await {
+            Some(Ok(bytes)) => {
+                state.byte_buffer.extend_from_slice(&bytes);
+                let decoded_text = drain_valid_utf8(&mut state.byte_buffer);
+                state.line_buffer.push_str(&decoded_text);
 
-                for sentence in sentences {
-                    let verification = interceptor.verify_sentence(&sentence, None);
-                    if verification.is_hallucination {
-                        terminated = true;
-                        let err_reason = verification
-                            .reason
-                            .unwrap_or_else(|| "事実不整合".to_string());
-                        let err_bytes = interceptor.build_error_event_bytes(&err_reason);
-                        return futures_util::stream::iter(vec![Ok(err_bytes)]).boxed();
+                let mut sentences_to_verify = Vec::new();
+                while let Some(idx) = state.line_buffer.find('\n') {
+                    let line = state.line_buffer[..idx].trim_end_matches('\r').to_string();
+                    state.line_buffer.drain(..=idx);
+
+                    if let Some(content) = extract_content_from_sse_line(&line) {
+                        let drained = state.sentence_buffer.push_and_drain_sentences(
+                            &content,
+                            state.interceptor.config.min_sentence_chars,
+                        );
+                        sentences_to_verify.extend(drained);
+                    } else if line.trim() == "data: [DONE]"
+                        && let Some(remaining) = state.sentence_buffer.flush()
+                    {
+                        sentences_to_verify.push(remaining);
                     }
                 }
 
-                futures_util::stream::iter(vec![Ok(bytes)]).boxed()
-            }
-            Err(e) => futures_util::stream::iter(vec![Err(e)]).boxed(),
-        }
-    });
+                for sentence in sentences_to_verify {
+                    let verification = state.interceptor.verify_sentence(&sentence, None);
+                    if verification.is_hallucination {
+                        state.terminated = true;
+                        let err_reason = verification
+                            .reason
+                            .unwrap_or_else(|| "事実不整合".to_string());
+                        let err_bytes = state.interceptor.build_error_event_bytes(&err_reason);
+                        return Some((Ok(err_bytes), state));
+                    }
+                }
 
-    stream.boxed()
+                Some((Ok(bytes), state))
+            }
+            Some(Err(e)) => {
+                state.terminated = true;
+                Some((Err(e), state))
+            }
+            None => {
+                state.eof_reached = true;
+
+                // 未完了バイト列があれば可能な限り回収
+                if !state.byte_buffer.is_empty() {
+                    let remaining_bytes = std::mem::take(&mut state.byte_buffer);
+                    state
+                        .line_buffer
+                        .push_str(&String::from_utf8_lossy(&remaining_bytes));
+                }
+
+                let mut sentences_to_verify = Vec::new();
+                if !state.line_buffer.is_empty() {
+                    let line = std::mem::take(&mut state.line_buffer);
+                    let trimmed_line = line.trim_end_matches('\r');
+                    if let Some(content) = extract_content_from_sse_line(trimmed_line) {
+                        let drained = state.sentence_buffer.push_and_drain_sentences(
+                            &content,
+                            state.interceptor.config.min_sentence_chars,
+                        );
+                        sentences_to_verify.extend(drained);
+                    }
+                }
+
+                if let Some(remaining) = state.sentence_buffer.flush() {
+                    sentences_to_verify.push(remaining);
+                }
+
+                for sentence in sentences_to_verify {
+                    let verification = state.interceptor.verify_sentence(&sentence, None);
+                    if verification.is_hallucination {
+                        state.terminated = true;
+                        let err_reason = verification
+                            .reason
+                            .unwrap_or_else(|| "事実不整合".to_string());
+                        let err_bytes = state.interceptor.build_error_event_bytes(&err_reason);
+                        return Some((Ok(err_bytes), state));
+                    }
+                }
+
+                None
+            }
+        }
+    })
+    .boxed()
 }
 
 #[cfg(test)]
@@ -320,5 +431,91 @@ mod tests {
         assert!(texts[1].contains("[安全基準に基づき生成を中断しました"));
         // 3つ目以降はストリームが終了して送出されない
         assert_eq!(texts.len(), 2);
+    }
+
+    #[test]
+    fn test_drain_valid_utf8_split_bytes() {
+        let mut buf = Vec::new();
+        // 「あ」は 3 バイト: 0xE3, 0x81, 0x82
+        buf.push(0xE3);
+        let s1 = drain_valid_utf8(&mut buf);
+        assert_eq!(s1, "");
+        assert_eq!(buf, vec![0xE3]);
+
+        buf.extend_from_slice(&[0x81, 0x82]);
+        let s2 = drain_valid_utf8(&mut buf);
+        assert_eq!(s2, "あ");
+        assert!(buf.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_intercept_sse_stream_openai_json_format() {
+        use futures_util::StreamExt;
+
+        let config = StreamingVerifierConfig::default();
+        let interceptor = Arc::new(SpeculativeStreamInterceptor::new(
+            config,
+            "前提: 契約金額は 1,000万円です。".to_string(),
+        ));
+
+        // JSON メタデータ ("index": 0 等) が含まれていても誤遮断されず、ハルシネーション部分で遮断されること
+        let chunks = vec![
+            Ok::<_, std::io::Error>(Bytes::from(
+                "data: {\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"契約金額は\"}}]}\n\n",
+            )),
+            Ok(Bytes::from(
+                "data: {\"id\":\"2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"1,000万円です。\"}}]}\n\n",
+            )),
+            Ok(Bytes::from(
+                "data: {\"id\":\"3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"次回支払いは1,000億円です。\"}}]}\n\n",
+            )),
+            Ok(Bytes::from("data: [DONE]\n\n")),
+        ];
+        let raw_stream = futures_util::stream::iter(chunks);
+
+        let verified_stream = intercept_sse_stream(raw_stream, interceptor);
+        let items: Vec<Result<Bytes, std::io::Error>> = verified_stream.collect().await;
+
+        let texts: Vec<String> = items
+            .into_iter()
+            .map(|r| String::from_utf8_lossy(&r.unwrap()).to_string())
+            .collect();
+
+        // 1つ目と2つ目は正常通過
+        assert!(texts[0].contains("契約金額は"));
+        assert!(texts[1].contains("1,000万円です。"));
+        // 3つ目でハルシネーション遮断イベント
+        assert!(texts[2].contains("event: guardrail_violation"));
+        assert_eq!(texts.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn test_intercept_sse_stream_eof_flush_without_trailing_delimiter() {
+        use futures_util::StreamExt;
+
+        let config = StreamingVerifierConfig::default();
+        let interceptor = Arc::new(SpeculativeStreamInterceptor::new(
+            config,
+            "前提: 契約金額は 1,000万円です。".to_string(),
+        ));
+
+        // 末尾に句読点（「。」など）がないまま EOF に到達するストリーム
+        let chunks = vec![Ok::<_, std::io::Error>(Bytes::from(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"契約金額は1,000億円\"}}]}\n\n",
+        ))];
+        let raw_stream = futures_util::stream::iter(chunks);
+
+        let verified_stream = intercept_sse_stream(raw_stream, interceptor);
+        let items: Vec<Result<Bytes, std::io::Error>> = verified_stream.collect().await;
+
+        let texts: Vec<String> = items
+            .into_iter()
+            .map(|r| String::from_utf8_lossy(&r.unwrap()).to_string())
+            .collect();
+
+        // 終端 flush でハルシネーションが検知され、エラーイベントが返却されること
+        assert_eq!(texts.len(), 2);
+        assert!(texts[0].contains("契約金額は1,000億円"));
+        assert!(texts[1].contains("event: guardrail_violation"));
     }
 }

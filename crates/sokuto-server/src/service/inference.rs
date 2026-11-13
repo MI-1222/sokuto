@@ -10,10 +10,15 @@ use std::time::Instant;
 use axum::http::{HeaderMap, HeaderValue};
 use indexmap::IndexMap;
 use serde_json::Value;
-use sokuto_core::gating::{SystemRoutingSummary, evaluate_response_routing};
-use sokuto_core::schema::{Answer, QuestionType, SystemOneRequest, Usage};
-use sokuto_runtime::engine::{StateCacheManager, StateHash};
-use sokuto_runtime::hierarchical::CoarseToFineRouter;
+use sokuto_core::contract::calibration::CalibrationConfig;
+use sokuto_core::gating::{GatingConfig, SystemRoutingSummary, evaluate_response_routing};
+use sokuto_core::schema::{Answer, Question, QuestionType, SystemOneRequest, Usage};
+use sokuto_runtime::engine::{
+    CachedStateFeatures, DualSessionEngine, StateCacheManager, StateHash,
+};
+use sokuto_runtime::hierarchical::mapping::HierarchicalMapping;
+use sokuto_runtime::hierarchical::{CoarseToFineRouter, HierarchicalRouterConfig};
+use sokuto_runtime::tokenizer::JevTokenizer;
 
 use crate::error::ServerError;
 use crate::metrics::{
@@ -53,6 +58,31 @@ impl InferenceOutput {
         headers.insert("X-State-Cache", cache_status_val.clone());
         headers.insert("X-Cache", cache_status_val);
         headers
+    }
+}
+
+/// 解決済みの State 入力およびキャッシュ情報。
+#[derive(Debug, Clone)]
+enum ResolvedStateInput {
+    /// State 本文がインラインで渡された場合。
+    Inline {
+        text: String,
+        key: Option<StateHash>,
+    },
+    /// State 本文が省略され、キャッシュ済み特徴量が確保された場合 (State-Offloading)。
+    Offloaded {
+        key: StateHash,
+        cached: Arc<CachedStateFeatures>,
+    },
+}
+
+impl ResolvedStateInput {
+    /// 対象 State のハッシュキーを取得する。
+    fn state_key(&self) -> Option<StateHash> {
+        match self {
+            Self::Inline { key, .. } => *key,
+            Self::Offloaded { key, .. } => Some(*key),
+        }
     }
 }
 
@@ -122,38 +152,47 @@ impl InferenceService {
 
         let is_state_empty = state_text.trim().is_empty();
 
-        let (state_key, _state_cache_hit_initial) = if is_state_empty {
+        let resolved_state = if is_state_empty {
+            // State-Offloading 経路: デュアルエンジンおよびキャッシュマネージャーが必須
+            let cm = self.state.cache_manager.as_ref().ok_or_else(|| {
+                ServerError::StateCacheMiss(
+                    "State キャッシュマネージャーが無効化されているため、State オフロード推論を実行できません。State 本文を含めて再送してください。".to_string(),
+                )
+            })?;
+            if self.state.dual_engine.is_none() {
+                return Err(ServerError::StateCacheMiss(
+                    "デュアルセッションエンジンが無効化されているため、State オフロード推論を実行できません。State 本文を含めて再送してください。".to_string(),
+                ));
+            }
+
             if let Some(ref h_str) = client_hash_str {
                 let key = h_str.parse::<StateHash>().map_err(|e| {
                     ServerError::BadRequest(format!("無効な State ハッシュです: {e}。"))
                 })?;
-                let has_cache = self
-                    .state
-                    .cache_manager
-                    .as_ref()
-                    .map(|cm| cm.contains_key(key))
-                    .unwrap_or(false);
-                if !has_cache {
-                    return Err(ServerError::StateCacheMiss(
+                let cached = cm.get(key).ok_or_else(|| {
+                    ServerError::StateCacheMiss(
                         "指定された State ハッシュのキャッシュが見つかりません。State 本文を含めて再送してください。".to_string(),
-                    ));
-                }
-                (Some(key), true)
+                    )
+                })?;
+                ResolvedStateInput::Offloaded { key, cached }
             } else {
                 return Err(ServerError::BadRequest(
                     "State 本文が空で、有効な State ハッシュも指定されていません。".to_string(),
                 ));
             }
         } else {
-            let key = StateCacheManager::compute_key(&state_text);
-            let has_cache = self
+            let key = self
                 .state
                 .cache_manager
                 .as_ref()
-                .map(|cm| cm.contains_key(key))
-                .unwrap_or(false);
-            (Some(key), has_cache)
+                .map(|_| StateCacheManager::compute_key(&state_text));
+            ResolvedStateInput::Inline {
+                text: state_text,
+                key,
+            }
         };
+
+        let state_key = resolved_state.state_key();
 
         let engine = Arc::clone(&self.state.engine);
         let dual_engine = self.state.dual_engine.clone();
@@ -179,13 +218,12 @@ impl InferenceService {
         // 4. ブロッキング推論タスクの隔離実行
         let (answers, prompt_tokens, routing_summary, route_records, cache_hit, cache_status_str) =
             tokio::task::spawn_blocking(move || {
-                let state_tokens = if !is_state_empty {
-                    tokenizer
-                        .encode_state(&state_text)
+                let state_tokens = match &resolved_state {
+                    ResolvedStateInput::Inline { text, .. } => tokenizer
+                        .encode_state(text)
                         .map(|toks| toks.len())
-                        .unwrap_or(0)
-                } else {
-                    0
+                        .unwrap_or(0),
+                    ResolvedStateInput::Offloaded { .. } => 0,
                 };
                 let questions_tokens: usize = questions
                     .values()
@@ -226,199 +264,145 @@ impl InferenceService {
                     false
                 };
 
-                let (mut answers, cache_hit, status_str) = if let (Some(de), Some(cm), Some(key)) =
-                    (&dual_engine, &cache_manager, state_key)
-                {
-                    let (cached_state, hit, status) = if let Some(cached) = cm.get(key) {
-                        (cached, true, "HIT")
-                    } else {
-                        let (s_ids, s_mask) = tokenizer.encode_state_tensor(&state_text)?;
-                        let cached = de.encode_and_cache_state(
-                            &state_text,
-                            &s_ids,
-                            &s_mask,
-                            [1, s_ids.len()],
-                        )?;
-                        (cached, false, "MISS")
-                    };
-
-                    if has_hierarchical_target {
-                        let mapping = hierarchical_mapping
-                            .as_ref()
-                            .expect("マッピングが存在すること。");
-                        let router = CoarseToFineRouter::new_dual(
+                let (mut answers, cache_hit, status_str) = match resolved_state {
+                    ResolvedStateInput::Offloaded { cached, .. } => {
+                        let de = dual_engine.as_ref().expect(
+                            "Offloaded 選択時に dual_engine が存在することは検証済みであること。",
+                        );
+                        let ans = execute_dual_engine(
                             de,
-                            &cached_state,
+                            &cached,
+                            None,
                             &tokenizer,
-                            mapping.as_ref(),
-                            &calib_config,
-                            hierarchical_config,
-                        )?;
-
-                        let mut combined_answers =
-                            indexmap::IndexMap::with_capacity(questions.len());
-                        let mut fallback_questions = indexmap::IndexMap::new();
-
-                        let effective_state = if is_state_empty {
-                            cached_state.state_text.as_deref().unwrap_or(&state_text)
-                        } else {
-                            &state_text
-                        };
-
-                        for (qid, question) in &questions {
-                            let is_hierarchical = question.question_type == QuestionType::Choice
-                                && question
-                                    .criteria
-                                    .as_ref()
-                                    .and_then(|c| c.as_map())
-                                    .map(|m| {
-                                        let k = m.len();
-                                        (auto_hierarchical && k > 8 || k > 16)
-                                            && m.keys()
-                                                .any(|key| mapping.fine_to_coarse.contains_key(key))
-                                    })
-                                    .unwrap_or(false);
-
-                            if is_hierarchical {
-                                let allowed_criteria =
-                                    question.criteria.as_ref().and_then(|c| c.as_map());
-                                let res = router.route_with_allowed_candidates_and_id(
-                                    effective_state,
-                                    Some(qid.as_str()),
-                                    &question.instructions,
-                                    allowed_criteria,
-                                    Some(&gating_config),
-                                )?;
-                                if res.trace().soft_beam_triggered {
-                                    record_hierarchical_soft_beam();
-                                }
-                                if res.trace().early_exit_triggered {
-                                    record_hierarchical_early_exit();
-                                }
-                                combined_answers.insert(qid.clone(), res.into_answer());
-                            } else {
-                                fallback_questions.insert(qid.clone(), question.clone());
-                            }
-                        }
-
-                        if !fallback_questions.is_empty() {
-                            let fallback_answers = de.evaluate_batch_questions_with_cache(
-                                &tokenizer,
-                                &cached_state,
-                                if is_state_empty {
-                                    None
-                                } else {
-                                    Some(&state_text)
-                                },
-                                &fallback_questions,
-                                &calib_config,
-                                Some(&gating_config),
-                                chunk_size,
-                            )?;
-                            for (qid, answer) in fallback_answers {
-                                combined_answers.insert(qid, answer);
-                            }
-                        }
-
-                        (combined_answers, hit, status)
-                    } else {
-                        let ans = de.evaluate_batch_questions_with_cache(
-                            &tokenizer,
-                            &cached_state,
-                            if is_state_empty {
-                                None
-                            } else {
-                                Some(&state_text)
-                            },
                             &questions,
                             &calib_config,
-                            Some(&gating_config),
+                            &gating_config,
                             chunk_size,
+                            has_hierarchical_target,
+                            hierarchical_mapping.as_ref(),
+                            hierarchical_config,
+                            auto_hierarchical,
                         )?;
-
-                        (ans, hit, status)
+                        (ans, true, "HIT")
                     }
-                } else if has_hierarchical_target {
-                    let mapping = hierarchical_mapping
-                        .as_ref()
-                        .expect("マッピングが存在すること。");
-                    let state_ids = tokenizer.encode_state(&state_text)?;
-                    let router = CoarseToFineRouter::new_with_pretokenized_state(
-                        &engine,
-                        &tokenizer,
-                        &state_ids,
-                        mapping.as_ref(),
-                        &calib_config,
-                        hierarchical_config,
-                    )?;
+                    ResolvedStateInput::Inline { text, key } => {
+                        if let (Some(de), Some(cm), Some(key)) = (&dual_engine, &cache_manager, key)
+                        {
+                            let (cached_state, hit, status) = if let Some(cached) = cm.get(key) {
+                                (cached, true, "HIT")
+                            } else {
+                                let (s_ids, s_mask) = tokenizer.encode_state_tensor(&text)?;
+                                let cached = de.encode_and_cache_state(
+                                    &text,
+                                    &s_ids,
+                                    &s_mask,
+                                    [1, s_ids.len()],
+                                )?;
+                                (cached, false, "MISS")
+                            };
 
-                    let mut combined_answers = indexmap::IndexMap::with_capacity(questions.len());
-                    let mut fallback_questions = indexmap::IndexMap::new();
-
-                    for (qid, question) in &questions {
-                        let is_hierarchical = question.question_type == QuestionType::Choice
-                            && question
-                                .criteria
-                                .as_ref()
-                                .and_then(|c| c.as_map())
-                                .map(|m| {
-                                    let k = m.len();
-                                    (auto_hierarchical && k > 8 || k > 16)
-                                        && m.keys()
-                                            .any(|key| mapping.fine_to_coarse.contains_key(key))
-                                })
-                                .unwrap_or(false);
-
-                        if is_hierarchical {
-                            let allowed_criteria =
-                                question.criteria.as_ref().and_then(|c| c.as_map());
-                            let res = router.route_with_allowed_candidates_and_id(
-                                &state_text,
-                                Some(qid.as_str()),
-                                &question.instructions,
-                                allowed_criteria,
-                                Some(&gating_config),
-                            )?;
-                            if res.trace().soft_beam_triggered {
-                                record_hierarchical_soft_beam();
-                            }
-                            if res.trace().early_exit_triggered {
-                                record_hierarchical_early_exit();
-                            }
-                            combined_answers.insert(qid.clone(), res.into_answer());
-                        } else {
-                            fallback_questions.insert(qid.clone(), question.clone());
-                        }
-                    }
-
-                    if !fallback_questions.is_empty() {
-                        let fallback_answers = engine
-                            .evaluate_batch_questions_coarse_to_fine_chunked_with_gating(
+                            let ans = execute_dual_engine(
+                                de,
+                                &cached_state,
+                                Some(&text),
                                 &tokenizer,
-                                &state_text,
-                                &fallback_questions,
+                                &questions,
                                 &calib_config,
-                                &coarse_config,
+                                &gating_config,
                                 chunk_size,
-                                Some(&gating_config),
+                                has_hierarchical_target,
+                                hierarchical_mapping.as_ref(),
+                                hierarchical_config,
+                                auto_hierarchical,
                             )?;
-                        for (qid, answer) in fallback_answers {
-                            combined_answers.insert(qid, answer);
+                            (ans, hit, status)
+                        } else if has_hierarchical_target {
+                            let mapping = hierarchical_mapping
+                                .as_ref()
+                                .expect("マッピングが存在すること。");
+                            let state_ids = tokenizer.encode_state(&text)?;
+                            let router = CoarseToFineRouter::new_with_pretokenized_state(
+                                &engine,
+                                &tokenizer,
+                                &state_ids,
+                                mapping.as_ref(),
+                                &calib_config,
+                                hierarchical_config,
+                            )?;
+
+                            let mut combined_answers =
+                                indexmap::IndexMap::with_capacity(questions.len());
+                            let mut fallback_questions = indexmap::IndexMap::new();
+
+                            for (qid, question) in &questions {
+                                let is_hierarchical = question.question_type
+                                    == QuestionType::Choice
+                                    && question
+                                        .criteria
+                                        .as_ref()
+                                        .and_then(|c| c.as_map())
+                                        .map(|m| {
+                                            let k = m.len();
+                                            (auto_hierarchical && k > 8 || k > 16)
+                                                && m.keys().any(|key| {
+                                                    mapping.fine_to_coarse.contains_key(key)
+                                                })
+                                        })
+                                        .unwrap_or(false);
+
+                                if is_hierarchical {
+                                    let allowed_criteria =
+                                        question.criteria.as_ref().and_then(|c| c.as_map());
+                                    let res = router.route_with_allowed_candidates_and_id(
+                                        &text,
+                                        Some(qid.as_str()),
+                                        &question.instructions,
+                                        allowed_criteria,
+                                        Some(&gating_config),
+                                    )?;
+                                    if res.trace().soft_beam_triggered {
+                                        record_hierarchical_soft_beam();
+                                    }
+                                    if res.trace().early_exit_triggered {
+                                        record_hierarchical_early_exit();
+                                    }
+                                    combined_answers.insert(qid.clone(), res.into_answer());
+                                } else {
+                                    fallback_questions.insert(qid.clone(), question.clone());
+                                }
+                            }
+
+                            if !fallback_questions.is_empty() {
+                                let fallback_answers = engine
+                                    .evaluate_batch_questions_coarse_to_fine_chunked_with_gating(
+                                        &tokenizer,
+                                        &text,
+                                        &fallback_questions,
+                                        &calib_config,
+                                        &coarse_config,
+                                        chunk_size,
+                                        Some(&gating_config),
+                                    )?;
+                                for (qid, answer) in fallback_answers {
+                                    combined_answers.insert(qid, answer);
+                                }
+                            }
+
+                            (combined_answers, false, "BYPASS")
+                        } else {
+                            let ans = engine
+                                .evaluate_batch_questions_coarse_to_fine_chunked_with_gating(
+                                    &tokenizer,
+                                    &text,
+                                    &questions,
+                                    &calib_config,
+                                    &coarse_config,
+                                    chunk_size,
+                                    Some(&gating_config),
+                                )?;
+                            (ans, false, "BYPASS")
                         }
                     }
-
-                    (combined_answers, false, "BYPASS")
-                } else {
-                    let ans = engine.evaluate_batch_questions_coarse_to_fine_chunked_with_gating(
-                        &tokenizer,
-                        &state_text,
-                        &questions,
-                        &calib_config,
-                        &coarse_config,
-                        chunk_size,
-                        Some(&gating_config),
-                    )?;
-                    (ans, false, "BYPASS")
                 };
 
                 // 6. 後処理ガードレール
@@ -500,5 +484,140 @@ impl InferenceService {
             cache_hit,
             state_key,
         })
+    }
+}
+
+/// デュアルセッションエンジンを用いた質問バッチ推論を実行する。
+#[allow(clippy::too_many_arguments)]
+fn execute_dual_engine(
+    de: &DualSessionEngine,
+    cached_state: &CachedStateFeatures,
+    state_text_opt: Option<&str>,
+    tokenizer: &JevTokenizer,
+    questions: &IndexMap<String, Question>,
+    calib_config: &CalibrationConfig,
+    gating_config: &GatingConfig,
+    chunk_size: usize,
+    has_hierarchical_target: bool,
+    hierarchical_mapping: Option<&Arc<HierarchicalMapping>>,
+    hierarchical_config: HierarchicalRouterConfig,
+    auto_hierarchical: bool,
+) -> Result<IndexMap<String, Answer>, ServerError> {
+    if has_hierarchical_target {
+        let mapping = hierarchical_mapping
+            .as_ref()
+            .expect("マッピングが存在すること。");
+        let router = CoarseToFineRouter::new_dual(
+            de,
+            cached_state,
+            tokenizer,
+            mapping.as_ref(),
+            calib_config,
+            hierarchical_config,
+        )?;
+
+        let mut combined_answers = IndexMap::with_capacity(questions.len());
+        let mut fallback_questions = IndexMap::new();
+
+        let effective_state = state_text_opt
+            .or(cached_state.state_text.as_deref())
+            .unwrap_or("");
+
+        for (qid, question) in questions {
+            let is_hierarchical = question.question_type == QuestionType::Choice
+                && question
+                    .criteria
+                    .as_ref()
+                    .and_then(|c| c.as_map())
+                    .map(|m| {
+                        let k = m.len();
+                        (auto_hierarchical && k > 8 || k > 16)
+                            && m.keys().any(|key| mapping.fine_to_coarse.contains_key(key))
+                    })
+                    .unwrap_or(false);
+
+            if is_hierarchical {
+                let allowed_criteria = question.criteria.as_ref().and_then(|c| c.as_map());
+                let res = router.route_with_allowed_candidates_and_id(
+                    effective_state,
+                    Some(qid.as_str()),
+                    &question.instructions,
+                    allowed_criteria,
+                    Some(gating_config),
+                )?;
+                if res.trace().soft_beam_triggered {
+                    record_hierarchical_soft_beam();
+                }
+                if res.trace().early_exit_triggered {
+                    record_hierarchical_early_exit();
+                }
+                combined_answers.insert(qid.clone(), res.into_answer());
+            } else {
+                fallback_questions.insert(qid.clone(), question.clone());
+            }
+        }
+
+        if !fallback_questions.is_empty() {
+            let fallback_answers = de.evaluate_batch_questions_with_cache(
+                tokenizer,
+                cached_state,
+                state_text_opt,
+                &fallback_questions,
+                calib_config,
+                Some(gating_config),
+                chunk_size,
+            )?;
+            for (qid, answer) in fallback_answers {
+                combined_answers.insert(qid, answer);
+            }
+        }
+
+        Ok(combined_answers)
+    } else {
+        let ans = de.evaluate_batch_questions_with_cache(
+            tokenizer,
+            cached_state,
+            state_text_opt,
+            questions,
+            calib_config,
+            Some(gating_config),
+            chunk_size,
+        )?;
+        Ok(ans)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sokuto_runtime::engine::CacheCompressionMode;
+
+    #[test]
+    fn test_resolved_state_input_state_key() {
+        let key = StateHash::from(42u64);
+        let inline_with_key = ResolvedStateInput::Inline {
+            text: "テスト状態".to_string(),
+            key: Some(key),
+        };
+        assert_eq!(inline_with_key.state_key(), Some(key));
+
+        let inline_without_key = ResolvedStateInput::Inline {
+            text: "テスト状態".to_string(),
+            key: None,
+        };
+        assert_eq!(inline_without_key.state_key(), None);
+
+        let cached = Arc::new(
+            CachedStateFeatures::new_compressed(
+                key,
+                vec![1, 4, 8],
+                &[0.0f32; 32],
+                CacheCompressionMode::Fp16,
+                vec![1i64; 4],
+            )
+            .expect("CachedStateFeatures の生成に成功。"),
+        );
+        let offloaded = ResolvedStateInput::Offloaded { key, cached };
+        assert_eq!(offloaded.state_key(), Some(key));
     }
 }

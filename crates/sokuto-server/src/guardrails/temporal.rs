@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Days, Duration, Utc};
 use regex::Regex;
 
 /// 日本語および英語の相対日時表現を検出する正規表現。
@@ -38,6 +38,28 @@ impl Default for TemporalConfig {
     }
 }
 
+/// 入力文字列から数字のみを抽出し、オーバーフロー安全に `u64` へパースする。
+///
+/// 数字が 1 桁も含まれていない場合、または算術オーバーフローした場合は `None` を返す。
+fn parse_target_days(target: &str) -> Option<u64> {
+    let mut has_digit = false;
+    let n = target
+        .bytes()
+        .filter(|b| {
+            if b.is_ascii_digit() {
+                has_digit = true;
+                true
+            } else {
+                false
+            }
+        })
+        .try_fold(0u64, |acc, b| {
+            acc.checked_mul(10)?.checked_add((b - b'0') as u64)
+        })?;
+
+    if has_digit { Some(n) } else { None }
+}
+
 /// 相対日時表現を絶対日付に変換する。
 fn resolve_relative_date(
     target: &str,
@@ -45,52 +67,48 @@ fn resolve_relative_date(
     offset_hours: i32,
 ) -> Option<String> {
     let lower = target.to_lowercase();
-    let local_time = ref_time + Duration::hours(offset_hours as i64);
+    let local_time = ref_time.checked_add_signed(Duration::hours(offset_hours as i64))?;
     let date = local_time.date_naive();
 
     if target == "今日" || target == "きょう" || lower == "today" {
         return Some(format!("{target} ({})", date.format("%Y-%m-%d")));
     }
     if target == "昨日" || target == "きのう" || lower == "yesterday" {
-        let target_date = date - Duration::days(1);
+        let target_date = date.checked_sub_days(Days::new(1))?;
         return Some(format!("{target} ({})", target_date.format("%Y-%m-%d")));
     }
     if target == "一昨日" || target == "おととい" {
-        let target_date = date - Duration::days(2);
+        let target_date = date.checked_sub_days(Days::new(2))?;
         return Some(format!("{target} ({})", target_date.format("%Y-%m-%d")));
     }
     if target == "明日" || target == "あした" || lower == "tomorrow" {
-        let target_date = date + Duration::days(1);
+        let target_date = date.checked_add_days(Days::new(1))?;
         return Some(format!("{target} ({})", target_date.format("%Y-%m-%d")));
     }
     if target == "明後日" || target == "あさって" {
-        let target_date = date + Duration::days(2);
+        let target_date = date.checked_add_days(Days::new(2))?;
         return Some(format!("{target} ({})", target_date.format("%Y-%m-%d")));
     }
 
     // N日前 / N日後 / N days ago / N days later
-    if target.contains("日前")
+    if (target.contains("日前")
         || target.contains("日まえ")
         || lower.contains("days ago")
-        || lower.contains("day ago")
+        || lower.contains("day ago"))
+        && let Some(n) = parse_target_days(target)
+        && let Some(target_date) = date.checked_sub_days(Days::new(n))
     {
-        let num_str: String = target.chars().filter(|c| c.is_ascii_digit()).collect();
-        if let Ok(n) = num_str.parse::<i64>() {
-            let target_date = date - Duration::days(n);
-            return Some(format!("{target} ({})", target_date.format("%Y-%m-%d")));
-        }
+        return Some(format!("{target} ({})", target_date.format("%Y-%m-%d")));
     }
 
-    if target.contains("日後")
+    if (target.contains("日後")
         || target.contains("日ご")
         || lower.contains("days later")
-        || lower.contains("day later")
+        || lower.contains("day later"))
+        && let Some(n) = parse_target_days(target)
+        && let Some(target_date) = date.checked_add_days(Days::new(n))
     {
-        let num_str: String = target.chars().filter(|c| c.is_ascii_digit()).collect();
-        if let Ok(n) = num_str.parse::<i64>() {
-            let target_date = date + Duration::days(n);
-            return Some(format!("{target} ({})", target_date.format("%Y-%m-%d")));
-        }
+        return Some(format!("{target} ({})", target_date.format("%Y-%m-%d")));
     }
 
     None
@@ -155,7 +173,7 @@ pub fn append_reference_time_metadata(
     ref_time: DateTime<Utc>,
     offset_hours: i32,
 ) {
-    let offset_sec = (offset_hours * 3600).clamp(-86399, 86399);
+    let offset_sec = (offset_hours.saturating_mul(3600)).clamp(-86399, 86399);
     let fixed_offset = chrono::FixedOffset::east_opt(offset_sec)
         .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
     let local_dt = ref_time.with_timezone(&fixed_offset);
@@ -224,5 +242,23 @@ mod tests {
         let mut state = "State内容".to_string();
         append_reference_time_metadata(&mut state, ref_time_utc, 9);
         assert!(state.contains("[Reference Time: 2026-09-22T08:00:00+09:00]"));
+    }
+
+    #[test]
+    fn test_normalize_temporal_overflow_defense() {
+        let config = TemporalConfig::default();
+        let ref_time = Utc.with_ymd_and_hms(2026, 9, 22, 12, 0, 0).unwrap();
+
+        // 巨大な日数（i64 / u64 オーバーフローおよび日付範囲外）の入力でもパニックせず注記付与を安全にスキップすること。
+        let raw = "99999999999999999999999999999999日前に発生し、999999999999日前と999999999999日後に連絡。";
+        let res = normalize_temporal(raw, ref_time, &config);
+        assert_eq!(res, raw);
+
+        // タイムゾーンオフセットが極端な値でもオーバーフローせず動作すること。
+        let mut state = "State内容".to_string();
+        append_reference_time_metadata(&mut state, ref_time, i32::MAX);
+        assert!(state.contains("[Reference Time: "));
+        append_reference_time_metadata(&mut state, ref_time, i32::MIN);
+        assert!(state.contains("[Reference Time: "));
     }
 }

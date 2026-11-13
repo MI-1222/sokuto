@@ -495,6 +495,93 @@ async fn test_systemone_transparent_hierarchical_routing_fallback_on_unrelated_c
 }
 
 #[tokio::test]
+async fn test_systemone_transparent_hierarchical_routing_fallback_on_partial_mapping_keys() {
+    let state = match common::init_benchmark_app_state(32, 2) {
+        Some(s) => s,
+        None => {
+            eprintln!("モデルファイルが存在しないためスキップします。");
+            return;
+        }
+    };
+
+    // 粗密階層マッピングを構築 (billing: refund, cancellation)
+    let mut builder = HierarchicalMapping::builder("test_hierarchical_routing");
+    builder.add_category(
+        "billing",
+        "請求・支払い・返金",
+        vec![
+            ("refund", "返金申請の手続き"),
+            ("cancellation", "契約の解約手続き"),
+        ],
+    );
+    let mapping = builder.build().expect("マッピング構築に成功。");
+
+    let state = std::sync::Arc::new(
+        (*state)
+            .clone()
+            .with_hierarchical_mapping(std::sync::Arc::new(mapping)),
+    );
+    let app = create_router(state, None);
+
+    // 候補数が 9 個 (> 8) で、一部のみマッピングに存在（refund）し、残りは未登録候補の質問を作成
+    let mut criteria_map = IndexMap::new();
+    criteria_map.insert("refund".to_string(), "返金手続き".to_string());
+    for i in 1..=8 {
+        criteria_map.insert(format!("custom_{i}"), format!("独自候補 {i}"));
+    }
+
+    let mut questions = IndexMap::new();
+    questions.insert(
+        "q_mixed".to_string(),
+        Question {
+            question_type: QuestionType::Choice,
+            instructions: "適切な対応方針を選択してください。".to_string(),
+            criteria: Some(Criteria::Map(criteria_map.clone())),
+        },
+    );
+
+    let mut req = SystemOneRequest::new("返金と独自対応についての問い合わせです。", questions);
+    req.auto_hierarchical = Some(true);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/systemone")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    // 未登録候補が混在するため全候補網羅（all）を満たさず、通常推論へ安全フォールバックして 200 OK
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let body_bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let sys1_res: SystemOneResponse =
+        serde_json::from_slice(&body_bytes).expect("有効な SystemOneResponse であること。");
+
+    let answer = sys1_res
+        .answers
+        .get("q_mixed")
+        .expect("回答が存在すること。");
+    assert!(answer.is_choice());
+
+    // サイレント除外されず、未登録候補を含む全候補が確率分布に保持されていることを検証
+    let probs = answer
+        .probabilities()
+        .expect("Choice 判定の確率分布が存在すること。");
+    assert_eq!(probs.len(), criteria_map.len());
+    for key in criteria_map.keys() {
+        assert!(
+            probs.contains_key(key),
+            "候補キー '{key}' が回答確率に含まれていること。"
+        );
+    }
+}
+
+#[tokio::test]
 async fn test_dag_endpoint_timeout_clamped_to_max() {
     use sokuto_server::handlers::MAX_DAG_TIMEOUT_MS;
 

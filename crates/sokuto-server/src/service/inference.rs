@@ -256,7 +256,7 @@ impl InferenceService {
                                     let k = m.len();
                                     (auto_hierarchical && k > 8 || k > 16)
                                         && m.keys()
-                                            .any(|key| mapping.fine_to_coarse.contains_key(key))
+                                            .all(|key| mapping.fine_to_coarse.contains_key(key))
                                 })
                                 .unwrap_or(false)
                     })
@@ -344,7 +344,7 @@ impl InferenceService {
                                         .map(|m| {
                                             let k = m.len();
                                             (auto_hierarchical && k > 8 || k > 16)
-                                                && m.keys().any(|key| {
+                                                && m.keys().all(|key| {
                                                     mapping.fine_to_coarse.contains_key(key)
                                                 })
                                         })
@@ -532,7 +532,7 @@ fn execute_dual_engine(
                     .map(|m| {
                         let k = m.len();
                         (auto_hierarchical && k > 8 || k > 16)
-                            && m.keys().any(|key| mapping.fine_to_coarse.contains_key(key))
+                            && m.keys().all(|key| mapping.fine_to_coarse.contains_key(key))
                     })
                     .unwrap_or(false);
 

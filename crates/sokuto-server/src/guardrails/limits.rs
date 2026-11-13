@@ -4,7 +4,7 @@
 //! メモリ枯渇 (OOM) や GPU/CPU リソースの過負荷を未然に遮断する Fast-Fail 機構を提供する。
 
 use serde_json::Value;
-use sokuto_core::schema::SystemOneRequest;
+use sokuto_core::schema::{Question, SystemOneRequest};
 
 use crate::error::ServerError;
 
@@ -79,8 +79,36 @@ pub fn validate_limits(
     req: &SystemOneRequest,
     config: &LimitsConfig,
 ) -> Result<(usize, usize), ServerError> {
+    validate_limits_core(
+        &req.state,
+        req.questions.iter().map(|(k, v)| (k.as_str(), v)),
+        req.questions.len(),
+        config,
+    )
+}
+
+/// 任意の質問イテレータおよび State の文字数・リソース制限を検証する。
+///
+/// 通常の `SystemOneRequest` に加え、DAG 内の推論ノード群に対するリソース事前検証にも共用される。
+///
+/// # 引数
+/// - `state`: 入力 State JSON 値。
+/// - `questions`: 質問 ID と質問構造体参照のイテレータ。
+/// - `question_count`: 質問の総数。
+/// - `config`: リソース制限設定。
+///
+/// # 戻り値
+/// 検証成功時は `(推定総文字数, 推定総トークン数)` のタプルを返却し、上限超過時は `ServerError::PayloadTooLarge` を返却する。
+pub fn validate_limits_core<'a, I>(
+    state: &Value,
+    questions: I,
+    question_count: usize,
+    config: &LimitsConfig,
+) -> Result<(usize, usize), ServerError>
+where
+    I: IntoIterator<Item = (&'a str, &'a Question)>,
+{
     // 1. 質問数上限チェック (L1 Fast-Fail)
-    let question_count = req.questions.len();
     if question_count > config.max_questions {
         return Err(ServerError::PayloadTooLarge(format!(
             "リクエストに含まれる質問数 ({question_count}) が許容上限 ({}) を超過しています。",
@@ -89,7 +117,7 @@ pub fn validate_limits(
     }
 
     // 2. State の文字数チェック (L1 Fast-Fail)
-    let state_chars = match &req.state {
+    let state_chars = match state {
         Value::String(s) => s.chars().count(),
         other => other.to_string().chars().count(),
     };
@@ -102,12 +130,12 @@ pub fn validate_limits(
 
     // 3. 各質問の文字数および全体のトークン見積もり (L2 チェック)
     let mut total_chars = state_chars;
-    let mut total_estimated_tokens = match &req.state {
+    let mut total_estimated_tokens = match state {
         Value::String(s) => estimate_tokens_fast(s),
         other => estimate_tokens_fast(&other.to_string()),
     };
 
-    for (q_key, question) in &req.questions {
+    for (q_key, question) in questions {
         let mut q_chars = question.instructions.chars().count();
         let mut q_tokens = estimate_tokens_fast(&question.instructions);
 

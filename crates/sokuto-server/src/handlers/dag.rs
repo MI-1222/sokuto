@@ -45,17 +45,11 @@ pub const MAX_DAG_TIMEOUT_MS: u64 = 5000;
 )]
 pub async fn dag_handler(
     State(state): State<Arc<AppState>>,
-    axum::Json(req): axum::Json<DagRequest>,
+    axum::Json(mut req): axum::Json<DagRequest>,
 ) -> Result<impl IntoResponse, ServerError> {
     let start_time = Instant::now();
 
-    // 1. State テキストの正規化
-    let state_text = match &req.state {
-        serde_json::Value::String(s) => s.clone(),
-        other => other.to_string(),
-    };
-
-    // 2. DagDefinition DTO からランタイム型への変換 (ハードタイムアウト上限クランプ適用)
+    // 1. DagDefinition DTO からランタイム型への変換 (ハードタイムアウト上限クランプ適用)
     let mut dag_def: DagDefinition = match req.dag.try_into() {
         Ok(def) => def,
         Err(err) => {
@@ -67,9 +61,38 @@ pub async fn dag_handler(
     let requested_timeout = req.timeout_ms.unwrap_or(dag_def.timeout_ms);
     dag_def.timeout_ms = requested_timeout.min(MAX_DAG_TIMEOUT_MS);
 
+    // 2. ガードレールパイプラインの適用 (OOM 防壁、禁止語 Fast-Fail、特殊トークン無害化、State 線形化)
+    if let Err(err) = state
+        .guardrail_pipeline
+        .process_dag(&mut req.state, &mut dag_def, None)
+    {
+        let status_code = match &err {
+            ServerError::PayloadTooLarge(_) => 413,
+            ServerError::GuardrailViolation(_)
+            | ServerError::BadRequest(_)
+            | ServerError::ValidationError(_) => 400,
+            ServerError::Dag(DagError::Timeout(_)) => 504,
+            ServerError::Dag(
+                DagError::Validation(_)
+                | DagError::StepLimitExceeded(_)
+                | DagError::NodeNotFound(_),
+            ) => 400,
+            _ => 500,
+        };
+        record_http_request("/v1/systemone/dag", status_code);
+        record_http_duration("/v1/systemone/dag", start_time.elapsed().as_secs_f64());
+        return Err(err);
+    }
+
+    // 3. サニタイズ・線形化済み State テキストの抽出
+    let state_text = match &req.state {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+
     let dag_id = dag_def.dag_id.clone();
 
-    // 3. インプロセス DAG 実行器の呼び出し
+    // 4. インプロセス DAG 実行器の呼び出し
     let result = match state.dag_executor.execute(&state_text, &dag_def).await {
         Ok(res) => res,
         Err(err) => {

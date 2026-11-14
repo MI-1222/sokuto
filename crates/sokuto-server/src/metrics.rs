@@ -122,24 +122,23 @@ fn register_initial_metrics() {
     counter!(METRIC_HIERARCHICAL_SOFT_BEAM_TOTAL).increment(0);
     counter!(METRIC_HIERARCHICAL_EARLY_EXIT_TOTAL).increment(0);
 
-    histogram!(METRIC_INFERENCE_DURATION_SECONDS).record(0.0);
-    histogram!(
+    // ヒストグラムは `record` を呼ぶとサンプルとして計上され `_count` と `_sum` を汚すため、
+    // ハンドルの登録のみを行う。
+    let _ = histogram!(METRIC_INFERENCE_DURATION_SECONDS);
+    let _ = histogram!(
         METRIC_HTTP_DURATION_SECONDS,
         "endpoint" => "/v1/systemone"
-    )
-    .record(0.0);
-    histogram!(METRIC_BATCH_SIZE).record(0.0);
-    histogram!(METRIC_CONFIDENCE_SCORE).record(0.0);
-    histogram!(
+    );
+    let _ = histogram!(METRIC_BATCH_SIZE);
+    let _ = histogram!(METRIC_CONFIDENCE_SCORE);
+    let _ = histogram!(
         METRIC_DAG_EXECUTION_DURATION_SECONDS,
         "status" => DagExecutionStatus::Completed.as_str()
-    )
-    .record(0.0);
-    histogram!(
+    );
+    let _ = histogram!(
         METRIC_DAG_NODE_DURATION_SECONDS,
         "node_type" => "inference"
-    )
-    .record(0.0);
+    );
 }
 
 /// HTTP リクエスト完了カウンターを記録する。
@@ -285,6 +284,23 @@ mod tests {
                 rendered.contains(metric),
                 "初期レンダリング出力にメトリクス '{}' が含まれること。",
                 metric
+            );
+        }
+
+        // 初期化時のダミー記録でサンプル数が汚染されていないことを検証する。
+        // グローバルレコーダーは 1 プロセスに 1 回しか設定できないため、同一テスト内で確認する。
+        let count_lines: Vec<&str> = rendered
+            .lines()
+            .filter(|line| line.starts_with("sokuto_") && line.contains("_count"))
+            .collect();
+        assert!(
+            !count_lines.is_empty(),
+            "ヒストグラムの `_count` 行が露出されること。"
+        );
+        for line in count_lines {
+            assert!(
+                line.ends_with(" 0"),
+                "起動直後のヒストグラムのサンプル数が 0 であること: {line}"
             );
         }
     }

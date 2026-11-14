@@ -14,7 +14,7 @@ mod common;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{BenchmarkStats, ScenarioBuilder, init_benchmark_app_state};
+use common::{BenchmarkStats, ScenarioBuilder, init_production_like_app_state};
 use sokuto_core::schema::SystemOneRequest;
 use sokuto_server::InferenceService;
 
@@ -50,7 +50,8 @@ async fn measure_single_request(service: &InferenceService, req: SystemOneReques
 
 #[tokio::test]
 async fn test_pillar1_latency_via_inference_service() {
-    let state = match init_benchmark_app_state(128, 1) {
+    // 本番と同じくゲーティングを有効にした構成で計測する。
+    let state = match init_production_like_app_state(128, 1) {
         Some(s) => s,
         None => {
             eprintln!("モデルファイルが見つからないため、ベンチマークをスキップします。");

@@ -138,6 +138,30 @@ pub fn init_benchmark_app_state(max_questions: usize, pool_size: usize) -> Optio
     init_app_state(max_questions, pool_size, 16)
 }
 
+/// 本番起動と同じ構成のベンチマーク用 `AppState` を初期化する。
+///
+/// `bootstrap` と同様に、較正設定から導出した確信度ゲーティング設定 (`enabled == true`) を適用する。
+/// ゲーティング、OOD エネルギー算出、エスカレーション生成、ルーティングメトリクス記録のコストを
+/// 計測に含めるため、レイテンシ計測にはこちらを用いる。
+pub fn init_production_like_app_state(
+    max_questions: usize,
+    pool_size: usize,
+) -> Option<Arc<AppState>> {
+    let parts = load_model_parts(pool_size)?;
+    let gating_config = parts.calib_config.gating_config();
+    let state = AppState::with_options(
+        parts.engine,
+        parts.tokenizer,
+        Arc::new(parts.calib_config),
+        CoarseToFineConfig::default(),
+        max_questions,
+        16,
+    )
+    .expect("テスト用のガードレール設定が検証を通ること。")
+    .with_gating_config(gating_config);
+    Some(Arc::new(state))
+}
+
 /// ベンチマーク統計量集計構造体。
 #[allow(dead_code)]
 #[derive(Debug, Clone)]

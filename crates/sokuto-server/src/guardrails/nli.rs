@@ -152,6 +152,10 @@ pub fn extract_normalized_entities(text: &str) -> Vec<NormalizedEntity> {
             parse_digits(m_m.as_str()),
             parse_digits(d_m.as_str()),
         ) {
+            // 月日が暦の範囲外の場合は日付とみなさず、型番・注文番号等として数値抽出へ委ねる
+            if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+                continue;
+            }
             let date_val = (y * 10_000 + m * 100 + d) as f64;
             if let Some(whole_match) = caps.get(0) {
                 date_ranges.push(whole_match.range());
@@ -660,5 +664,34 @@ mod tests {
         // 日付重複除外により Claim 側の別小数字 (1件) が正しく不整合判定されること
         let claim_with_count = "締結日は 2026年10月4日で、完了は 1件です。";
         assert!(check_entity_mismatch(state, claim_with_count));
+    }
+
+    #[test]
+    fn test_out_of_range_month_day_is_not_date() {
+        // 月日が範囲外のハイフン区切り数字列は日付エンティティとして抽出されない。
+        for text in [
+            "型番 1234-56-78 です。",
+            "2024-99-01",
+            "2024-13-01",
+            "2024-12-32",
+            "2024-00-10",
+            "2024-10-00",
+        ] {
+            let entities = extract_normalized_entities(text);
+            assert!(
+                entities.iter().all(|e| e.unit.as_deref() != Some("date")),
+                "範囲外の月日が日付として抽出された: {text}"
+            );
+        }
+
+        // 境界値は日付として抽出される。
+        for (text, expected) in [("2024-01-01", 20240101.0), ("2024-12-31", 20241231.0)] {
+            let entities = extract_normalized_entities(text);
+            assert!(
+                entities.iter().any(|e| e.unit.as_deref() == Some("date")
+                    && (e.normalized_value - expected).abs() < 1e-4),
+                "境界値が日付として抽出されず失敗: {text}"
+            );
+        }
     }
 }

@@ -54,6 +54,8 @@ pub struct AppState {
 impl AppState {
     /// 新規 `AppState` を構築する。
     ///
+    /// 粗密探索設定・チャンクサイズ・ガードレール設定はいずれも既定値を用いる。
+    ///
     /// # 引数
     /// - `engine`: 推論エンジン。
     /// - `tokenizer`: 高速トークナイザー。
@@ -63,36 +65,14 @@ impl AppState {
         tokenizer: Arc<JevTokenizer>,
         calib_config: Arc<CalibrationConfig>,
     ) -> Self {
-        let guardrail_pipeline = GuardrailPipeline::new(GuardrailConfig::default());
-
-        let auto_hierarchical = std::env::var("SOKUTO_AUTO_HIERARCHICAL")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-
-        let dag_executor = Arc::new(InProcessDagExecutor::new(
-            Arc::clone(&engine),
-            Arc::clone(&tokenizer),
-            (*calib_config).clone(),
-        ));
-
-        Self {
+        Self::with_guardrails(
             engine,
             tokenizer,
             calib_config,
-            coarse_config: CoarseToFineConfig::default(),
-            chunk_size: DEFAULT_CHUNK_SIZE,
-            guardrail_pipeline,
-            gating_config: GatingConfig {
-                enabled: false,
-                ..Default::default()
-            },
-            dag_executor,
-            hierarchical_mapping: None,
-            hierarchical_config: HierarchicalRouterConfig::default(),
-            auto_hierarchical,
-            dual_engine: None,
-            cache_manager: None,
-        }
+            CoarseToFineConfig::default(),
+            DEFAULT_CHUNK_SIZE,
+            GuardrailConfig::default(),
+        )
     }
 
     /// 設定値をカスタマイズして `AppState` を構築する。
@@ -108,41 +88,20 @@ impl AppState {
     ) -> Self {
         let mut guardrail_config = GuardrailConfig::default();
         guardrail_config.limits.max_questions = max_questions_per_request;
-        let guardrail_pipeline = GuardrailPipeline::new(guardrail_config);
-
-        let auto_hierarchical = std::env::var("SOKUTO_AUTO_HIERARCHICAL")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-
-        let dag_executor = Arc::new(InProcessDagExecutor::new(
-            Arc::clone(&engine),
-            Arc::clone(&tokenizer),
-            (*calib_config).clone(),
-        ));
-
-        Self {
+        Self::with_guardrails(
             engine,
             tokenizer,
             calib_config,
             coarse_config,
-            chunk_size: chunk_size.max(1),
-            guardrail_pipeline,
-            gating_config: GatingConfig {
-                enabled: false,
-                ..Default::default()
-            },
-            dag_executor,
-            hierarchical_mapping: None,
-            hierarchical_config: HierarchicalRouterConfig::default(),
-            auto_hierarchical,
-            dual_engine: None,
-            cache_manager: None,
-        }
+            chunk_size,
+            guardrail_config,
+        )
     }
 
     /// ガードレール設定も含めてフルカスタマイズした `AppState` を構築する。
     ///
     /// 1 リクエストあたりの最大質問数は `guardrail_config.limits.max_questions` で指定する。
+    /// `chunk_size` は 1 未満の場合 1 に切り上げる。
     pub fn with_guardrails(
         engine: Arc<InferenceEngine>,
         tokenizer: Arc<JevTokenizer>,

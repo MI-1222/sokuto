@@ -12,8 +12,12 @@ use regex::Regex;
 
 /// 日本語および英語の相対日時表現を検出する正規表現。
 /// 既に `(YYYY-MM-DD)` のような注記が付与されている場合は二重注記を防止する。
+///
+/// 数字は ASCII の `[0-9]` に限定する。全角数字を含む表記は日数を正しく読み取れないため、注記の対象外とする。
+/// `営業日前` は祝日カレンダーなしに日付を確定できず、`日ご` は「ごと」「ごろ」と区別できないため、検出対象に含めない。
+/// 前後の文脈による除外は正規表現では表現できないため、`is_ambiguous_day_offset` で判定する。
 static RELATIVE_DAYS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?P<target>\b(?:today|yesterday|tomorrow|\d+\s*days?\s*ago|\d+\s*days?\s*later)\b|\d+\s*(?:日前|日まえ|営業日前|日後|日ご)|一昨日|おととい|昨日|きのう|今日|きょう|明日|あした|明後日|あさって)(?P<annotated>\s*[\(（]\d{4}-\d{2}-\d{2}[\)）])?")
+    Regex::new(r"(?i)(?P<target>\b(?:today|yesterday|tomorrow|[0-9]+\s*days?\s*ago|[0-9]+\s*days?\s*later)\b|[0-9]+\s*(?:日前|日まえ|日後)|一昨日|おととい|昨日|きのう|今日|きょう|明日|あした|明後日|あさって)(?P<annotated>\s*[\(（]\d{4}-\d{2}-\d{2}[\)）])?")
         .expect("相対日時正規表現のコンパイルに成功すること。")
 });
 
@@ -60,6 +64,51 @@ fn parse_target_days(target: &str) -> Option<u64> {
     if has_digit { Some(n) } else { None }
 }
 
+/// 漢字 (CJK 統合漢字、拡張 A、々、〆) か判定する。
+fn is_kanji(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '々' | '〆')
+}
+
+/// カタカナ (長音符を含む) か判定する。
+fn is_katakana(c: char) -> bool {
+    matches!(c, '\u{30A1}'..='\u{30FF}')
+}
+
+/// 「N日前」「N日後」が基準時刻以外を起点にしている可能性が高く、絶対日付の注記が誤りになりうるか判定する。
+///
+/// 次のいずれかに該当する場合は `true` を返し、呼び出し側は注記を付与しない。
+/// - 直前が数字、英字、漢字、カタカナ、または助詞「の」「より」「から」で終わる。
+///   絶対日付の一部 (`10月3日前`) や、別の名詞を起点にした表現 (`締切3日前`, `納品から3日後`) を除外する。
+///   「今から」「本日から」「今日から」は基準時刻起点のため例外とする。
+/// - `日前` の直後が「後」または「倒」。`3日前後` や `3日前倒し` は日付を表さない。
+///
+/// 英語表現や `今日` などの単語表現は判定対象外であり、常に `false` を返す。
+fn is_ambiguous_day_offset(haystack: &str, start: usize, end: usize) -> bool {
+    let target = &haystack[start..end];
+    let is_before = target.ends_with("日前") || target.ends_with("日まえ");
+    if !is_before && !target.ends_with("日後") {
+        return false;
+    }
+
+    let prefix = haystack[..start].trim_end_matches([' ', '\t', '　']);
+    if let Some(prev) = prefix.chars().next_back()
+        && (prev.is_numeric()
+            || prev.is_ascii_alphabetic()
+            || is_kanji(prev)
+            || is_katakana(prev)
+            || prefix.ends_with('の')
+            || prefix.ends_with("より")
+            || (prefix.ends_with("から")
+                && !["今から", "本日から", "今日から"]
+                    .iter()
+                    .any(|origin| prefix.ends_with(origin))))
+    {
+        return true;
+    }
+
+    target.ends_with("日前") && matches!(haystack[end..].chars().next(), Some('後' | '倒'))
+}
+
 /// 相対日時表現を絶対日付に変換する。
 fn resolve_relative_date(
     target: &str,
@@ -101,10 +150,7 @@ fn resolve_relative_date(
         return Some(format!("{target} ({})", target_date.format("%Y-%m-%d")));
     }
 
-    if (target.contains("日後")
-        || target.contains("日ご")
-        || lower.contains("days later")
-        || lower.contains("day later"))
+    if (target.contains("日後") || lower.contains("days later") || lower.contains("day later"))
         && let Some(n) = parse_target_days(target)
         && let Some(target_date) = date.checked_add_days(Days::new(n))
     {
@@ -148,13 +194,14 @@ pub fn normalize_temporal<'a>(
             }
 
             let target = &caps["target"];
-            if let Some(resolved) =
-                resolve_relative_date(target, ref_time, config.timezone_offset_hours)
-            {
-                resolved
-            } else {
-                target.to_string()
+            let range = caps.name("target").map(|m| m.range()).unwrap_or_default();
+            // 起点が基準時刻でない可能性が高い表現は、誤った日付を渡さないよう注記しない。
+            if is_ambiguous_day_offset(&current, range.start, range.end) {
+                return target.to_string();
             }
+
+            resolve_relative_date(target, ref_time, config.timezone_offset_hours)
+                .unwrap_or_else(|| target.to_string())
         });
 
         if let Cow::Owned(s) = replaced {
@@ -242,6 +289,56 @@ mod tests {
         let mut state = "State内容".to_string();
         append_reference_time_metadata(&mut state, ref_time_utc, 9);
         assert!(state.contains("[Reference Time: 2026-09-22T08:00:00+09:00]"));
+    }
+
+    #[test]
+    fn test_normalize_temporal_skips_ambiguous_day_offsets() {
+        let config = TemporalConfig::default();
+        let ref_time = Utc.with_ymd_and_hms(2026, 9, 22, 12, 0, 0).unwrap();
+
+        // 注記すると誤りになる、または意味を破壊する表現は原文のまま維持される。
+        let cases = [
+            ("3営業日前に提出する。", "営業日前"),
+            ("2026年10月3日前後に申請する。", "絶対日付の直後"),
+            ("10月3日前に申請する。", "月の直後"),
+            ("3日前後で届く。", "前後"),
+            ("納期を3日前倒しする。", "前倒し"),
+            ("3日ごとに点検する。", "日ご"),
+            ("10月3日ごろに完了する。", "日ご"),
+            ("締切3日前までに通知する。", "名詞の直後"),
+            ("締切 3日前までに通知する。", "空白を挟んだ名詞の直後"),
+            ("利用日の3日前までに連絡する。", "助詞「の」の直後"),
+            ("納品から3日後に支払う。", "「から」の直後"),
+            ("契約日より3日後に発効する。", "「より」の直後"),
+            ("３日前に発生した。", "全角数字"),
+            ("１3日前に発生した。", "全角数字の直後"),
+        ];
+        for (raw, reason) in cases {
+            let res = normalize_temporal(raw, ref_time, &config);
+            assert_eq!(res, raw, "{reason}の注記抑止に失敗。");
+        }
+    }
+
+    #[test]
+    fn test_normalize_temporal_keeps_reference_based_day_offsets() {
+        let config = TemporalConfig::default();
+        let ref_time = Utc.with_ymd_and_hms(2026, 9, 22, 12, 0, 0).unwrap();
+
+        // 基準時刻を起点にできる表現は、境界判定の追加後も注記される。
+        let cases = [
+            ("状況:3日前に発生。", "状況:3日前 (2026-09-19)に発生。"),
+            ("「3日前」の件。", "「3日前 (2026-09-19)」の件。"),
+            ("今から3日後に開始。", "今から3日後 (2026-09-25)に開始。"),
+            (
+                "本日から3日後に開始。",
+                "本日から3日後 (2026-09-25)に開始。",
+            ),
+            ("ほぼ3日前の話。", "ほぼ3日前 (2026-09-19)の話。"),
+        ];
+        for (raw, expected) in cases {
+            let res = normalize_temporal(raw, ref_time, &config);
+            assert_eq!(res, expected, "{raw}の注記に失敗。");
+        }
     }
 
     #[test]

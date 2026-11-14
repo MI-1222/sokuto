@@ -94,7 +94,6 @@ fn init_test_app_state() -> Option<Arc<AppState>> {
         tokenizer,
         Arc::new(calib_config.clone()),
         CoarseToFineConfig::default(),
-        128,
         16,
         guardrail_config,
     )

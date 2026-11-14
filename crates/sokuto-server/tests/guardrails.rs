@@ -75,7 +75,6 @@ fn init_test_app_state_with_guardrail(
         tokenizer,
         Arc::new(calib_config),
         CoarseToFineConfig::default(),
-        guardrail_config.limits.max_questions,
         chunk_size,
         guardrail_config,
     );

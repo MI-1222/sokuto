@@ -17,9 +17,6 @@ use sokuto_runtime::tokenizer::JevTokenizer;
 
 use crate::guardrails::{GuardrailConfig, GuardrailPipeline};
 
-/// デフォルトのリクエストあたり最大質問数。
-pub const DEFAULT_MAX_QUESTIONS_PER_REQUEST: usize = 128;
-
 /// デフォルトのバッチチャンクサイズ。
 pub const DEFAULT_CHUNK_SIZE: usize = 16;
 
@@ -34,8 +31,6 @@ pub struct AppState {
     pub calib_config: Arc<CalibrationConfig>,
     /// 大規模候補数向けの粗密 2 段階探索設定。
     pub coarse_config: CoarseToFineConfig,
-    /// 1 リクエストで許容される最大質問数。
-    pub max_questions_per_request: usize,
     /// マイクロバッチ分割時のチャンクサイズ。
     pub chunk_size: usize,
     /// 前処理ガードレールパイプライン。
@@ -68,9 +63,7 @@ impl AppState {
         tokenizer: Arc<JevTokenizer>,
         calib_config: Arc<CalibrationConfig>,
     ) -> Self {
-        let mut guardrail_config = GuardrailConfig::default();
-        guardrail_config.limits.max_questions = DEFAULT_MAX_QUESTIONS_PER_REQUEST;
-        let guardrail_pipeline = GuardrailPipeline::new(guardrail_config);
+        let guardrail_pipeline = GuardrailPipeline::new(GuardrailConfig::default());
 
         let auto_hierarchical = std::env::var("SOKUTO_AUTO_HIERARCHICAL")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -87,7 +80,6 @@ impl AppState {
             tokenizer,
             calib_config,
             coarse_config: CoarseToFineConfig::default(),
-            max_questions_per_request: DEFAULT_MAX_QUESTIONS_PER_REQUEST,
             chunk_size: DEFAULT_CHUNK_SIZE,
             guardrail_pipeline,
             gating_config: GatingConfig {
@@ -104,6 +96,8 @@ impl AppState {
     }
 
     /// 設定値をカスタマイズして `AppState` を構築する。
+    ///
+    /// `max_questions_per_request` はガードレールの `LimitsConfig::max_questions` に反映される。
     pub fn with_options(
         engine: Arc<InferenceEngine>,
         tokenizer: Arc<JevTokenizer>,
@@ -131,7 +125,6 @@ impl AppState {
             tokenizer,
             calib_config,
             coarse_config,
-            max_questions_per_request,
             chunk_size: chunk_size.max(1),
             guardrail_pipeline,
             gating_config: GatingConfig {
@@ -148,12 +141,13 @@ impl AppState {
     }
 
     /// ガードレール設定も含めてフルカスタマイズした `AppState` を構築する。
+    ///
+    /// 1 リクエストあたりの最大質問数は `guardrail_config.limits.max_questions` で指定する。
     pub fn with_guardrails(
         engine: Arc<InferenceEngine>,
         tokenizer: Arc<JevTokenizer>,
         calib_config: Arc<CalibrationConfig>,
         coarse_config: CoarseToFineConfig,
-        max_questions_per_request: usize,
         chunk_size: usize,
         guardrail_config: GuardrailConfig,
     ) -> Self {
@@ -172,7 +166,6 @@ impl AppState {
             tokenizer,
             calib_config,
             coarse_config,
-            max_questions_per_request,
             chunk_size: chunk_size.max(1),
             guardrail_pipeline: GuardrailPipeline::new(guardrail_config),
             gating_config: GatingConfig {

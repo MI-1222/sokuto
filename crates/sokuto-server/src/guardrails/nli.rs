@@ -97,6 +97,8 @@ static SYNONYM_PAIRS: &[(&str, &str)] = &[
 #[derive(Debug, Clone, PartialEq)]
 pub struct HallucinationVerifierConfig {
     /// ハルシネーション検証を有効にするか。
+    ///
+    /// `false` の場合、検証をスキップして常に通過と判定する (NLI 推論器も呼ばない)。
     pub enabled: bool,
     /// 基準要求含意確率閾値 $\tau_0$ (デフォルト: 0.60)。
     /// 含意確率 $P(\text{Entailment}) < \tau_{\text{effective}}$ でハルシネーションと判定。
@@ -421,6 +423,26 @@ impl NliInferer for UnavailableNliInferer {
     }
 }
 
+/// 検証が無効化されている場合に返す通過判定結果を構築する。
+///
+/// 検証を実行していないため、含意確率は 1.0、それ以外の確率とスコアは 0.0 とする。
+/// 閾値は設定値をそのまま格納し、遮断理由は付与しない。
+pub(crate) fn disabled_result(
+    config: &HallucinationVerifierConfig,
+) -> HallucinationVerificationResult {
+    HallucinationVerificationResult {
+        entailment_prob: 1.0,
+        neutral_prob: 0.0,
+        contradiction_prob: 0.0,
+        hallucination_score: 0.0,
+        effective_threshold: config.base_threshold,
+        synonym_coverage: 0.0,
+        entity_mismatch: false,
+        is_hallucination: false,
+        reason: None,
+    }
+}
+
 /// 確率を算出できない場合に返すフェイルクローズ判定結果を構築する。
 pub(crate) fn fail_closed_result(
     config: &HallucinationVerifierConfig,
@@ -442,6 +464,7 @@ pub(crate) fn fail_closed_result(
 /// 注入された NLI 推論器でロジットを取得し、ハルシネーション検証を実行する。
 ///
 /// 推論器がエラーを返した場合は、検証不能な主張を通過させないためフェイルクローズで遮断する。
+/// `config.enabled` が `false` の場合は、推論器を呼ばずに通過と判定する。
 ///
 /// # 引数
 /// - `inferer`: NLI 推論器。
@@ -454,6 +477,9 @@ pub fn verify_claim_with_inferer(
     claim: &str,
     config: &HallucinationVerifierConfig,
 ) -> HallucinationVerificationResult {
+    if !config.enabled {
+        return disabled_result(config);
+    }
     match inferer.infer(state, claim) {
         Ok(logits) => verify_claim_nli(state, claim, logits, config),
         Err(err) => fail_closed_result(
@@ -464,6 +490,8 @@ pub fn verify_claim_with_inferer(
 }
 
 /// NLI ロジット (含意, 中立, 矛盾) と前提・主張テキストからハルシネーション検証を実行する。
+///
+/// `config.enabled` が `false` の場合は、ロジットを評価せずに通過と判定する。
 ///
 /// # 引数
 /// - `state`: 前提文 (Context / State)。
@@ -476,6 +504,10 @@ pub fn verify_claim_nli(
     nli_logits: [f64; 3],
     config: &HallucinationVerifierConfig,
 ) -> HallucinationVerificationResult {
+    if !config.enabled {
+        return disabled_result(config);
+    }
+
     // NaN・無限大を含むロジットは確率を計算できないためフェイルクローズで遮断する
     if nli_logits.iter().any(|l| !l.is_finite()) {
         return fail_closed_result(
@@ -565,6 +597,28 @@ mod tests {
         let ng = verify_claim_with_inferer(&contradict, "前提", "主張", &config);
         assert!(ng.is_hallucination);
         assert!(!ng.entity_mismatch);
+    }
+
+    #[test]
+    fn test_verify_disabled_passes_without_calling_inferer() {
+        let config = HallucinationVerifierConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        // 推論器が未接続でも、無効化時は遮断されない
+        let res = verify_claim_with_inferer(&UnavailableNliInferer, "前提", "主張", &config);
+        assert!(!res.is_hallucination);
+        assert!(res.reason.is_none());
+
+        // エンティティ不整合や矛盾ロジットがあっても、無効化時は検証しない
+        let res = verify_claim_nli(
+            "契約金は 1,000万円です。",
+            "契約金は 1,000億円です。",
+            [-3.0, -1.0, 4.0],
+            &config,
+        );
+        assert!(!res.is_hallucination);
+        assert!(!res.entity_mismatch);
     }
 
     #[test]

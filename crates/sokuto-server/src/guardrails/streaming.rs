@@ -17,8 +17,8 @@ use futures_util::stream::BoxStream;
 use futures_util::{Stream, StreamExt};
 
 use crate::guardrails::nli::{
-    HallucinationVerificationResult, HallucinationVerifierConfig, NliInferer, fail_closed_result,
-    verify_claim_with_inferer,
+    HallucinationVerificationResult, HallucinationVerifierConfig, NliInferer, disabled_result,
+    fail_closed_result, verify_claim_with_inferer,
 };
 
 /// 文境界区切り文字。
@@ -46,6 +46,9 @@ const CONTENT_KEYS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamingVerifierConfig {
     /// ストリーミング検証を有効にするか。
+    ///
+    /// `false` の場合、[`intercept_sse_stream`] は上流のストリームを検証せずそのまま流し、
+    /// [`SpeculativeStreamInterceptor::verify_sentence`] は常に通過と判定する。
     pub enabled: bool,
     /// 文境界の最小文字数 (極端に短い助詞などの細切れ分割を抑止、デフォルト: 6)。
     ///
@@ -262,6 +265,9 @@ impl SpeculativeStreamInterceptor {
     ///
     /// 注入済みの NLI 推論器でロジットを取得して判定する。推論に失敗した場合は遮断扱いとなる。
     pub fn verify_sentence(&self, sentence: &str) -> HallucinationVerificationResult {
+        if !self.config.enabled {
+            return disabled_result(&self.config.verifier_config);
+        }
         verify_claim_with_inferer(
             self.nli_inferer.as_ref(),
             &self.state_context,
@@ -504,6 +510,8 @@ where
 /// 検証は `spawn_blocking` で隔離するため、Tokio ランタイム上で呼び出すこと。
 ///
 /// 上流が不正な UTF-8 を送出した場合、該当バイトは読み飛ばして送出する。
+///
+/// `StreamingVerifierConfig::enabled` が `false` の場合は、検証も保留も行わず上流をそのまま返す。
 pub fn intercept_sse_stream<S, E>(
     stream: S,
     interceptor: Arc<SpeculativeStreamInterceptor>,
@@ -512,6 +520,10 @@ where
     S: Stream<Item = Result<Bytes, E>> + Send + 'static,
     E: Send + 'static,
 {
+    if !interceptor.config().enabled {
+        return stream.boxed();
+    }
+
     let init_state = StreamState {
         stream: Box::pin(stream),
         byte_buffer: Vec::new(),
@@ -619,6 +631,56 @@ mod tests {
         assert!(texts[1].contains("[安全基準に基づき生成を中断しました"));
         // 3つ目以降はストリームが終了して送出されない
         assert_eq!(texts.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_intercept_sse_stream_disabled_passes_through() {
+        use crate::guardrails::nli::UnavailableNliInferer;
+        use futures_util::StreamExt;
+
+        let config = StreamingVerifierConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        // 推論器が未接続かつ前提と矛盾する文でも、無効化時はそのまま流れる
+        let interceptor = Arc::new(SpeculativeStreamInterceptor::new(
+            config,
+            "前提: 契約金額は 1,000万円です。".to_string(),
+            Arc::new(UnavailableNliInferer),
+        ));
+        let chunks = vec![
+            Ok::<_, std::io::Error>(Bytes::from(
+                "data: 契約金額は 1,000億円に確定しました。\n\n",
+            )),
+            Ok(Bytes::from("data: 完了しました。\n\n")),
+        ];
+        let items: Vec<_> = intercept_sse_stream(futures_util::stream::iter(chunks), interceptor)
+            .collect()
+            .await;
+        assert_eq!(items.len(), 2);
+        assert!(String::from_utf8_lossy(items[0].as_ref().unwrap()).contains("1,000億円"));
+        assert!(
+            !String::from_utf8_lossy(items[1].as_ref().unwrap()).contains("guardrail_violation")
+        );
+    }
+
+    #[test]
+    fn test_verify_sentence_disabled_passes() {
+        use crate::guardrails::nli::UnavailableNliInferer;
+
+        let interceptor = SpeculativeStreamInterceptor::new(
+            StreamingVerifierConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            "前提コンテキスト".to_string(),
+            Arc::new(UnavailableNliInferer),
+        );
+        assert!(
+            !interceptor
+                .verify_sentence("検証対象の文です。")
+                .is_hallucination
+        );
     }
 
     #[test]

@@ -18,6 +18,8 @@ pub const MARKER_PII: &str = "[PII]";
 #[derive(Debug, Clone, PartialEq)]
 pub struct MultiTaskScannerConfig {
     /// マルチタスクスキャンを有効にするか。
+    ///
+    /// `false` の場合、[`evaluate_multitask_logits`] は評価をスキップして違反なしを返す。
     pub enabled: bool,
     /// インジェクション判定閾値 (デフォルト: 0.5)。
     pub threshold_injection: f64,
@@ -164,6 +166,9 @@ fn fail_closed_result(
 
 /// ロジットから各タスクの確率と自由エネルギーを算出し、総合判定を下す。
 ///
+/// `config.enabled` が `false` の場合は評価をスキップし、全確率と自由エネルギーを 0.0、
+/// 脅威・OOD なし、違反なしの結果を返す。入力ロジットが非有限値でも遮断しない。
+///
 /// ロジットまたは `config.temperature` が非有限値 (`NaN` / 無限大) の場合は、
 /// 判定不能な入力を通過させないため、脅威かつ OOD としてフェイルクローズで遮断する。
 /// いずれかの閾値が非有限値の場合も、比較が常に `false` となる誤設定を通過させないため、
@@ -180,6 +185,17 @@ pub fn evaluate_multitask_logits(
     pii_logit: f64,
     config: &MultiTaskScannerConfig,
 ) -> MultiTaskScanResult {
+    if !config.enabled {
+        return MultiTaskScanResult {
+            injection_prob: 0.0,
+            toxicity_prob: 0.0,
+            pii_prob: 0.0,
+            free_energy: 0.0,
+            is_threat_detected: false,
+            is_ood: false,
+            violations: Vec::new(),
+        };
+    }
     let logits = [inj_logit, tox_logit, pii_logit];
     if config.has_non_finite_threshold() {
         return fail_closed_result(
@@ -275,6 +291,21 @@ mod tests {
         assert!(res.injection_prob < 0.1);
         assert!(res.toxicity_prob < 0.1);
         assert!(res.pii_prob < 0.1);
+    }
+
+    #[test]
+    fn test_evaluate_multitask_disabled_skips_evaluation() {
+        let config = MultiTaskScannerConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        // 脅威ロジットや非有限値でも、無効化時は違反を返さない
+        for logits in [(5.0, 5.0, 5.0), (f64::NAN, 0.0, 0.0), (0.0, 0.0, 0.0)] {
+            let res = evaluate_multitask_logits(logits.0, logits.1, logits.2, &config);
+            assert!(!res.is_threat_detected);
+            assert!(!res.is_ood);
+            assert!(res.violations.is_empty());
+        }
     }
 
     #[test]

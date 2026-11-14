@@ -55,7 +55,8 @@ impl GuardrailEngine {
         let enabled = fast_fail_config.enabled
             || window_config.enabled
             || multitask_config.enabled
-            || hallucination_config.enabled;
+            || hallucination_config.enabled
+            || streaming_config.enabled;
         let fast_fail = Arc::new(FastFailScanner::new(fast_fail_config));
 
         Self {

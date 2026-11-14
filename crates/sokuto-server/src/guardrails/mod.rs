@@ -130,6 +130,13 @@ pub struct PreprocessReport {
     pub added_arithmetic_summary: bool,
     /// 基準時刻メタデータが付加されたか。
     pub added_reference_time: bool,
+    /// 基準時刻メタデータ付与前の正規化済み State 本文のバイト長。
+    ///
+    /// 基準時刻メタデータは State 末尾へ追記されるため、`state[..state_body_len]` が
+    /// 時刻に依存しない本文となる。State キャッシュキーの算出元として利用し、
+    /// 同一本文の再送でも秒単位のタイムスタンプでキーが変動することを防ぐ。
+    /// 空 State やガードレール無効時は `None` となる。
+    pub state_body_len: Option<usize>,
     /// 境界縮約窓が適用されたか。
     pub window_truncated: bool,
 }
@@ -385,6 +392,9 @@ impl GuardrailPipeline {
                 report.added_arithmetic_summary = true;
             }
 
+            // 基準時刻メタデータ付与前の本文長を記録 (キャッシュキー算出用)
+            report.state_body_len = Some(raw_state.len());
+
             // 基準時刻メタデータの付加
             if self.config.temporal.attach_reference_time {
                 append_reference_time_metadata(
@@ -574,6 +584,35 @@ mod tests {
 
         let criteria_map = q1.criteria.as_ref().unwrap().as_map().unwrap();
         assert_eq!(criteria_map.get("yes").unwrap(), "はい [ OP ]");
+    }
+
+    #[test]
+    fn test_pipeline_state_body_len_excludes_reference_time() {
+        let pipeline = GuardrailPipeline::default();
+        let time_a = Utc.with_ymd_and_hms(2026, 9, 22, 10, 0, 0).unwrap();
+        let time_b = Utc.with_ymd_and_hms(2026, 9, 22, 10, 0, 1).unwrap();
+
+        let run = |ref_time| {
+            let mut req = SystemOneRequest::new(
+                Value::String("在庫が不足している。".to_string()),
+                IndexMap::new(),
+            );
+            let report = pipeline.process(&mut req, Some(ref_time)).unwrap();
+            (req.state.as_str().unwrap().to_string(), report)
+        };
+
+        let (state_a, report_a) = run(time_a);
+        let (state_b, report_b) = run(time_b);
+
+        // 基準時刻が異なる State 全文は一致しない
+        assert_ne!(state_a, state_b);
+        assert!(report_a.added_reference_time);
+
+        // 本文部分は基準時刻に依存せず一致し、メタデータを含まない
+        let body_a = &state_a[..report_a.state_body_len.unwrap()];
+        let body_b = &state_b[..report_b.state_body_len.unwrap()];
+        assert_eq!(body_a, body_b);
+        assert!(!body_a.contains("[Reference Time:"));
     }
 
     #[test]

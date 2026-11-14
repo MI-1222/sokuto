@@ -86,6 +86,22 @@ impl ResolvedStateInput {
     }
 }
 
+/// State キャッシュキーの算出元となる文字列を返す。
+///
+/// 前処理で末尾に付加される基準時刻メタデータ (`[Reference Time: ...]`) は
+/// 秒単位で変動するため、キーに含めると同一本文の再送でもキャッシュがヒットしない。
+/// `body_len` が有効な文字境界を指す場合は先頭 `body_len` バイト (メタデータ除外済みの本文) を、
+/// `None` または不正な位置の場合は `state_text` 全体を返す。
+///
+/// # 引数
+/// - `state_text`: 前処理後の State 全文。
+/// - `body_len`: `PreprocessReport::state_body_len` の値。
+fn cache_key_source(state_text: &str, body_len: Option<usize>) -> &str {
+    body_len
+        .and_then(|len| state_text.get(..len))
+        .unwrap_or(state_text)
+}
+
 /// 共通推論ディスパッチおよび実行制御サービス。
 #[derive(Clone)]
 pub struct InferenceService {
@@ -123,14 +139,18 @@ impl InferenceService {
             _ => false,
         };
 
-        if is_raw_state_empty {
+        let state_body_len = if is_raw_state_empty {
             // 空 State 時はメタデータ追記をバイパスし、質問側のガードレール検証のみ実行
             self.state
                 .guardrail_pipeline
                 .process_questions_only(&mut req, None)?;
+            None
         } else {
-            self.state.guardrail_pipeline.process(&mut req, None)?;
-        }
+            self.state
+                .guardrail_pipeline
+                .process(&mut req, None)?
+                .state_body_len
+        };
 
         let question_count = req.questions.len();
 
@@ -181,11 +201,9 @@ impl InferenceService {
                 ));
             }
         } else {
-            let key = self
-                .state
-                .cache_manager
-                .as_ref()
-                .map(|_| StateCacheManager::compute_key(&state_text));
+            let key = self.state.cache_manager.as_ref().map(|_| {
+                StateCacheManager::compute_key(cache_key_source(&state_text, state_body_len))
+            });
             ResolvedStateInput::Inline {
                 text: state_text,
                 key,
@@ -591,6 +609,26 @@ fn execute_dual_engine(
 mod tests {
     use super::*;
     use sokuto_runtime::engine::CacheCompressionMode;
+
+    #[test]
+    fn test_cache_key_source_excludes_metadata() {
+        let body = "在庫が不足している。";
+        let state_a = format!("{body}\n[Reference Time: 2026-09-22T10:00:00Z]");
+        let state_b = format!("{body}\n[Reference Time: 2026-09-22T10:00:01Z]");
+
+        // 本文長を指定した場合、メタデータ差異に関わらず同一キーとなること
+        let key_a = StateCacheManager::compute_key(cache_key_source(&state_a, Some(body.len())));
+        let key_b = StateCacheManager::compute_key(cache_key_source(&state_b, Some(body.len())));
+        assert_eq!(key_a, key_b);
+        assert_eq!(key_a, StateCacheManager::compute_key(body));
+
+        // 本文長が未指定の場合は全文が対象となること
+        assert_eq!(cache_key_source(&state_a, None), state_a);
+
+        // 文字境界を跨ぐ不正な本文長は全文へフォールバックすること
+        assert_eq!(cache_key_source(body, Some(1)), body);
+        assert_eq!(cache_key_source(body, Some(body.len() + 1)), body);
+    }
 
     #[test]
     fn test_resolved_state_input_state_key() {

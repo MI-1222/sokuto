@@ -50,6 +50,11 @@ fn default_timeout_ms() -> u64 {
 }
 
 /// DAG ノード種別 DTO。
+///
+/// ステップ実行結果 (`DagStepResultDto`) の `node_type` に用いる、レスポンス専用の型である。
+/// `sokuto-runtime` の `DagNodeType` を OpenAPI スキーマとして公開するために `ToSchema` を
+/// 実装する必要があり、ランタイム側へ `utoipa` を依存させないため別型として保持している。
+/// そのため `DagNodeType` からの変換 (`From`) のみを提供し、逆方向は持たない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DagNodeTypeDto {
@@ -280,17 +285,6 @@ pub struct DagUsageDto {
 // ---------------------------------------------------------------------------
 // sokuto-runtime 型との相互変換 (From / Into) 実装
 // ---------------------------------------------------------------------------
-
-impl From<DagNodeTypeDto> for DagNodeType {
-    fn from(dto: DagNodeTypeDto) -> Self {
-        match dto {
-            DagNodeTypeDto::Inference => DagNodeType::Inference,
-            DagNodeTypeDto::Branch => DagNodeType::Branch,
-            DagNodeTypeDto::Parallel => DagNodeType::Parallel,
-            DagNodeTypeDto::Escalate => DagNodeType::Escalate,
-        }
-    }
-}
 
 impl From<DagNodeType> for DagNodeTypeDto {
     fn from(kind: DagNodeType) -> Self {

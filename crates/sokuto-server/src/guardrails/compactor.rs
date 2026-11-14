@@ -8,6 +8,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::guardrails::fast_fail::is_invisible_format_char;
+
 /// 3 回以上連続する改行を 2 回 (`\n\n`) に正規化する正規表現。
 static EXCESSIVE_NEWLINES_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\n{3,}").expect("連続改行正規表現のコンパイルに成功すること。"));
@@ -42,12 +44,21 @@ impl Default for CompactorConfig {
 }
 
 /// ゼロ幅文字や不可視制御文字を判定する。
+///
+/// 書式制御文字 (ゼロ幅文字, 方向制御, 異体字セレクタ等) の集合は、Fast-Fail 走査と共有する。
+/// 走査が読み飛ばす文字をここで除去しないと、走査後に縮約で文字列が連結して結果が変わるためである。
+/// 制御文字のうち改行・タブは本文の構造として保持する。
 #[inline]
 fn is_invisible_or_control(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}'
-    ) || (c.is_control() && c != '\n' && c != '\t' && c != '\r')
+    is_invisible_format_char(c) || (c.is_control() && c != '\n' && c != '\t' && c != '\r')
+}
+
+/// 連続する水平空白 (改行を除く空白文字) を 1 つの半角空白へ圧縮する。
+///
+/// 圧縮の必要がなければ入力を借用のまま返却する。
+/// Fast-Fail 走査ビューも同じ規則で圧縮し、縮約後に成立する禁止語を走査で検知できるようにする。
+pub(crate) fn collapse_excessive_whitespace(text: &str) -> Cow<'_, str> {
+    EXCESSIVE_WHITESPACE_REGEX.replace_all(text, " ")
 }
 
 /// 行を `\n` 区切りで書き出すライタ。
@@ -239,14 +250,8 @@ pub fn compact_text<'a>(text: &'a str, config: &CompactorConfig) -> Cow<'a, str>
         current = Cow::Owned(collapsed);
     }
 
-    // 3. 同一文字の極端な連続の短縮
-    if config.collapse_repeated_chars
-        && let Some(collapsed) = collapse_repeated_chars_fast(&current)
-    {
-        current = Cow::Owned(collapsed);
-    }
-
-    // 4. 過剰な空白・改行の縮約
+    // 3. 過剰な空白・改行の縮約
+    // 同一文字の連続圧縮より先に行い、20 個以上の連続空白・改行が省略マーカーへ置換されるのを防ぐ。
     if config.collapse_whitespace {
         let has_excessive_newlines = EXCESSIVE_NEWLINES_REGEX.is_match(&current);
         let has_excessive_whitespace = EXCESSIVE_WHITESPACE_REGEX.is_match(&current);
@@ -259,10 +264,17 @@ pub fn compact_text<'a>(text: &'a str, config: &CompactorConfig) -> Cow<'a, str>
                     .into_owned();
             }
             if has_excessive_whitespace {
-                s = EXCESSIVE_WHITESPACE_REGEX.replace_all(&s, " ").into_owned();
+                s = collapse_excessive_whitespace(&s).into_owned();
             }
             current = Cow::Owned(s);
         }
+    }
+
+    // 4. 同一文字の極端な連続の短縮
+    if config.collapse_repeated_chars
+        && let Some(collapsed) = collapse_repeated_chars_fast(&current)
+    {
+        current = Cow::Owned(collapsed);
     }
 
     current
@@ -284,6 +296,77 @@ mod tests {
         let raw = "こんにちは\u{200B}世界\u{FEFF}！";
         let res = compact_text(raw, &config);
         assert_eq!(res, "こんにちは世界！");
+    }
+
+    #[test]
+    fn test_strip_invisible_chars_covers_bidi_and_variation_selectors() {
+        let config = CompactorConfig {
+            collapse_whitespace: false,
+            collapse_repeated_chars: false,
+            max_identical_consecutive_lines: 0,
+            ..Default::default()
+        };
+
+        // 方向制御文字、異体字セレクタ、単語結合子、LRM/RLM は除去対象。
+        for invisible in [
+            '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{200E}', '\u{200F}',
+            '\u{2060}', '\u{2066}', '\u{2069}', '\u{FE00}', '\u{FE0F}', '\u{034F}', '\u{180E}',
+        ] {
+            let raw = format!("[O{invisible}P]");
+            assert_eq!(
+                compact_text(&raw, &config),
+                "[OP]",
+                "U+{:04X}",
+                invisible as u32
+            );
+        }
+
+        // 改行・タブは本文の構造として保持する。
+        assert_eq!(compact_text("a\tb\r\nc", &config), "a\tb\r\nc");
+    }
+
+    #[test]
+    fn test_strip_invisible_chars_matches_fast_fail_scan_view() {
+        let config = CompactorConfig {
+            collapse_whitespace: false,
+            collapse_repeated_chars: false,
+            max_identical_consecutive_lines: 0,
+            ..Default::default()
+        };
+
+        // 走査ビューが読み飛ばす書式制御文字は、縮約でも必ず除去される。
+        for code in 0u32..=0xFFFF {
+            let Some(c) = char::from_u32(code) else {
+                continue;
+            };
+            if is_invisible_format_char(c) {
+                let raw = format!("a{c}b");
+                assert_eq!(compact_text(&raw, &config), "ab", "U+{code:04X}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_collapse_whitespace_runs_before_repeated_chars() {
+        let config = CompactorConfig::default();
+
+        // 20 個以上の連続空白・改行・タブは、省略マーカーではなく空白縮約で処理される。
+        let raw = format!("前{}後", " ".repeat(30));
+        let res = compact_text(&raw, &config);
+        assert_eq!(res, "前 後");
+
+        let raw = format!("前{}後", "\n".repeat(25));
+        let res = compact_text(&raw, &config);
+        assert_eq!(res, "前\n\n後");
+
+        let raw = format!("前{}後", "\t".repeat(20));
+        let res = compact_text(&raw, &config);
+        assert_eq!(res, "前 後");
+
+        // 空白以外の極端な連続は従来どおり省略マーカーへ置換される。
+        let raw = format!("前{}後", "あ".repeat(25));
+        let res = compact_text(&raw, &config);
+        assert_eq!(res, "前あああああ[...省略...]後");
     }
 
     #[test]

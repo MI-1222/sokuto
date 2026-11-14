@@ -131,7 +131,7 @@ impl io::Write for Utf8LenCounter {
 /// `Cow` に対して「変更が生じた場合のみ所有する」連鎖変換を適用する。
 ///
 /// `f` が借用を返した場合は入力の所有状態を保ち、新規文字列を返した場合のみ置き換える。
-/// `sanitize_text` → `compact_text` → `normalize_temporal` のように、
+/// `compact_text` → `sanitize_text` → `normalize_temporal` のように、
 /// 借用元の寿命が連鎖する変換をヒープ確保なしで合成するために用いる。
 pub(crate) fn map_cow<'a>(
     text: Cow<'a, str>,

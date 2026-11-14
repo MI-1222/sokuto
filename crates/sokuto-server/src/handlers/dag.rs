@@ -8,10 +8,10 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use sokuto_runtime::dag::DagError;
 use sokuto_runtime::dag::schema::{DagDefinition, DagNodeType};
 
 use crate::error::{ErrorResponse, ServerError};
+use crate::extract::ApiJson;
 use crate::metrics::{record_dag_execution, record_dag_node_execution};
 use crate::schema::dag::{DagRequest, DagResponse};
 use crate::state::AppState;
@@ -34,7 +34,8 @@ pub const MAX_DAG_TIMEOUT_MS: u64 = 5000;
     request_body = DagRequest,
     responses(
         (status = 200, description = "DAG 実行成功 (完了またはエスカレーション)", body = DagResponse),
-        (status = 400, description = "DAG 定義スキーマまたは整合性検証違反", body = ErrorResponse),
+        (status = 400, description = "DAG 定義の整合性検証違反 (未定義ノード参照、循環など)", body = ErrorResponse),
+        (status = 422, description = "ノード定義の型不整合 (種別に合わないフィールド、必須フィールドの欠落、未知の `node_type`)", body = ErrorResponse),
         (status = 504, description = "DAG 実行タイムアウト", body = ErrorResponse),
         (status = 503, description = "セッションプール枯渇", body = ErrorResponse),
         (status = 500, description = "推論エンジンまたはサーバー内部障害", body = ErrorResponse)
@@ -42,13 +43,11 @@ pub const MAX_DAG_TIMEOUT_MS: u64 = 5000;
 )]
 pub async fn dag_handler(
     State(state): State<Arc<AppState>>,
-    axum::Json(mut req): axum::Json<DagRequest>,
+    ApiJson(mut req): ApiJson<DagRequest>,
 ) -> Result<impl IntoResponse, ServerError> {
-    // 1. DagDefinition DTO からランタイム型への変換 (ハードタイムアウト上限クランプ適用)
-    let mut dag_def: DagDefinition = req
-        .dag
-        .try_into()
-        .map_err(|err| ServerError::Dag(DagError::Validation(err)))?;
+    // 1. DagDefinition DTO からランタイム型への変換 (ハードタイムアウト上限クランプ適用)。
+    //    ノード定義の型整合性はデシリアライズ時点で保証済みのため変換は失敗しない。
+    let mut dag_def: DagDefinition = req.dag.into();
     let requested_timeout = req.timeout_ms.unwrap_or(dag_def.timeout_ms);
     dag_def.timeout_ms = requested_timeout.min(MAX_DAG_TIMEOUT_MS);
 

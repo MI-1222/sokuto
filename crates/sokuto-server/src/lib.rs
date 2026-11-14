@@ -23,6 +23,7 @@ pub use sokuto_core as core;
 pub use sokuto_runtime as runtime;
 
 pub mod error;
+pub mod extract;
 pub mod guardrails;
 pub mod handlers;
 pub mod metrics;

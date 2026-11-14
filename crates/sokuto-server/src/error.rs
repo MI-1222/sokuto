@@ -76,6 +76,12 @@ pub enum ServerError {
     #[error("State キャッシュミス: {0}")]
     StateCacheMiss(String),
 
+    /// JSON ボディの抽出失敗 (構文エラー、型不整合、`Content-Type` 不備など)。
+    ///
+    /// ステータスコードは `JsonRejection` のものをそのまま用いる。
+    #[error("JSON ボディの抽出に失敗: {0}")]
+    InvalidJson(#[from] axum::extract::rejection::JsonRejection),
+
     /// サーバー内部の不整合・障害。
     #[error("サーバー内部エラー: {0}")]
     Internal(String),
@@ -192,6 +198,12 @@ impl IntoResponse for ServerError {
                     msg,
                 )
             }
+            ServerError::InvalidJson(rejection) => (
+                rejection.status(),
+                "invalid_request_error",
+                crate::extract::json_rejection_code(&rejection),
+                rejection.body_text(),
+            ),
             ServerError::Internal(msg) => {
                 tracing::error!("サーバー内部エラーが発生しました: {}", msg);
                 (

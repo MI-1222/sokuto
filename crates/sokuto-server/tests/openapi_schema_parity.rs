@@ -425,8 +425,8 @@ fn test_system_routing_summary_schema_parity() {
 #[test]
 fn test_dag_schema_and_roundtrip_parity() {
     use sokuto_server::schema::dag::{
-        DagDefinitionDto, DagNodeDto, DagNodeTypeDto, DagRequest, DagResponse, DagUsageDto,
-        NodeConditionDto, NodeConditionOpDto,
+        DagDefinitionDto, DagNodeDto, DagRequest, DagResponse, DagUsageDto, NodeConditionDto,
+        NodeConditionOpDto,
     };
 
     let spec = generate_openapi_spec();
@@ -445,28 +445,20 @@ fn test_dag_schema_and_roundtrip_parity() {
     let mut nodes = indexmap::IndexMap::new();
     nodes.insert(
         "step1".to_string(),
-        DagNodeDto {
-            node_type: DagNodeTypeDto::Inference,
-            question: Some(Question::new_noul("テスト質問")),
+        DagNodeDto::Inference {
+            question: Question::new_noul("テスト質問"),
             conditions: vec![NodeConditionDto {
                 field: "answer".to_string(),
                 op: NodeConditionOpDto::Eq,
                 value: Some(serde_json::Value::Bool(true)),
                 target_node: "escalate".to_string(),
             }],
-            parallel_nodes: Vec::new(),
-            join_node: None,
             reason: None,
         },
     );
     nodes.insert(
         "escalate".to_string(),
-        DagNodeDto {
-            node_type: DagNodeTypeDto::Escalate,
-            question: None,
-            conditions: Vec::new(),
-            parallel_nodes: Vec::new(),
-            join_node: None,
+        DagNodeDto::Escalate {
             reason: Some("不確実性によるエスカレーション".to_string()),
         },
     );

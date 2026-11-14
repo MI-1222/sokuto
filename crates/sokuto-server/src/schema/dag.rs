@@ -7,7 +7,6 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use sokuto_core::gating::GatingMetadata;
 use sokuto_core::schema::{Answer, Question};
-use sokuto_runtime::dag::DagValidationError;
 use sokuto_runtime::dag::schema::{
     DagDefinition, DagExecutionResult, DagNode, DagNodeType, NodeCondition, NodeConditionOp,
     StepExecutionResult,
@@ -65,30 +64,55 @@ pub enum DagNodeTypeDto {
 }
 
 /// DAG を構成する個々のノード定義 DTO。
+///
+/// `sokuto-runtime` の `DagNode` と同じく、`node_type` をタグとする直和型で表現する。
+/// 種別ごとに必要なフィールドのみを持つため、種別に合わないフィールドの指定や
+/// 必須フィールドの欠落はデシリアライズ時点で拒否され、不正な組み合わせを型で排除できる。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-pub struct DagNodeDto {
-    /// ノードの種別。
-    pub node_type: DagNodeTypeDto,
+#[serde(tag = "node_type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DagNodeDto {
+    /// 単一質問のモデル推論を実行するノード。
+    Inference {
+        /// 推論で実行する質問仕様。
+        question: Question,
 
-    /// 推論ノード (`Inference`) で実行する質問仕様。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub question: Option<Question>,
+        /// ノード完了後の条件付き遷移規則リスト。先頭から順に評価される。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        conditions: Vec<NodeConditionDto>,
 
-    /// ノード完了後の条件付き遷移規則リスト。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub conditions: Vec<NodeConditionDto>,
+        /// 推論の理由説明文。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// 先行ノードの判定値・確信度のみに基づいて遷移先を決定する純粋な条件分岐ノード。
+    Branch {
+        /// ノード完了後の条件付き遷移規則リスト。先頭から順に評価される。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        conditions: Vec<NodeConditionDto>,
 
-    /// 並行実行対象となるノード ID 一覧 (`Parallel` ノード用)。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub parallel_nodes: Vec<String>,
+        /// 分岐の理由説明文。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// 独立した複数の質問を並行実行し合流するノード。独自の遷移条件は持てない。
+    Parallel {
+        /// 並行実行対象となるノード ID 一覧。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parallel_nodes: Vec<String>,
 
-    /// 並行実行完了後の合流先ノード ID (`Parallel` ノード用)。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub join_node: Option<String>,
+        /// 並行実行完了後の合流先ノード ID。
+        join_node: String,
 
-    /// エスカレーションまたは分岐の理由説明文。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+        /// 並行実行の理由説明文。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// 確信度不足や例外検知時に上位 LLM または人手へ委ねるエスカレーションノード。終端であり遷移条件は持てない。
+    Escalate {
+        /// エスカレーションの理由説明文。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
 }
 
 /// 条件付き遷移規則 DTO。
@@ -302,67 +326,33 @@ impl From<NodeCondition> for NodeConditionDto {
     }
 }
 
-fn convert_node_dto(node_id: &str, dto: DagNodeDto) -> Result<DagNode, DagValidationError> {
-    let node_type: DagNodeType = dto.node_type.into();
-    match node_type {
-        DagNodeType::Inference => {
-            let question = dto
-                .question
-                .ok_or_else(|| DagValidationError::InvalidNodeSpec {
-                    node_id: node_id.to_string(),
-                    node_type,
-                    reason: "Inference ノードには question の定義が必須です。".to_string(),
-                })?;
-            Ok(DagNode::Inference {
+impl From<DagNodeDto> for DagNode {
+    fn from(dto: DagNodeDto) -> Self {
+        match dto {
+            DagNodeDto::Inference {
                 question,
-                conditions: dto.conditions.into_iter().map(Into::into).collect(),
-                reason: dto.reason,
-            })
-        }
-        DagNodeType::Branch => Ok(DagNode::Branch {
-            conditions: dto.conditions.into_iter().map(Into::into).collect(),
-            reason: dto.reason,
-        }),
-        DagNodeType::Parallel => {
-            if !dto.conditions.is_empty() {
-                return Err(DagValidationError::InvalidNodeSpec {
-                    node_id: node_id.to_string(),
-                    node_type,
-                    reason: "Parallel ノードは独自の conditions を持てません。".to_string(),
-                });
-            }
-            let join_node = dto
-                .join_node
-                .ok_or_else(|| DagValidationError::InvalidNodeSpec {
-                    node_id: node_id.to_string(),
-                    node_type,
-                    reason: "Parallel ノードには join_node の定義が必須です。".to_string(),
-                })?;
-            Ok(DagNode::Parallel {
-                parallel_nodes: dto.parallel_nodes,
+                conditions,
+                reason,
+            } => DagNode::Inference {
+                question,
+                conditions: conditions.into_iter().map(Into::into).collect(),
+                reason,
+            },
+            DagNodeDto::Branch { conditions, reason } => DagNode::Branch {
+                conditions: conditions.into_iter().map(Into::into).collect(),
+                reason,
+            },
+            DagNodeDto::Parallel {
+                parallel_nodes,
                 join_node,
-                reason: dto.reason,
-            })
+                reason,
+            } => DagNode::Parallel {
+                parallel_nodes,
+                join_node,
+                reason,
+            },
+            DagNodeDto::Escalate { reason } => DagNode::Escalate { reason },
         }
-        DagNodeType::Escalate => {
-            if !dto.conditions.is_empty() {
-                return Err(DagValidationError::InvalidNodeSpec {
-                    node_id: node_id.to_string(),
-                    node_type,
-                    reason: "Escalate ノードは終端ノードであり、conditions を持てません。"
-                        .to_string(),
-                });
-            }
-            Ok(DagNode::Escalate { reason: dto.reason })
-        }
-    }
-}
-
-impl TryFrom<DagNodeDto> for DagNode {
-    type Error = DagValidationError;
-
-    fn try_from(dto: DagNodeDto) -> Result<Self, Self::Error> {
-        convert_node_dto("", dto)
     }
 }
 
@@ -373,61 +363,37 @@ impl From<DagNode> for DagNodeDto {
                 question,
                 conditions,
                 reason,
-            } => Self {
-                node_type: DagNodeTypeDto::Inference,
-                question: Some(question),
+            } => Self::Inference {
+                question,
                 conditions: conditions.into_iter().map(Into::into).collect(),
-                parallel_nodes: Vec::new(),
-                join_node: None,
                 reason,
             },
-            DagNode::Branch { conditions, reason } => Self {
-                node_type: DagNodeTypeDto::Branch,
-                question: None,
+            DagNode::Branch { conditions, reason } => Self::Branch {
                 conditions: conditions.into_iter().map(Into::into).collect(),
-                parallel_nodes: Vec::new(),
-                join_node: None,
                 reason,
             },
             DagNode::Parallel {
                 parallel_nodes,
                 join_node,
                 reason,
-            } => Self {
-                node_type: DagNodeTypeDto::Parallel,
-                question: None,
-                conditions: Vec::new(),
+            } => Self::Parallel {
                 parallel_nodes,
-                join_node: Some(join_node),
+                join_node,
                 reason,
             },
-            DagNode::Escalate { reason } => Self {
-                node_type: DagNodeTypeDto::Escalate,
-                question: None,
-                conditions: Vec::new(),
-                parallel_nodes: Vec::new(),
-                join_node: None,
-                reason,
-            },
+            DagNode::Escalate { reason } => Self::Escalate { reason },
         }
     }
 }
 
-impl TryFrom<DagDefinitionDto> for DagDefinition {
-    type Error = DagValidationError;
-
-    fn try_from(dto: DagDefinitionDto) -> Result<Self, Self::Error> {
-        let mut nodes = IndexMap::with_capacity(dto.nodes.len());
-        for (k, v) in dto.nodes {
-            let node = convert_node_dto(&k, v)?;
-            nodes.insert(k, node);
-        }
-        Ok(Self {
+impl From<DagDefinitionDto> for DagDefinition {
+    fn from(dto: DagDefinitionDto) -> Self {
+        Self {
             dag_id: dto.dag_id,
             timeout_ms: dto.timeout_ms,
             entry_node: dto.entry_node,
-            nodes,
-        })
+            nodes: dto.nodes.into_iter().map(|(k, v)| (k, v.into())).collect(),
+        }
     }
 }
 
@@ -506,82 +472,98 @@ impl From<DagExecutionResult> for DagResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn parse_node(value: serde_json::Value) -> Result<DagNodeDto, serde_json::Error> {
+        serde_json::from_value(value)
+    }
 
     #[test]
-    fn test_convert_node_dto_inference_missing_question_fails() {
-        let dto = DagNodeDto {
-            node_type: DagNodeTypeDto::Inference,
-            question: None,
-            conditions: vec![],
-            parallel_nodes: vec![],
-            join_node: None,
-            reason: None,
-        };
-        let res = DagNode::try_from(dto);
+    fn test_deserialize_inference_node_with_all_fields_succeeds() {
+        let node = parse_node(json!({
+            "node_type": "inference",
+            "question": {"type": "noul", "instructions": "テスト質問"},
+            "conditions": [
+                {"field": "answer", "op": "eq", "value": true, "target_node": "next"}
+            ],
+            "reason": "理由"
+        }));
         assert!(matches!(
-            res,
-            Err(DagValidationError::InvalidNodeSpec { .. })
+            node,
+            Ok(DagNodeDto::Inference { ref conditions, .. }) if conditions.len() == 1
         ));
     }
 
     #[test]
-    fn test_convert_node_dto_parallel_missing_join_node_fails() {
-        let dto = DagNodeDto {
-            node_type: DagNodeTypeDto::Parallel,
-            question: None,
-            conditions: vec![],
-            parallel_nodes: vec!["task1".to_string()],
-            join_node: None,
-            reason: None,
-        };
-        let res = DagNode::try_from(dto);
-        assert!(matches!(
-            res,
-            Err(DagValidationError::InvalidNodeSpec { .. })
-        ));
+    fn test_deserialize_inference_missing_question_fails() {
+        let res = parse_node(json!({"node_type": "inference"}));
+        assert!(res.is_err());
     }
 
     #[test]
-    fn test_convert_node_dto_parallel_with_conditions_fails() {
-        let dto = DagNodeDto {
-            node_type: DagNodeTypeDto::Parallel,
-            question: None,
-            conditions: vec![NodeConditionDto {
-                field: "confidence".to_string(),
-                op: NodeConditionOpDto::ConfidenceGte,
-                value: Some(serde_json::json!(0.5)),
-                target_node: "join".to_string(),
-            }],
-            parallel_nodes: vec!["task1".to_string()],
-            join_node: Some("join".to_string()),
-            reason: None,
-        };
-        let res = DagNode::try_from(dto);
-        assert!(matches!(
-            res,
-            Err(DagValidationError::InvalidNodeSpec { .. })
-        ));
+    fn test_deserialize_parallel_missing_join_node_fails() {
+        let res = parse_node(json!({
+            "node_type": "parallel",
+            "parallel_nodes": ["task1"]
+        }));
+        assert!(res.is_err());
     }
 
     #[test]
-    fn test_convert_node_dto_escalate_with_conditions_fails() {
-        let dto = DagNodeDto {
-            node_type: DagNodeTypeDto::Escalate,
-            question: None,
-            conditions: vec![NodeConditionDto {
-                field: "confidence".to_string(),
-                op: NodeConditionOpDto::ConfidenceGte,
-                value: Some(serde_json::json!(0.5)),
-                target_node: "root".to_string(),
-            }],
-            parallel_nodes: vec![],
-            join_node: None,
-            reason: Some("終端".to_string()),
+    fn test_deserialize_parallel_with_conditions_fails() {
+        let res = parse_node(json!({
+            "node_type": "parallel",
+            "parallel_nodes": ["task1"],
+            "join_node": "join",
+            "conditions": []
+        }));
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_deserialize_escalate_with_conditions_fails() {
+        let res = parse_node(json!({
+            "node_type": "escalate",
+            "conditions": [
+                {"field": "confidence", "op": "confidence_gte", "value": 0.5, "target_node": "root"}
+            ]
+        }));
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_deserialize_branch_with_parallel_fields_fails() {
+        let res = parse_node(json!({
+            "node_type": "branch",
+            "join_node": "join"
+        }));
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_deserialize_inference_with_parallel_fields_fails() {
+        let res = parse_node(json!({
+            "node_type": "inference",
+            "question": {"type": "noul", "instructions": "テスト質問"},
+            "parallel_nodes": []
+        }));
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_deserialize_unknown_node_type_fails() {
+        let res = parse_node(json!({"node_type": "unknown"}));
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_node_dto_runtime_roundtrip_preserves_node() {
+        let dto = DagNodeDto::Parallel {
+            parallel_nodes: vec!["task1".to_string(), "task2".to_string()],
+            join_node: "join".to_string(),
+            reason: Some("並行評価".to_string()),
         };
-        let res = DagNode::try_from(dto);
-        assert!(matches!(
-            res,
-            Err(DagValidationError::InvalidNodeSpec { .. })
-        ));
+        let node: DagNode = dto.clone().into();
+        assert_eq!(DagNodeDto::from(node), dto);
     }
 }

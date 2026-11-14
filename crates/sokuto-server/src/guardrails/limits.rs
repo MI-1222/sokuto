@@ -20,8 +20,15 @@ pub const DEFAULT_MAX_QUESTION_CHARS: usize = 8_192;
 /// デフォルトの推定総トークン数上限 (約 16,384 トークン)。
 pub const DEFAULT_MAX_ESTIMATED_TOKENS: usize = 16_384;
 
-/// デフォルトのリクエストボディ最大許容バイト数 (2MB)。
-pub const DEFAULT_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+/// デフォルトのリクエストボディ最大許容バイト数 (10MB)。
+///
+/// ボディ上限の唯一の定義元であり、以下の双方がこの値を参照する。
+/// - ルーターの `DefaultBodyLimit` (`create_router` が `LimitsConfig::max_body_bytes` 経由で適用)。
+/// - `GuardrailEngine` のボディ読み込み上限 (`inline_guardrail_middleware`)。
+///
+/// 文字数上限 (`DEFAULT_MAX_STATE_CHARS` 等) を満たす日本語リクエスト
+/// (1 文字 3 バイト) が収まる大きさとし、公開 API 仕様の「最大 10MB」とも一致させる。
+pub const DEFAULT_MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 /// リソース制限ガードレールの設定構造体。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +42,8 @@ pub struct LimitsConfig {
     /// リクエスト全体の最大推定トークン数。
     pub max_estimated_tokens: usize,
     /// リクエストボディ全体の最大許容バイト数。
+    ///
+    /// `create_router` がルーターの `DefaultBodyLimit` として適用する。
     pub max_body_bytes: usize,
 }
 

@@ -48,10 +48,20 @@ pub fn version() -> &'static str {
 /// ソケットバインドを行わずに `Router` を返却するため、
 /// `tower::ServiceExt::oneshot` 等を用いたインメモリ統合テストが可能である。
 ///
+/// リクエストボディ上限は `state.guardrail_pipeline` の `LimitsConfig::max_body_bytes`
+/// (デフォルト 10MB) を `DefaultBodyLimit` として全ルートに適用する。
+///
+/// `inline_guardrail_middleware` は本ルーターに組み込まない。
+/// 入力の Fast-Fail 走査とリソース上限検証は `InferenceService` 内の `GuardrailPipeline` が担うため、
+/// 二重走査とボディの二重バッファリングを避ける目的である。
+/// 同ミドルウェアは外部 LLM へのプロキシ等、独自ルーターへ明示的に組み込んで利用する。
+///
 /// # 引数
 /// - `state`: アプリケーション共有状態。
 /// - `prometheus_handle`: Prometheus メトリクスレンダリングハンドル(任意)。
 pub fn create_router(state: Arc<AppState>, prometheus_handle: Option<PrometheusHandle>) -> Router {
+    let max_body_bytes = state.guardrail_pipeline.config().limits.max_body_bytes;
+
     let api_routes = Router::new()
         .route("/v1/systemone", post(handlers::system_one_handler))
         .route(
@@ -67,8 +77,8 @@ pub fn create_router(state: Arc<AppState>, prometheus_handle: Option<PrometheusH
 
     let router = Router::new()
         .merge(api_routes)
-        // 巨大リクエストによる OOM を防止するボディ制限(10MB)
-        .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
+        // 巨大リクエストによる OOM を防止するボディ制限(`LimitsConfig::max_body_bytes`)
+        .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http());
 

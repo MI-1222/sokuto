@@ -218,7 +218,7 @@ pub async fn inline_guardrail_middleware(
 
     let (parts, body) = req.into_parts();
 
-    // 設定された上限 (デフォルト 2MB) でリクエストボディをメモリ効率良く取得
+    // 設定された上限 (デフォルト `DEFAULT_MAX_BODY_BYTES`) でリクエストボディをメモリ効率良く取得
     let bytes: Bytes = match axum::body::to_bytes(body, engine.max_body_bytes()).await {
         Ok(b) => b,
         Err(err) => {

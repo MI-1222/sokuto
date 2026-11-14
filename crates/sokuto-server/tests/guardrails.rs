@@ -83,6 +83,48 @@ fn init_test_app_state_with_guardrail(
     Some(Arc::new(state))
 }
 
+/// ルーターのボディ上限が `LimitsConfig::max_body_bytes` に連動することの検証。
+#[tokio::test]
+async fn test_router_body_limit_follows_limits_config() {
+    let guardrail_config = GuardrailConfig {
+        limits: LimitsConfig {
+            max_body_bytes: 256,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let state = match init_test_app_state_with_guardrail(guardrail_config, 16) {
+        Some(s) => s,
+        None => return,
+    };
+    let app = create_router(state, None);
+
+    // 上限 (256 バイト) を超える State を含むリクエストは本文読み込み段階で 413 となる
+    let questions = IndexMap::from([(
+        "q1".to_string(),
+        Question::new_choice(
+            "テスト指示".to_string(),
+            IndexMap::from([("yes".to_string(), "はい".to_string())]),
+        ),
+    )]);
+    let req_payload = SystemOneRequest::new(Value::String("あ".repeat(1_000)), questions);
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/systemone")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&req_payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
 #[tokio::test]
 async fn test_guardrail_oom_limits_fast_fail() {
     let guardrail_config = GuardrailConfig {

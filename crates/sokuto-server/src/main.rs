@@ -3,7 +3,7 @@
 //! Jev 互換 HTTP API サーバーを起動するためのエントリーポイント。
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sokuto_core::contract::calibration::CalibrationConfig;
@@ -14,6 +14,50 @@ use sokuto_server::state::AppState;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// セッションプール数の既定値。
+const DEFAULT_POOL_SIZE: usize = 2;
+
+/// 環境変数 `SOKUTO_POOL_SIZE` の文字列からセッションプール数を決定する。
+///
+/// 未設定またはパース不能な場合は [`DEFAULT_POOL_SIZE`] を返す。
+/// `0` が指定された場合は、セッションを 1 つも持てなくなるため `1` に補正する。
+///
+/// # 引数
+/// - `raw`: 環境変数の値。未設定の場合は `None`。
+fn resolve_pool_size(raw: Option<&str>) -> usize {
+    raw.and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_POOL_SIZE)
+        .max(1)
+}
+
+/// モデルディレクトリと必須成果物 (`model.onnx`, `tokenizer.json`) の存在を検証する。
+///
+/// ONNX セッションプールの構築は高コストなため、構築前に欠落を検知して Fast-Fail する。
+///
+/// # 引数
+/// - `model_dir`: モデルディレクトリのパス。
+///
+/// # エラー
+/// - ディレクトリまたは必須ファイルが存在しない場合に、対象パスを含むメッセージを返す。
+fn validate_model_files(model_dir: &Path) -> Result<(), String> {
+    if !model_dir.is_dir() {
+        return Err(format!(
+            "モデルディレクトリが存在しません: {}。",
+            model_dir.display()
+        ));
+    }
+    for file_name in ["model.onnx", "tokenizer.json"] {
+        let path = model_dir.join(file_name);
+        if !path.is_file() {
+            return Err(format!(
+                "必須モデルファイルが見つかりません: {}。",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -49,14 +93,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     tracing::info!("モデル格納ディレクトリ: {}", model_dir.display());
 
+    validate_model_files(&model_dir)?;
+
     let onnx_path = model_dir.join("model.onnx");
     let tok_path = model_dir.join("tokenizer.json");
     let calib_path = model_dir.join("calibration.json");
 
-    let pool_size = std::env::var("SOKUTO_POOL_SIZE")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(2);
+    let pool_size = resolve_pool_size(std::env::var("SOKUTO_POOL_SIZE").ok().as_deref());
 
     let intra_threads = std::env::var("SOKUTO_INTRA_THREADS")
         .ok()
@@ -107,4 +150,56 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     sokuto_server::run_server(addr, state, prometheus_handle).await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_pool_size_未設定は既定値() {
+        assert_eq!(resolve_pool_size(None), DEFAULT_POOL_SIZE);
+    }
+
+    #[test]
+    fn test_resolve_pool_size_ゼロは1に補正() {
+        assert_eq!(resolve_pool_size(Some("0")), 1);
+    }
+
+    #[test]
+    fn test_resolve_pool_size_不正値は既定値() {
+        assert_eq!(resolve_pool_size(Some("abc")), DEFAULT_POOL_SIZE);
+        assert_eq!(resolve_pool_size(Some("-1")), DEFAULT_POOL_SIZE);
+    }
+
+    #[test]
+    fn test_resolve_pool_size_正常値はそのまま採用() {
+        assert_eq!(resolve_pool_size(Some("4")), 4);
+    }
+
+    #[test]
+    fn test_validate_model_files_ディレクトリ欠落の検知に成功() {
+        let dir = std::env::temp_dir().join("sokuto_main_test_missing_dir_xyz");
+        let err = validate_model_files(&dir).unwrap_err();
+        assert!(err.contains("モデルディレクトリが存在しません"), "{err}");
+    }
+
+    #[test]
+    fn test_validate_model_files_必須ファイル欠落の検知と充足時の通過に成功() {
+        let dir =
+            std::env::temp_dir().join(format!("sokuto_main_test_files_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let err = validate_model_files(&dir).unwrap_err();
+        assert!(err.contains("model.onnx"), "{err}");
+
+        std::fs::write(dir.join("model.onnx"), b"").unwrap();
+        let err = validate_model_files(&dir).unwrap_err();
+        assert!(err.contains("tokenizer.json"), "{err}");
+
+        std::fs::write(dir.join("tokenizer.json"), b"").unwrap();
+        assert!(validate_model_files(&dir).is_ok());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

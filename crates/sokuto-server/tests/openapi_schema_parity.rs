@@ -40,6 +40,7 @@ fn test_openapi_spec_generation_and_components() {
         "HealthStatusResponse",
         "DagRequest",
         "DagResponse",
+        "DagExecutionStatus",
         "DagDefinitionDto",
         "DagNodeDto",
         "DagNodeTypeDto",
@@ -94,6 +95,27 @@ fn test_decision_route_enum_casing_parity() {
         serde_json::to_string(&DecisionRoute::Fallback).unwrap(),
         "\"fallback\""
     );
+}
+
+#[test]
+fn test_dag_execution_status_enum_casing_parity() {
+    use sokuto_server::schema::dag::DagExecutionStatus;
+
+    let spec = generate_openapi_spec();
+    let spec_json = serde_json::to_value(&spec).expect("JSON シリアライズに成功すること。");
+
+    let enum_values = spec_json["components"]["schemas"]["DagExecutionStatus"]["enum"]
+        .as_array()
+        .expect("enum 定義が存在すること。");
+    let string_values: Vec<&str> = enum_values.iter().filter_map(|v| v.as_str()).collect();
+    assert_eq!(string_values, vec!["completed", "escalated"]);
+
+    for status in [DagExecutionStatus::Completed, DagExecutionStatus::Escalated] {
+        assert_eq!(
+            serde_json::to_string(&status).unwrap(),
+            format!("\"{}\"", status.as_str())
+        );
+    }
 }
 
 #[test]
@@ -425,8 +447,8 @@ fn test_system_routing_summary_schema_parity() {
 #[test]
 fn test_dag_schema_and_roundtrip_parity() {
     use sokuto_server::schema::dag::{
-        DagDefinitionDto, DagNodeDto, DagRequest, DagResponse, DagUsageDto, NodeConditionDto,
-        NodeConditionOpDto,
+        DagDefinitionDto, DagExecutionStatus, DagNodeDto, DagRequest, DagResponse, DagUsageDto,
+        NodeConditionDto, NodeConditionOpDto,
     };
 
     let spec = generate_openapi_spec();
@@ -482,7 +504,7 @@ fn test_dag_schema_and_roundtrip_parity() {
 
     let dag_res = DagResponse {
         dag_id: "test_dag_1".to_string(),
-        status: "completed".to_string(),
+        status: DagExecutionStatus::Completed,
         final_node: Some("step1".to_string()),
         final_decision: None,
         execution_path: vec!["step1".to_string()],
@@ -498,6 +520,6 @@ fn test_dag_schema_and_roundtrip_parity() {
     let serialized_res = serde_json::to_string(&dag_res).expect("シリアライズ成功すること。");
     let deserialized_res: DagResponse =
         serde_json::from_str(&serialized_res).expect("デシリアライズ成功すること。");
-    assert_eq!(deserialized_res.status, "completed");
+    assert_eq!(deserialized_res.status, DagExecutionStatus::Completed);
     assert_eq!(deserialized_res.usage.completion_tokens, 0);
 }

@@ -18,8 +18,8 @@ use utoipa::OpenApi;
 use crate::error::{ErrorDetail, ErrorResponse};
 use crate::handlers::ops::HealthStatusResponse;
 use crate::schema::dag::{
-    DagDefinitionDto, DagEscalationDetailDto, DagNodeDto, DagNodeTypeDto, DagRequest, DagResponse,
-    DagStepResultDto, DagUsageDto, NodeConditionDto, NodeConditionOpDto,
+    DagDefinitionDto, DagEscalationDetailDto, DagExecutionStatus, DagNodeDto, DagNodeTypeDto,
+    DagRequest, DagResponse, DagStepResultDto, DagUsageDto, NodeConditionDto, NodeConditionOpDto,
 };
 
 /// Jev 互換 HTTP API サーバーの OpenAPI 仕様定義。
@@ -57,6 +57,7 @@ use crate::schema::dag::{
             HealthStatusResponse,
             DagRequest,
             DagResponse,
+            DagExecutionStatus,
             DagDefinitionDto,
             DagNodeDto,
             DagNodeTypeDto,

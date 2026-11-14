@@ -12,7 +12,8 @@ use sokuto_core::schema::{Criteria, Question, QuestionType, SystemOneRequest, Sy
 use sokuto_runtime::hierarchical::mapping::HierarchicalMapping;
 use sokuto_server::create_router;
 use sokuto_server::schema::dag::{
-    DagDefinitionDto, DagNodeDto, DagRequest, DagResponse, NodeConditionDto, NodeConditionOpDto,
+    DagDefinitionDto, DagExecutionStatus, DagNodeDto, DagRequest, DagResponse, NodeConditionDto,
+    NodeConditionOpDto,
 };
 use tower::ServiceExt;
 
@@ -104,7 +105,7 @@ async fn test_dag_endpoint_completed_execution() {
         serde_json::from_slice(&body_bytes).expect("有効な DagResponse であること。");
 
     assert_eq!(dag_res.dag_id, "defect_triage_dag");
-    assert_eq!(dag_res.status, "completed");
+    assert_eq!(dag_res.status, DagExecutionStatus::Completed);
     assert!(dag_res.execution_path.len() >= 2);
     assert_eq!(dag_res.execution_path[0], "step1");
     assert_eq!(dag_res.execution_path[1], "step2");
@@ -185,7 +186,7 @@ async fn test_dag_endpoint_escalated_execution() {
     let dag_res: DagResponse =
         serde_json::from_slice(&body_bytes).expect("有効な DagResponse であること。");
 
-    assert_eq!(dag_res.status, "escalated");
+    assert_eq!(dag_res.status, DagExecutionStatus::Escalated);
     assert_eq!(dag_res.final_node, Some("escalate".to_string()));
     assert!(dag_res.escalation.is_some());
     assert_eq!(dag_res.usage.completion_tokens, 0);
@@ -687,7 +688,7 @@ async fn test_dag_endpoint_timeout_clamped_to_max() {
     assert_eq!(response.status(), StatusCode::OK);
     let body_bytes = response.into_body().collect().await.unwrap().to_bytes();
     let dag_res: DagResponse = serde_json::from_slice(&body_bytes).unwrap();
-    assert_eq!(dag_res.status, "completed");
+    assert_eq!(dag_res.status, DagExecutionStatus::Completed);
 }
 
 #[tokio::test]

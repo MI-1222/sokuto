@@ -29,6 +29,36 @@ use crate::metrics::{
 };
 use crate::state::AppState;
 
+/// State キャッシュの利用状況。
+///
+/// レスポンスヘッダー (`X-Cache-Status` 等) では `HIT` / `MISS` / `BYPASS` として表現される。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheStatus {
+    /// キャッシュ済み State 特徴量を再利用した。
+    Hit,
+    /// キャッシュに存在せず、State をエンコードして新規登録した。
+    Miss,
+    /// デュアルエンジン構成でない、またはキーなしのためキャッシュを経由しなかった。
+    Bypass,
+}
+
+impl CacheStatus {
+    /// レスポンスヘッダー値と一致する静的文字列を返す。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hit => "HIT",
+            Self::Miss => "MISS",
+            Self::Bypass => "BYPASS",
+        }
+    }
+}
+
+impl From<CacheStatus> for HeaderValue {
+    fn from(status: CacheStatus) -> Self {
+        HeaderValue::from_static(status.as_str())
+    }
+}
+
 /// コア推論パイプラインの実行結果サマリー。
 #[derive(Debug, Clone)]
 pub struct InferenceOutput {
@@ -38,8 +68,8 @@ pub struct InferenceOutput {
     pub usage: Usage,
     /// 確信度ゲーティングサマリー (有効時のみ)。
     pub routing_summary: Option<SystemRoutingSummary>,
-    /// State キャッシュステータス文字列 ("HIT", "MISS", "BYPASS")。
-    pub cache_status: &'static str,
+    /// State キャッシュの利用状況。
+    pub cache_status: CacheStatus,
     /// キャッシュがヒットしたかどうかのフラグ。
     pub cache_hit: bool,
     /// 対象 State のキャッシュキー (任意)。
@@ -55,7 +85,7 @@ impl InferenceOutput {
         {
             headers.insert("X-State-Hash", hv);
         }
-        let cache_status_val = HeaderValue::from_static(self.cache_status);
+        let cache_status_val = HeaderValue::from(self.cache_status);
         headers.insert("X-Cache-Status", cache_status_val.clone());
         headers.insert("X-State-Cache", cache_status_val.clone());
         headers.insert("X-Cache", cache_status_val);
@@ -229,7 +259,7 @@ impl InferenceService {
         let inference_start = Instant::now();
 
         // 4. ブロッキング推論タスクの隔離実行
-        let (answers, prompt_tokens, routing_summary, route_records, cache_hit, cache_status_str) =
+        let (answers, prompt_tokens, routing_summary, route_records, cache_hit, cache_status) =
             tokio::task::spawn_blocking(move || {
                 let engine = backend.engine();
                 // 透過的粗密ルーティング対象質問が 1 つでもある場合のみマッピングを有効化する。
@@ -239,7 +269,7 @@ impl InferenceService {
                         .any(|q| is_hierarchical_question(q, mapping, auto_hierarchical))
                 });
 
-                let (mut answers, cache_hit, status_str, state_tokens) = match resolved_state {
+                let (mut answers, cache_hit, status, state_tokens) = match resolved_state {
                     ResolvedStateInput::Offloaded { cached, .. } => {
                         let (de, _) = backend.dual().ok_or_else(|| {
                             ServerError::Internal(
@@ -260,12 +290,12 @@ impl InferenceService {
                             hierarchical_config,
                             auto_hierarchical,
                         )?;
-                        (ans, true, "HIT", cached.seq_len())
+                        (ans, true, CacheStatus::Hit, cached.seq_len())
                     }
                     ResolvedStateInput::Inline { text, key } => {
                         if let (Some((de, cm)), Some(key)) = (backend.dual(), key) {
                             let (cached_state, hit, status) = if let Some(cached) = cm.get(key) {
-                                (cached, true, "HIT")
+                                (cached, true, CacheStatus::Hit)
                             } else {
                                 let state_ids = tokenizer.encode_state(&text)?;
                                 let (s_ids, s_mask) = tokenizer.encode_state_tensor_from_ids(
@@ -278,7 +308,7 @@ impl InferenceService {
                                     &s_mask,
                                     [1, s_ids.len()],
                                 )?;
-                                (cached, false, "MISS")
+                                (cached, false, CacheStatus::Miss)
                             };
                             let state_tokens = cached_state.seq_len();
 
@@ -338,7 +368,7 @@ impl InferenceService {
                                 }
                             }
 
-                            (combined_answers, false, "BYPASS", state_tokens)
+                            (combined_answers, false, CacheStatus::Bypass, state_tokens)
                         } else {
                             let state_ids = tokenizer.encode_state(&text)?;
                             let state_tokens = tokenizer.state_sequence_len(state_ids.len());
@@ -353,7 +383,7 @@ impl InferenceService {
                                     .with_gating(Some(&gating_config))
                                     .with_pretokenized_state(&state_ids),
                             )?;
-                            (ans, false, "BYPASS", state_tokens)
+                            (ans, false, CacheStatus::Bypass, state_tokens)
                         }
                     }
                 };
@@ -403,7 +433,7 @@ impl InferenceService {
                     routing_summary,
                     route_records,
                     cache_hit,
-                    status_str,
+                    status,
                 ))
             })
             .await
@@ -439,7 +469,7 @@ impl InferenceService {
             answers,
             usage,
             routing_summary,
-            cache_status: cache_status_str,
+            cache_status,
             cache_hit,
             state_key,
         })
@@ -605,6 +635,29 @@ mod tests {
     use super::*;
     use sokuto_core::schema::Criteria;
     use sokuto_runtime::engine::CacheCompressionMode;
+
+    /// `CacheStatus` が 3 種類のキャッシュヘッダーへ同一の文字列で出力されることの検証。
+    #[test]
+    fn test_cache_status_headers_use_uppercase_labels() {
+        for (status, label) in [
+            (CacheStatus::Hit, "HIT"),
+            (CacheStatus::Miss, "MISS"),
+            (CacheStatus::Bypass, "BYPASS"),
+        ] {
+            let output = InferenceOutput {
+                answers: IndexMap::new(),
+                usage: Usage::new(0),
+                routing_summary: None,
+                cache_status: status,
+                cache_hit: status == CacheStatus::Hit,
+                state_key: None,
+            };
+            let headers = output.to_headers();
+            for name in ["X-Cache-Status", "X-State-Cache", "X-Cache"] {
+                assert_eq!(headers.get(name).unwrap(), label);
+            }
+        }
+    }
 
     /// `n` 個の細分類 (`fine_0`...) を 1 つの大分類へ持つマッピングを生成する。
     fn build_mapping(n: usize) -> HierarchicalMapping {

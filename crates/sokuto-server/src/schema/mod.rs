@@ -5,6 +5,6 @@
 pub mod dag;
 
 pub use dag::{
-    DagDefinitionDto, DagEscalationDetailDto, DagNodeDto, DagNodeTypeDto, DagRequest, DagResponse,
-    DagStepResultDto, DagUsageDto, NodeConditionDto, NodeConditionOpDto,
+    DagDefinitionDto, DagEscalationDetailDto, DagExecutionStatus, DagNodeDto, DagNodeTypeDto,
+    DagRequest, DagResponse, DagStepResultDto, DagUsageDto, NodeConditionDto, NodeConditionOpDto,
 };

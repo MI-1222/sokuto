@@ -157,14 +157,45 @@ pub enum NodeConditionOpDto {
     ConfidenceLt,
 }
 
+/// DAG 実行の終了ステータス。
+///
+/// JSON 上では `"completed"` / `"escalated"` の文字列として表現される。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DagExecutionStatus {
+    /// 全ノードの巡回が完了し、エスカレーションなしで終了した。
+    Completed,
+    /// エスカレーションノードへ到達し、上位判断へ委ねる形で終了した。
+    Escalated,
+}
+
+impl DagExecutionStatus {
+    /// エスカレーション発生有無から終了ステータスを決定する。
+    pub fn from_escalated(escalated: bool) -> Self {
+        if escalated {
+            Self::Escalated
+        } else {
+            Self::Completed
+        }
+    }
+
+    /// シリアライズ表現と一致する静的文字列 (メトリクスラベル・ログ用) を返す。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Escalated => "escalated",
+        }
+    }
+}
+
 /// DAG 実行レスポンス構造体。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct DagResponse {
     /// 実行された DAG の識別子。
     pub dag_id: String,
 
-    /// 実行終了ステータス (`"completed"` または `"escalated"`)。
-    pub status: String,
+    /// 実行終了ステータス。
+    pub status: DagExecutionStatus,
 
     /// 最終到達ノード ID。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,11 +458,7 @@ impl From<StepExecutionResult> for DagStepResultDto {
 
 impl From<DagExecutionResult> for DagResponse {
     fn from(res: DagExecutionResult) -> Self {
-        let status = if res.escalated {
-            "escalated".to_string()
-        } else {
-            "completed".to_string()
-        };
+        let status = DagExecutionStatus::from_escalated(res.escalated);
 
         let final_node = res.execution_path.last().cloned();
         let steps_executed = res.steps.len();

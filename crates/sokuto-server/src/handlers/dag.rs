@@ -13,7 +13,7 @@ use sokuto_runtime::dag::schema::{DagDefinition, DagNodeType};
 use crate::error::{ErrorResponse, ServerError};
 use crate::extract::ApiJson;
 use crate::metrics::{record_dag_execution, record_dag_node_execution};
-use crate::schema::dag::{DagRequest, DagResponse};
+use crate::schema::dag::{DagExecutionStatus, DagRequest, DagResponse};
 use crate::state::AppState;
 
 /// DAG 実行タイムアウトのサーバー側ハード上限 (ミリ秒)。
@@ -72,15 +72,11 @@ pub async fn dag_handler(
         .map_err(ServerError::Dag)?;
 
     // 5. DAG 固有メトリクス記録 (HTTP メトリクスは `http_metrics_middleware` が計装)
-    let status_str = if result.escalated {
-        "escalated"
-    } else {
-        "completed"
-    };
-    record_dag_execution(status_str, result.total_duration_ms / 1000.0);
+    let status = DagExecutionStatus::from_escalated(result.escalated);
+    record_dag_execution(status, result.total_duration_ms / 1000.0);
     tracing::info!(
         dag_id = %dag_id,
-        status = status_str,
+        status = status.as_str(),
         duration_ms = result.total_duration_ms,
         "DAG 実行が完了。"
     );

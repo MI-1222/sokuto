@@ -12,6 +12,8 @@ use axum::response::Response;
 use metrics::{counter, describe_counter, describe_histogram, histogram};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 
+use crate::schema::dag::DagExecutionStatus;
+
 /// リクエスト総数メトリクス名。
 pub const METRIC_REQUESTS_TOTAL: &str = "sokuto_requests_total";
 
@@ -130,7 +132,7 @@ fn register_initial_metrics() {
     histogram!(METRIC_CONFIDENCE_SCORE).record(0.0);
     histogram!(
         METRIC_DAG_EXECUTION_DURATION_SECONDS,
-        "status" => "completed"
+        "status" => DagExecutionStatus::Completed.as_str()
     )
     .record(0.0);
     histogram!(
@@ -218,10 +220,10 @@ pub fn record_gating_route(route: &str, question_type: &str) {
 ///
 /// ラベルは有界な `status` のみを用いる。クライアントが指定できる `dag_id` は
 /// 時系列のカーディナリティ爆発を招くため、メトリクスには含めず `tracing` ログへ出力する。
-pub fn record_dag_execution(status: &'static str, duration_secs: f64) {
+pub fn record_dag_execution(status: DagExecutionStatus, duration_secs: f64) {
     histogram!(
         METRIC_DAG_EXECUTION_DURATION_SECONDS,
-        "status" => status,
+        "status" => status.as_str(),
     )
     .record(duration_secs);
 }

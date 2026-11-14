@@ -13,7 +13,9 @@
 //!    $$\tau_{\text{effective}} = \tau_0 - \beta \cdot \text{SynonymCoverage}(\text{State}, \text{Claim})$$
 
 use std::collections::HashSet;
+use std::fmt;
 use std::ops::Range;
+use std::str::FromStr;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -42,17 +44,176 @@ static NUMERIC_ENTITY_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     .expect("数値エンティティ抽出正規表現のコンパイルに成功すること。")
 });
 
-/// 単位の表層表記を比較用の正規形へ変換する。
+/// 数値エンティティの単位。
 ///
-/// 全角 `％`・`パーセント` は `%`、`名` は `人`、`才` は `歳`、`ヶ月`・`カ月`・`ケ月` は `か月` に統一する。
-/// 英字単位は小文字へそろえる。
-fn normalize_unit(unit: &str) -> String {
-    match unit {
-        "％" | "パーセント" => "%".to_string(),
-        "名" => "人".to_string(),
-        "才" => "歳".to_string(),
-        "ヶ月" | "カ月" | "ケ月" => "か月".to_string(),
-        other => other.to_ascii_lowercase(),
+/// 表層表記のゆれは [`FromStr`] で同一のバリアントへ正規化する。単位の同一性判定は
+/// 文字列比較ではなくバリアントの比較で行い、`NUMERIC_ENTITY_REGEX` が捕捉する単位と 1 対 1 で対応させる。
+/// 読み (`時` と `時間`、`週` と `週間`、`月` と `か月`) が異なる単位は意図的に別バリアントとして区別する。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntityUnit {
+    /// 円 (`円`)。
+    Yen,
+    /// 米ドル等のドル (`ドル`)。
+    Dollar,
+    /// ユーロ (`ユーロ`)。
+    Euro,
+    /// ポンド (`ポンド`)。
+    Pound,
+    /// パーセント (`%`, `％`, `パーセント`)。
+    Percent,
+    /// 個数 (`個`)。
+    Piece,
+    /// 細長い物の本数 (`本`)。
+    Stick,
+    /// 件数 (`件`)。
+    Case,
+    /// 人数 (`人`, `名`)。
+    Person,
+    /// 倍率 (`倍`)。
+    Multiplier,
+    /// 社数 (`社`)。
+    Company,
+    /// 回数 (`回`)。
+    Occurrence,
+    /// 台数 (`台`)。
+    Machine,
+    /// 点数 (`点`)。
+    Point,
+    /// 枚数 (`枚`)。
+    Sheet,
+    /// 冊数 (`冊`)。
+    Book,
+    /// 年齢 (`歳`, `才`)。
+    Age,
+    /// 店舗数 (`店`)。
+    Store,
+    /// 順位 (`位`)。
+    Rank,
+    /// 年 (`年`)。
+    Year,
+    /// 期間としての月数 (`か月`, `ヶ月`, `カ月`, `ケ月`)。
+    Months,
+    /// 暦の月 (`月`)。
+    CalendarMonth,
+    /// 期間としての週数 (`週間`)。
+    Weeks,
+    /// 週 (`週`)。
+    Week,
+    /// 日 (`日`)。
+    Day,
+    /// 期間としての時間数 (`時間`)。
+    Hours,
+    /// 時刻としての時 (`時`)。
+    Hour,
+    /// 分 (`分`)。
+    Minute,
+    /// 秒 (`秒`)。
+    Second,
+    /// テラバイト (`TB`)。
+    Terabyte,
+    /// ギガバイト (`GB`)。
+    Gigabyte,
+    /// メガバイト (`MB`)。
+    Megabyte,
+    /// キロバイト (`KB`)。
+    Kilobyte,
+    /// キロメートル (`km`)。
+    Kilometer,
+    /// キログラム (`kg`)。
+    Kilogram,
+    /// ミリグラム (`mg`)。
+    Milligram,
+    /// センチメートル (`cm`)。
+    Centimeter,
+    /// ミリメートル (`mm`)。
+    Millimeter,
+    /// ミリ秒 (`ms`)。
+    Millisecond,
+    /// ミリリットル (`ml`)。
+    Milliliter,
+    /// グラム (`g`)。
+    Gram,
+    /// メートル (`m`)。
+    Meter,
+    /// リットル (`l`)。
+    Liter,
+    /// 英字表記の秒 (`s`)。
+    SecondAscii,
+    /// トン (`t`)。
+    Ton,
+}
+
+/// [`EntityUnit`] として解釈できない単位文字列を表すエラー。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownEntityUnitError(
+    /// 解釈に失敗した単位文字列。
+    pub String,
+);
+
+impl fmt::Display for UnknownEntityUnitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "未知のエンティティ単位: {}", self.0)
+    }
+}
+
+impl std::error::Error for UnknownEntityUnitError {}
+
+impl FromStr for EntityUnit {
+    type Err = UnknownEntityUnitError;
+
+    /// 単位の表層表記を正規化して [`EntityUnit`] へ変換する。
+    ///
+    /// 英字単位は大文字小文字を区別しない。
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let unit = match s.to_ascii_lowercase().as_str() {
+            "円" => Self::Yen,
+            "ドル" => Self::Dollar,
+            "ユーロ" => Self::Euro,
+            "ポンド" => Self::Pound,
+            "%" | "％" | "パーセント" => Self::Percent,
+            "個" => Self::Piece,
+            "本" => Self::Stick,
+            "件" => Self::Case,
+            "人" | "名" => Self::Person,
+            "倍" => Self::Multiplier,
+            "社" => Self::Company,
+            "回" => Self::Occurrence,
+            "台" => Self::Machine,
+            "点" => Self::Point,
+            "枚" => Self::Sheet,
+            "冊" => Self::Book,
+            "歳" | "才" => Self::Age,
+            "店" => Self::Store,
+            "位" => Self::Rank,
+            "年" => Self::Year,
+            "か月" | "ヶ月" | "カ月" | "ケ月" => Self::Months,
+            "月" => Self::CalendarMonth,
+            "週間" => Self::Weeks,
+            "週" => Self::Week,
+            "日" => Self::Day,
+            "時間" => Self::Hours,
+            "時" => Self::Hour,
+            "分" => Self::Minute,
+            "秒" => Self::Second,
+            "tb" => Self::Terabyte,
+            "gb" => Self::Gigabyte,
+            "mb" => Self::Megabyte,
+            "kb" => Self::Kilobyte,
+            "km" => Self::Kilometer,
+            "kg" => Self::Kilogram,
+            "mg" => Self::Milligram,
+            "cm" => Self::Centimeter,
+            "mm" => Self::Millimeter,
+            "ms" => Self::Millisecond,
+            "ml" => Self::Milliliter,
+            "g" => Self::Gram,
+            "m" => Self::Meter,
+            "l" => Self::Liter,
+            "s" => Self::SecondAscii,
+            "t" => Self::Ton,
+            _ => return Err(UnknownEntityUnitError(s.to_string())),
+        };
+        Ok(unit)
     }
 }
 
@@ -120,15 +281,76 @@ impl Default for HallucinationVerifierConfig {
     }
 }
 
-/// 抽出された正規化数値エンティティ。
+/// 正規化エンティティの種別と値。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NormalizedEntityKind {
+    /// 年月日。`yyyymmdd` は `20261004` のような 8 桁整数で、完全一致のみを同一とみなす。
+    Date {
+        /// `YYYYMMDD` 形式の整数値。
+        yyyymmdd: u32,
+    },
+    /// 数値 (通貨・割合・個数等)。位取りと符号は `value` に反映済みである。
+    Numeric {
+        /// 正規化数値。
+        value: f64,
+        /// 単位 (存在する場合)。
+        unit: Option<EntityUnit>,
+    },
+}
+
+impl NormalizedEntityKind {
+    /// 種別・値・単位がすべて照合上同一とみなせるかを判定する。
+    ///
+    /// 日付と数値は互いに一致しない。数値は単位が等しく、かつ浮動小数点誤差
+    /// (相対誤差 `1e-4` 未満、基準値の絶対値は最小 1.0) の範囲内で等しい場合に一致とする。
+    fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Date { yyyymmdd: a }, Self::Date { yyyymmdd: b }) => a == b,
+            (
+                Self::Numeric {
+                    value: a,
+                    unit: unit_a,
+                },
+                Self::Numeric {
+                    value: b,
+                    unit: unit_b,
+                },
+            ) => unit_a == unit_b && (a - b).abs() / a.abs().max(1.0) < 1e-4,
+            _ => false,
+        }
+    }
+}
+
+/// 抽出された正規化エンティティ (日付または数値)。
 #[derive(Debug, Clone, PartialEq)]
 pub struct NormalizedEntity {
     /// 表層文字列。
     pub raw: String,
-    /// 正規化数値。
-    pub normalized_value: f64,
-    /// 単位 (存在する場合)。
-    pub unit: Option<String>,
+    /// 種別と正規化後の値。
+    pub kind: NormalizedEntityKind,
+}
+
+impl NormalizedEntity {
+    /// 正規化値を `f64` で返す。日付は `YYYYMMDD` の整数値である。
+    pub fn normalized_value(&self) -> f64 {
+        match self.kind {
+            NormalizedEntityKind::Date { yyyymmdd } => f64::from(yyyymmdd),
+            NormalizedEntityKind::Numeric { value, .. } => value,
+        }
+    }
+
+    /// 数値エンティティの単位を返す。日付および単位なしの数値では `None` である。
+    pub fn unit(&self) -> Option<EntityUnit> {
+        match self.kind {
+            NormalizedEntityKind::Date { .. } => None,
+            NormalizedEntityKind::Numeric { unit, .. } => unit,
+        }
+    }
+
+    /// 日付エンティティかを返す。
+    pub fn is_date(&self) -> bool {
+        matches!(self.kind, NormalizedEntityKind::Date { .. })
+    }
 }
 
 /// 出力ハルシネーション検証結果。
@@ -197,14 +419,13 @@ fn extract_entities_with_span(text: &str) -> Vec<(NormalizedEntity, Range<usize>
             if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
                 continue;
             }
-            let date_val = (y * 10_000 + m * 100 + d) as f64;
+            let yyyymmdd = y * 10_000 + m * 100 + d;
             if let Some(whole_match) = caps.get(0) {
                 date_ranges.push(whole_match.range());
                 entities.push((
                     NormalizedEntity {
                         raw: whole_match.as_str().to_string(),
-                        normalized_value: date_val,
-                        unit: Some("date".to_string()),
+                        kind: NormalizedEntityKind::Date { yyyymmdd },
                     },
                     whole_match.range(),
                 ));
@@ -261,7 +482,15 @@ fn extract_entities_with_span(text: &str) -> Vec<(NormalizedEntity, Range<usize>
             }
         }
 
-        let unit = caps.name("unit").map(|m| normalize_unit(m.as_str()));
+        // 正規表現の単位選択肢は `EntityUnit::from_str` が網羅する。解釈できない場合は両者の不整合である。
+        let unit = match caps.name("unit").map(|m| m.as_str().parse::<EntityUnit>()) {
+            None => None,
+            Some(Ok(unit)) => Some(unit),
+            Some(Err(_)) => {
+                debug_assert!(false, "正規表現が捕捉した単位を EntityUnit へ変換できない");
+                continue;
+            }
+        };
 
         if is_negative {
             val = -val;
@@ -270,8 +499,7 @@ fn extract_entities_with_span(text: &str) -> Vec<(NormalizedEntity, Range<usize>
         entities.push((
             NormalizedEntity {
                 raw: whole_match.as_str().to_string(),
-                normalized_value: val,
-                unit,
+                kind: NormalizedEntityKind::Numeric { value: val, unit },
             },
             whole_range,
         ));
@@ -305,20 +533,10 @@ pub fn check_entity_mismatch(state: &str, claim: &str) -> bool {
     }
 
     for (claim_ent, claim_range) in &claim_entities {
-        // 単位の一致および数値/日付の許容誤差照合
-        let found = state_entities.iter().any(|se| {
-            let unit_matched = se.unit == claim_ent.unit;
-            let val_matched = if se.unit.as_deref() == Some("date") {
-                // 日付 (YYYYMMDD) は整数値のため完全一致 (誤差 0.5 未満)
-                (se.normalized_value - claim_ent.normalized_value).abs() < 0.5
-            } else {
-                // 一般数値は浮動小数点誤差を許容 (相対誤差 1e-4 以内)
-                (se.normalized_value - claim_ent.normalized_value).abs()
-                    / (se.normalized_value.abs().max(1.0))
-                    < 1e-4
-            };
-            val_matched && unit_matched
-        });
+        // 種別・単位・数値/日付の照合
+        let found = state_entities
+            .iter()
+            .any(|se| se.kind.matches(&claim_ent.kind));
 
         if !found {
             // 同義語表現 (例: state に「倍増」があり、claim_ent が「2倍」「100%増」の場合) を救済。
@@ -635,9 +853,9 @@ mod tests {
         let text = "契約金額は 1,000万円で、売上は 5億円、前年比 150% です。";
         let entities = extract_normalized_entities(text);
         assert_eq!(entities.len(), 3);
-        assert_eq!(entities[0].normalized_value, 10_000_000.0);
-        assert_eq!(entities[1].normalized_value, 500_000_000.0);
-        assert_eq!(entities[2].normalized_value, 150.0);
+        assert_eq!(entities[0].normalized_value(), 10_000_000.0);
+        assert_eq!(entities[1].normalized_value(), 500_000_000.0);
+        assert_eq!(entities[2].normalized_value(), 150.0);
     }
 
     #[test]
@@ -679,10 +897,10 @@ mod tests {
     fn test_negative_sign_is_distinguished() {
         let entities =
             extract_normalized_entities("損失は▲500万円、差は-300円、範囲は 10-20 です。");
-        assert_eq!(entities[0].normalized_value, -5_000_000.0);
-        assert_eq!(entities[1].normalized_value, -300.0);
-        assert_eq!(entities[2].normalized_value, 10.0);
-        assert_eq!(entities[3].normalized_value, 20.0);
+        assert_eq!(entities[0].normalized_value(), -5_000_000.0);
+        assert_eq!(entities[1].normalized_value(), -300.0);
+        assert_eq!(entities[2].normalized_value(), 10.0);
+        assert_eq!(entities[3].normalized_value(), 20.0);
 
         assert!(check_entity_mismatch(
             "利益は500万円です。",
@@ -758,7 +976,7 @@ mod tests {
         // 英単語の先頭文字を単位として誤抽出しない。
         let entities = extract_normalized_entities("members 10 members and 5 sets");
         assert_eq!(entities.len(), 2);
-        assert!(entities.iter().all(|e| e.unit.is_none()));
+        assert!(entities.iter().all(|e| e.unit().is_none()));
     }
 
     #[test]
@@ -793,12 +1011,12 @@ mod tests {
         assert!(
             entities
                 .iter()
-                .any(|e| (e.normalized_value - 20261004.0).abs() < 1e-4)
+                .any(|e| (e.normalized_value() - 20261004.0).abs() < 1e-4)
         );
         assert!(
             entities
                 .iter()
-                .any(|e| (e.normalized_value - 150_000_000.0).abs() < 1e-4)
+                .any(|e| (e.normalized_value() - 150_000_000.0).abs() < 1e-4)
         );
 
         // 日付不整合の検知 (2026年10月4日 vs 2026年10月5日)
@@ -827,7 +1045,7 @@ mod tests {
         ] {
             let entities = extract_normalized_entities(text);
             assert!(
-                entities.iter().all(|e| e.unit.as_deref() != Some("date")),
+                entities.iter().all(|e| !e.is_date()),
                 "範囲外の月日が日付として抽出された: {text}"
             );
         }
@@ -836,10 +1054,91 @@ mod tests {
         for (text, expected) in [("2024-01-01", 20240101.0), ("2024-12-31", 20241231.0)] {
             let entities = extract_normalized_entities(text);
             assert!(
-                entities.iter().any(|e| e.unit.as_deref() == Some("date")
-                    && (e.normalized_value - expected).abs() < 1e-4),
+                entities
+                    .iter()
+                    .any(|e| e.is_date() && (e.normalized_value() - expected).abs() < 1e-4),
                 "境界値が日付として抽出されず失敗: {text}"
             );
         }
+    }
+
+    #[test]
+    fn test_entity_unit_from_str_covers_regex_alternatives() {
+        // 正規表現が捕捉しうる単位表記はすべて `EntityUnit` へ変換できる。
+        for surface in [
+            "円",
+            "ドル",
+            "ユーロ",
+            "ポンド",
+            "%",
+            "％",
+            "パーセント",
+            "個",
+            "本",
+            "件",
+            "人",
+            "名",
+            "倍",
+            "社",
+            "回",
+            "台",
+            "点",
+            "枚",
+            "冊",
+            "歳",
+            "才",
+            "店",
+            "位",
+            "年",
+            "か月",
+            "ヶ月",
+            "カ月",
+            "ケ月",
+            "月",
+            "週間",
+            "週",
+            "日",
+            "時間",
+            "時",
+            "分",
+            "秒",
+            "TB",
+            "gb",
+            "Mb",
+            "kb",
+            "km",
+            "KG",
+            "mg",
+            "cm",
+            "mm",
+            "ms",
+            "ml",
+            "g",
+            "M",
+            "l",
+            "S",
+            "t",
+        ] {
+            assert!(
+                surface.parse::<EntityUnit>().is_ok(),
+                "単位表記の変換に失敗: {surface}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_entity_unit_aliases_and_distinct_units() {
+        assert_eq!("名".parse(), Ok(EntityUnit::Person));
+        assert_eq!("％".parse(), Ok(EntityUnit::Percent));
+        assert_eq!("才".parse(), Ok(EntityUnit::Age));
+        assert_eq!("ヶ月".parse(), Ok(EntityUnit::Months));
+        assert_eq!("GB".parse(), Ok(EntityUnit::Gigabyte));
+        // 読みの異なる単位は別バリアントとして区別する。
+        assert_ne!("週".parse::<EntityUnit>(), "週間".parse::<EntityUnit>());
+        assert_ne!("月".parse::<EntityUnit>(), "か月".parse::<EntityUnit>());
+        assert_eq!(
+            "個数".parse::<EntityUnit>(),
+            Err(UnknownEntityUnitError("個数".to_string()))
+        );
     }
 }

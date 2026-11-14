@@ -80,6 +80,8 @@ static PRESUMPTIVE_NEGATIVE_ENDINGS: &[&str] = &[
     "じゃないでしょうか",
     "ではないですか",
     "じゃないですか",
+    "ではありませんか",
+    "じゃありませんか",
     "ではないか",
     "じゃないか",
 ];
@@ -758,6 +760,18 @@ mod tests {
         assert_eq!(
             normalize_noul_instruction("規約違反ではないでしょうか？"),
             "前提テキストの情報のみに基づいて、言明「規約違反」が真実であるか評価せよ。"
+        );
+        assert_eq!(
+            normalize_noul_instruction("初期不良ではありませんか？"),
+            "前提テキストの情報のみに基づいて、言明「初期不良」が真実であるか評価せよ。"
+        );
+        assert_eq!(
+            normalize_noul_instruction("初期不良じゃありませんか？"),
+            "前提テキストの情報のみに基づいて、言明「初期不良」が真実であるか評価せよ。"
+        );
+        assert_eq!(
+            normalize_noul_instruction("対象外ではありません。"),
+            "前提テキストの情報のみに基づいて、言明「対象外ではありません」が真実であるか評価せよ。"
         );
         assert_eq!(
             normalize_noul_instruction("対象外ではない。"),

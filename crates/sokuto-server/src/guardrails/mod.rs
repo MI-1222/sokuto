@@ -342,15 +342,12 @@ impl GuardrailPipeline {
     }
 
     /// State JSON 値の全文字列 (オブジェクトのキーと全リーフ値) を Fast-Fail 走査する。
+    ///
+    /// 全体で最も重い違反に対して、設定されたアクションを適用する。
     fn scan_state(&self, state: &Value) -> Result<(), ServerError> {
-        match state {
-            Value::String(s) => self.scan_text(s),
-            Value::Object(map) => map.iter().try_for_each(|(k, v)| {
-                self.scan_text(k)?;
-                self.scan_state(v)
-            }),
-            Value::Array(items) => items.iter().try_for_each(|v| self.scan_state(v)),
-            _ => Ok(()),
+        match self.fast_fail_scanner.scan_json_value(state) {
+            Ok(()) => Ok(()),
+            Err(violation) => self.handle_violation(violation, false),
         }
     }
 

@@ -137,7 +137,8 @@ class CascadeResult[T](BaseModel):
         latency_ms (float): 全体所要時間 (ミリ秒)。
         escalation_reason (str | None): System 2 への委任理由。
         system2_thinking (str | None): System 2 が出力した思考連鎖 (CoT)。
-        model_name (str | None): 推論を担当したモデル識別子。
+        model_name (str | None): 推論を担当したモデル識別子。System 1 で確定した場合にのみ設定され、
+            System 2 へエスカレーションした場合は None となる。
         raw_s1_response (dict[str, Any] | None): System 1 の生レスポンス。
         raw_s2_response (dict[str, Any] | None): System 2 の生レスポンス。
     """
@@ -150,7 +151,10 @@ class CascadeResult[T](BaseModel):
     latency_ms: float = Field(default=0.0, description="処理所要時間 (ms)。")
     escalation_reason: str | None = Field(default=None, description="委任根拠理由。")
     system2_thinking: str | None = Field(default=None, description="System 2 の推論過程。")
-    model_name: str | None = Field(default=None, description="モデル識別子。")
+    model_name: str | None = Field(
+        default=None,
+        description="System 1 で確定した場合のモデル識別子。System 2 へエスカレーションした場合は None。",
+    )
     triage_prompt: TriagePrompt | None = Field(
         default=None,
         description="エスカレーション時に手元の State で再構成された対比型プロンプト。",

@@ -86,7 +86,7 @@ export interface CascadeResult<T = unknown> {
   escalationReason?: string;
   /** System 2 が出力した思考連鎖 (CoT)。 */
   system2Thinking?: string;
-  /** 推論を担当したモデル識別子。 */
+  /** 推論を担当したモデル識別子。System 1 で確定した場合にのみ設定され、System 2 へエスカレーションした場合は未設定となる。 */
   modelName?: string;
   /** エスカレーション時に手元の State で再構成された対比型プロンプト。 */
   triagePrompt?: TriagePrompt;

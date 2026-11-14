@@ -16,12 +16,12 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use metrics_exporter_prometheus::PrometheusHandle;
-use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
 pub use sokuto_core as core;
 pub use sokuto_runtime as runtime;
 
+pub mod cors;
 pub mod error;
 pub mod extract;
 pub mod guardrails;
@@ -33,6 +33,7 @@ pub mod service;
 pub mod state;
 pub mod state_text;
 
+pub use cors::{CorsConfig, CorsConfigError};
 pub use error::{ErrorResponse, ServerError};
 pub use guardrails::{GuardrailConfig, GuardrailPipeline};
 pub use openapi::{export_openapi_json, generate_openapi_spec};
@@ -56,6 +57,10 @@ pub fn version() -> &'static str {
 /// HTTP メトリクス (`sokuto_requests_total`, `sokuto_http_duration_seconds`) は
 /// `metrics::http_metrics_middleware` が全ルートのレスポンスを一括計装する。
 ///
+/// CORS は `state.cors_config` に従う。既定(許可オリジンなし)では CORS ヘッダを付与せず、
+/// 同一オリジンからのアクセスのみを許す。認証の無い API を任意の Web ページから
+/// ブラウザ経由で呼べないようにするためである。許可オリジンは [`CorsConfig`] で明示する。
+///
 /// `inline_guardrail_middleware` は本ルーターに組み込まない。
 /// 入力の Fast-Fail 走査とリソース上限検証は `InferenceService` 内の `GuardrailPipeline` が担うため、
 /// 二重走査とボディの二重バッファリングを避ける目的である。
@@ -66,6 +71,7 @@ pub fn version() -> &'static str {
 /// - `prometheus_handle`: Prometheus メトリクスレンダリングハンドル(任意)。
 pub fn create_router(state: Arc<AppState>, prometheus_handle: Option<PrometheusHandle>) -> Router {
     let max_body_bytes = state.guardrail_pipeline.config().limits.max_body_bytes;
+    let cors_layer = state.cors_config.build_layer();
 
     let api_routes = Router::new()
         .route("/v1/systemone", post(handlers::system_one_handler))
@@ -80,14 +86,18 @@ pub fn create_router(state: Arc<AppState>, prometheus_handle: Option<PrometheusH
         .layer(Extension(prometheus_handle))
         .with_state(state);
 
-    let router = Router::new()
+    let mut router = Router::new()
         .merge(api_routes)
         // 全レスポンス(ボディ上限超過 413 や未定義パス 404 を含む)の HTTP メトリクスを一括計装
         .layer(axum::middleware::from_fn(metrics::http_metrics_middleware))
         // 巨大リクエストによる OOM を防止するボディ制限(`LimitsConfig::max_body_bytes`)
-        .layer(DefaultBodyLimit::max(max_body_bytes))
-        .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http());
+        .layer(DefaultBodyLimit::max(max_body_bytes));
+
+    // 許可オリジンが設定された場合のみ CORS ヘッダを付与する(既定は同一オリジンのみ)
+    if let Some(cors_layer) = cors_layer {
+        router = router.layer(cors_layer);
+    }
+    let router = router.layer(TraceLayer::new_for_http());
 
     // Swagger UI のマウント(feature = "swagger" 有効時のみ実体展開)
     openapi::mount_swagger_ui(router)

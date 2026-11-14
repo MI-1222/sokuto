@@ -213,6 +213,21 @@ services:
           memory: 512M
 ```
 
+#### CORS (ブラウザからの呼び出し) の設定
+
+サーバーは認証機構を持たないため、既定では CORS ヘッダを付与せず、同一オリジンからのアクセスのみを許可します。
+別オリジンの Web ページから直接呼び出す場合は、環境変数 `SOKUTO_CORS_ALLOWED_ORIGINS` に許可オリジンをカンマ区切りで指定してください。
+
+```yaml
+environment:
+  - SOKUTO_CORS_ALLOWED_ORIGINS=https://app.example.com,http://localhost:5173
+```
+
+- 形式は `scheme://host[:port]` で、末尾スラッシュやパスは指定できません。
+- `*` を指定すると全オリジンを許可します。認証の無い API が任意の Web ページから呼べるようになるため、閉域網での検証用途に限定してください。
+- `sokuto serve` では `--cors-allowed-origin` でも指定できます。
+- サーバー間通信 (cURL や SDK 等) は CORS の対象外のため、設定は不要です。
+
 ### 3.2 サービス起動コマンド
 
 ```bash

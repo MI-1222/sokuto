@@ -15,6 +15,7 @@ use sokuto_runtime::hierarchical::HierarchicalRouterConfig;
 use sokuto_runtime::hierarchical::mapping::HierarchicalMapping;
 use sokuto_runtime::tokenizer::JevTokenizer;
 
+use crate::cors::CorsConfig;
 use crate::guardrails::{GuardrailConfig, GuardrailPipeline};
 
 /// デフォルトのバッチチャンクサイズ。
@@ -112,6 +113,8 @@ pub struct AppState {
     pub hierarchical_config: HierarchicalRouterConfig,
     /// 透過的粗密ルーティングモードの有効フラグ。
     pub auto_hierarchical: bool,
+    /// CORS の許可オリジン設定(既定は同一オリジンのみ)。
+    pub cors_config: CorsConfig,
 }
 
 impl AppState {
@@ -198,6 +201,7 @@ impl AppState {
             hierarchical_mapping: None,
             hierarchical_config: HierarchicalRouterConfig::default(),
             auto_hierarchical,
+            cors_config: CorsConfig::default(),
         }
     }
 
@@ -210,6 +214,14 @@ impl AppState {
         cache_manager: Arc<StateCacheManager>,
     ) -> Self {
         self.backend = self.backend.into_dual(dual_engine, cache_manager);
+        self
+    }
+
+    /// CORS の許可オリジン設定を指定する。
+    ///
+    /// 既定(未指定)では CORS ヘッダを付与せず、同一オリジンからのアクセスのみを許す。
+    pub fn with_cors_config(mut self, cors_config: CorsConfig) -> Self {
+        self.cors_config = cors_config;
         self
     }
 

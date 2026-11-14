@@ -12,6 +12,7 @@ use crate::commands::session_config::SessionArgs;
 use crate::error::CliError;
 use sokuto_runtime::engine::InferenceEngine;
 use sokuto_runtime::tokenizer::JevTokenizer;
+use sokuto_server::cors::CorsConfig;
 use sokuto_server::metrics::setup_metrics_recorder;
 use sokuto_server::state::AppState;
 
@@ -35,6 +36,16 @@ pub struct ServeArgs {
     )]
     pub model_dir: PathBuf,
 
+    /// CORS で許可するオリジン(カンマ区切りまたは複数回指定、`*` で全許可)。
+    ///
+    /// 未指定の場合は CORS ヘッダを付与せず、同一オリジンからのアクセスのみを許す。
+    #[arg(
+        long = "cors-allowed-origin",
+        env = "SOKUTO_CORS_ALLOWED_ORIGINS",
+        value_delimiter = ','
+    )]
+    pub cors_allowed_origins: Vec<String>,
+
     /// ONNX Runtime セッション構成引数。
     #[command(flatten)]
     pub session: SessionArgs,
@@ -47,6 +58,9 @@ pub struct ServeArgs {
 pub async fn run_serve(args: ServeArgs) -> Result<(), CliError> {
     // 1. モデルディレクトリの検証 (Fast-Fail)
     validate_model_dir(&args.model_dir)?;
+
+    let cors_config = CorsConfig::new(&args.cors_allowed_origins)
+        .map_err(|err| CliError::Config(err.to_string()))?;
 
     // 2. セッション設定の構築
     let session_config = args.session.build_config();
@@ -80,6 +94,7 @@ pub async fn run_serve(args: ServeArgs) -> Result<(), CliError> {
     let gating_config = calib_config.gating_config();
 
     let state = AppState::new(engine, tokenizer, calib_config)
+        .with_cors_config(cors_config)
         .with_gating_config(gating_config)
         .load_hierarchical_mapping_from_dir(&args.model_dir)
         .init_dual_engine_from_dir(&args.model_dir, session_config);
@@ -106,6 +121,7 @@ mod tests {
             host: "0.0.0.0".to_string(),
             port: 3000,
             model_dir: PathBuf::from("models/default"),
+            cors_allowed_origins: Vec::new(),
             session: SessionArgs {
                 pool_size: 1,
                 provider: None,

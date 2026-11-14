@@ -16,6 +16,7 @@ use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::schema::{Criteria, Question, SystemOneRequest, SystemOneResponse};
 use sokuto_runtime::engine::{CoarseToFineConfig, InferenceEngine, SessionConfig};
 use sokuto_runtime::tokenizer::JevTokenizer;
+use sokuto_server::CorsConfig;
 use sokuto_server::create_router;
 use sokuto_server::error::ErrorResponse;
 use sokuto_server::metrics::setup_metrics_recorder;
@@ -118,6 +119,57 @@ async fn test_health_and_readiness_endpoints() {
     let body_bytes = res.into_body().collect().await.unwrap().to_bytes();
     let json: Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(json["status"], "ready");
+}
+
+/// 指定オリジンから `/health` へ送ったプリフライトの `Access-Control-Allow-Origin` を返す。
+async fn health_preflight_allow_origin(app: axum::Router, origin: &str) -> Option<String> {
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .method("OPTIONS")
+                .header("origin", origin)
+                .header("access-control-request-method", "GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    res.headers()
+        .get("access-control-allow-origin")
+        .map(|v| v.to_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn test_cors_既定は同一オリジンのみで許可オリジン指定時のみヘッダを付与() {
+    let state = match init_test_app_state(128) {
+        Some(s) => s,
+        None => return,
+    };
+
+    // 既定: どのオリジンにも CORS ヘッダを付与しない
+    let app = create_router(Arc::clone(&state), None);
+    assert_eq!(
+        health_preflight_allow_origin(app, "https://evil.example").await,
+        None
+    );
+
+    // 許可オリジン指定: 一致するオリジンにのみ付与する
+    let cors_state = Arc::new(
+        (*state)
+            .clone()
+            .with_cors_config(CorsConfig::from_csv("https://app.example").unwrap()),
+    );
+    let app = create_router(Arc::clone(&cors_state), None);
+    assert_eq!(
+        health_preflight_allow_origin(app, "https://app.example").await,
+        Some("https://app.example".to_string())
+    );
+    let app = create_router(cors_state, None);
+    assert_eq!(
+        health_preflight_allow_origin(app, "https://evil.example").await,
+        None
+    );
 }
 
 #[tokio::test]

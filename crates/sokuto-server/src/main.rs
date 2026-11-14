@@ -10,6 +10,7 @@ use std::sync::Arc;
 use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_runtime::engine::{InferenceEngine, SessionConfig};
 use sokuto_runtime::tokenizer::JevTokenizer;
+use sokuto_server::cors::{CORS_ALLOWED_ORIGINS_ENV, CorsConfig};
 use sokuto_server::metrics::setup_metrics_recorder;
 use sokuto_server::state::AppState;
 
@@ -156,7 +157,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let gating_config = calib_config.gating_config();
 
+    // 未設定なら同一オリジンのみ。形式不正は設定ミスに気づけるよう起動時に失敗させる。
+    let cors_config = match std::env::var(CORS_ALLOWED_ORIGINS_ENV) {
+        Ok(raw) => CorsConfig::from_csv(&raw)?,
+        Err(_) => CorsConfig::default(),
+    };
+    if cors_config.is_enabled() {
+        tracing::info!("CORS 許可オリジン: {:?}", cors_config.allowed_origins());
+    }
+
     let state = AppState::new(engine, tokenizer, calib_config)
+        .with_cors_config(cors_config)
         .with_gating_config(gating_config)
         .load_hierarchical_mapping_from_dir(&model_dir)
         .init_dual_engine_from_dir(&model_dir, session_config);

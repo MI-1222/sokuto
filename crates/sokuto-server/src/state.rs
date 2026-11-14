@@ -8,15 +8,14 @@ use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::gating::GatingConfig;
 use sokuto_runtime::dag::InProcessDagExecutor;
 use sokuto_runtime::engine::{
-    CacheCompressionMode, CoarseToFineConfig, DualSessionEngine, InferenceEngine, SessionConfig,
-    StateCacheManager,
+    CoarseToFineConfig, DualSessionEngine, InferenceEngine, SessionConfig, StateCacheManager,
 };
 use sokuto_runtime::hierarchical::HierarchicalRouterConfig;
 use sokuto_runtime::hierarchical::mapping::HierarchicalMapping;
 use sokuto_runtime::tokenizer::JevTokenizer;
 
+use crate::bootstrap::StateCacheConfig;
 use crate::cors::CorsConfig;
-use crate::env::read_env_parsed;
 use crate::error::ServerError;
 use crate::guardrails::{GuardrailConfig, GuardrailPipeline};
 
@@ -208,10 +207,6 @@ impl AppState {
         chunk_size: usize,
         guardrail_pipeline: GuardrailPipeline,
     ) -> Self {
-        let auto_hierarchical = std::env::var("SOKUTO_AUTO_HIERARCHICAL")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-
         let dag_executor = Arc::new(InProcessDagExecutor::new(
             Arc::clone(&engine),
             Arc::clone(&tokenizer),
@@ -232,7 +227,7 @@ impl AppState {
             dag_executor,
             hierarchical_mapping: None,
             hierarchical_config: HierarchicalRouterConfig::default(),
-            auto_hierarchical,
+            auto_hierarchical: false,
             cors_config: CorsConfig::default(),
         }
     }
@@ -312,15 +307,19 @@ impl AppState {
     }
 
     /// モデルディレクトリ内のデュアルセッションモデル(`state_encoder.onnx`, `query_evaluator.onnx`)を検出し、
-    /// 存在すれば環境変数の設定に基づいて `DualSessionEngine` と `StateCacheManager` を初期化して登録する。
+    /// 存在すれば `cache_config` に基づいて `DualSessionEngine` と `StateCacheManager` を初期化して登録する。
+    ///
+    /// 環境変数は参照しない。環境変数からの構築は [`StateCacheConfig::from_env`] で行う。
     ///
     /// # 引数
     /// - `dir`: モデルファイルが配置されているディレクトリ。
     /// - `session_config`: ONNX Runtime セッション構築設定。
+    /// - `cache_config`: State 中間特徴量キャッシュの設定。
     pub fn init_dual_engine_from_dir<P: AsRef<std::path::Path>>(
         mut self,
         dir: P,
         session_config: SessionConfig,
+        cache_config: StateCacheConfig,
     ) -> Self {
         let dir = dir.as_ref();
         let state_model_path = dir.join("state_encoder.onnx");
@@ -333,18 +332,10 @@ impl AppState {
                 query_model_path.display()
             );
 
-            let cache_max_bytes =
-                read_env_parsed::<u64>("SOKUTO_STATE_CACHE_MAX_BYTES").unwrap_or(512 * 1024 * 1024);
-            let cache_ttl_secs =
-                read_env_parsed::<u64>("SOKUTO_STATE_CACHE_TTL_SECS").unwrap_or(600);
-            let compression_mode =
-                read_env_parsed::<CacheCompressionMode>("SOKUTO_STATE_CACHE_COMPRESSION")
-                    .unwrap_or(CacheCompressionMode::Fp16);
-
             let cache_manager = Arc::new(StateCacheManager::new(
-                cache_max_bytes,
-                cache_ttl_secs,
-                compression_mode,
+                cache_config.max_bytes,
+                cache_config.ttl_secs,
+                cache_config.compression,
             ));
 
             match DualSessionEngine::new(
@@ -356,8 +347,8 @@ impl AppState {
                 Ok(dual_engine) => {
                     tracing::info!(
                         "DualSessionEngine を初期化しました (キャッシュ上限: {}MB, 圧縮: {:?})。",
-                        cache_max_bytes / (1024 * 1024),
-                        compression_mode
+                        cache_config.max_bytes / (1024 * 1024),
+                        cache_config.compression
                     );
                     self = self.with_dual_engine(Arc::new(dual_engine), cache_manager);
                 }

@@ -61,3 +61,17 @@ impl From<crate::commands::model_dir::ModelDirError> for CliError {
         Self::InvalidModelDir(err.to_string())
     }
 }
+
+impl From<sokuto_server::bootstrap::BootstrapError> for CliError {
+    fn from(err: sokuto_server::bootstrap::BootstrapError) -> Self {
+        use sokuto_server::bootstrap::BootstrapError;
+        match err {
+            BootstrapError::InvalidModelDir(message) => Self::InvalidModelDir(message),
+            BootstrapError::Cors(_) | BootstrapError::Net(_) => Self::Config(err.to_string()),
+            BootstrapError::Runtime(err) => Self::Runtime(err),
+            BootstrapError::Core(err) => Self::Core(err),
+            BootstrapError::Io(err) => Self::Io(err),
+            BootstrapError::Server(message) => Self::Server(message),
+        }
+    }
+}

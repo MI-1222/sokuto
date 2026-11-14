@@ -25,11 +25,27 @@ pub fn parse_env_value<T: FromStr>(name: &str, raw: Option<&str>) -> Option<T> {
     }
 }
 
-/// 環境変数 `name` を読み取り、`T` として解釈する。
+/// 環境変数の文字列を真偽値として解釈する。
 ///
-/// 解釈の挙動は [`parse_env_value`] に従う。
-pub fn read_env_parsed<T: FromStr>(name: &str) -> Option<T> {
-    parse_env_value(name, std::env::var(name).ok().as_deref())
+/// `1`, `true`, `yes`, `on` を真、`0`, `false`, `no`, `off` を偽とし、大文字小文字は区別しない。
+/// 未設定の場合は `None` を返す。解釈できない値が指定された場合は、
+/// [`parse_env_value`] と同様に警告ログを出力して `None` を返す。
+///
+/// # 引数
+/// - `name`: 環境変数名。警告ログに使用する。
+/// - `raw`: 環境変数の値。未設定の場合は `None`。
+pub fn parse_env_bool(name: &str, raw: Option<&str>) -> Option<bool> {
+    let raw = raw?;
+    match raw.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => {
+            tracing::warn!(
+                "環境変数 {name} の値 `{raw}` を真偽値として解釈できないため、既定値を使用します。"
+            );
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -49,5 +65,22 @@ mod tests {
             parse_env_value::<u16>("SOKUTO_PORT", Some("8080")),
             Some(8080)
         );
+    }
+
+    #[test]
+    fn test_parse_env_bool_真偽値の解釈に成功() {
+        for raw in ["1", "true", "TRUE", "Yes", "on"] {
+            assert_eq!(parse_env_bool("X", Some(raw)), Some(true), "{raw}");
+        }
+        for raw in ["0", "false", "False", "no", "OFF"] {
+            assert_eq!(parse_env_bool("X", Some(raw)), Some(false), "{raw}");
+        }
+    }
+
+    #[test]
+    fn test_parse_env_bool_未設定と不正値はnone() {
+        assert_eq!(parse_env_bool("X", None), None);
+        assert_eq!(parse_env_bool("X", Some("maybe")), None);
+        assert_eq!(parse_env_bool("X", Some("")), None);
     }
 }

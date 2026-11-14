@@ -4,17 +4,12 @@
 //! 指定されたモデルと Execution Provider でエンドポイントを提供する。
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
-use crate::commands::model_dir::{ModelArtifactPaths, load_calibration_config, validate_model_dir};
-use crate::commands::net::resolve_single_socket_addr;
 use crate::commands::session_config::SessionArgs;
 use crate::error::CliError;
-use sokuto_runtime::engine::InferenceEngine;
-use sokuto_runtime::tokenizer::JevTokenizer;
+use sokuto_server::bootstrap::{ServerBootstrapConfig, StateCacheConfig, serve};
 use sokuto_server::cors::CorsConfig;
-use sokuto_server::metrics::setup_metrics_recorder;
-use sokuto_server::state::AppState;
+use sokuto_server::env::parse_env_bool;
 
 /// サーバー起動オプション構造体。
 #[derive(Debug, Clone, clap::Args, PartialEq, Eq)]
@@ -51,21 +46,41 @@ pub struct ServeArgs {
     pub session: SessionArgs,
 }
 
+/// 起動オプションからサーバー起動設定を構築する。
+///
+/// CLI 引数で表現できない `SOKUTO_AUTO_HIERARCHICAL` と `SOKUTO_STATE_CACHE_*` は環境変数から読む。
+///
+/// # 引数
+/// - `args`: サーバー起動構成パラメータ。
+///
+/// # エラー
+/// - CORS 許可オリジンの形式が不正な場合に [`CliError::Config`] を返す。
+fn build_bootstrap_config(args: &ServeArgs) -> Result<ServerBootstrapConfig, CliError> {
+    let cors_config = CorsConfig::new(&args.cors_allowed_origins)
+        .map_err(|err| CliError::Config(err.to_string()))?;
+
+    let mut config = ServerBootstrapConfig::new(&args.model_dir);
+    config.host = args.host.clone();
+    config.port = args.port;
+    config.session_config = args.session.build_config();
+    config.cors_config = cors_config;
+    config.auto_hierarchical = parse_env_bool(
+        "SOKUTO_AUTO_HIERARCHICAL",
+        std::env::var("SOKUTO_AUTO_HIERARCHICAL").ok().as_deref(),
+    )
+    .unwrap_or(false);
+    config.state_cache = StateCacheConfig::from_env();
+    Ok(config)
+}
+
 /// HTTP サーバー起動処理を実行する。
+///
+/// モデルのロードからバインド先の解決、サーバー実行までは [`sokuto_server::bootstrap::serve`] に委ねる。
 ///
 /// # 引数
 /// - `args`: サーバー起動構成パラメータ。
 pub async fn run_serve(args: ServeArgs) -> Result<(), CliError> {
-    // 1. モデルディレクトリの検証 (Fast-Fail)
-    validate_model_dir(&args.model_dir)?;
-
-    let cors_config = CorsConfig::new(&args.cors_allowed_origins)
-        .map_err(|err| CliError::Config(err.to_string()))?;
-
-    // 2. セッション設定の構築
-    let session_config = args.session.build_config();
-
-    let artifact_paths = ModelArtifactPaths::resolve(&args.model_dir);
+    let config = build_bootstrap_config(&args)?;
 
     tracing::info!(
         "sokuto サーバーを起動します (モデル: {}, アドレス: {}:{}, セッションプール数: {})...",
@@ -75,39 +90,7 @@ pub async fn run_serve(args: ServeArgs) -> Result<(), CliError> {
         args.session.pool_size
     );
 
-    // 3. Prometheus レコーダーの初期化
-    let prometheus_handle = match setup_metrics_recorder() {
-        Ok(handle) => Some(handle),
-        Err(err) => {
-            tracing::warn!("Prometheus メトリクス初期化をスキップしました: {err}");
-            None
-        }
-    };
-
-    // 4. 推論エンジンとトークナイザーのロード
-    let engine = Arc::new(InferenceEngine::new(
-        &artifact_paths.model_onnx,
-        session_config.clone(),
-    )?);
-    let tokenizer = Arc::new(JevTokenizer::from_file(&artifact_paths.tokenizer_json)?);
-    let calib_config = Arc::new(load_calibration_config(&args.model_dir)?);
-    let gating_config = calib_config.gating_config();
-
-    let state = AppState::new(engine, tokenizer, calib_config)
-        .with_cors_config(cors_config)
-        .with_gating_config(gating_config)
-        .load_hierarchical_mapping_from_dir(&args.model_dir)
-        .init_dual_engine_from_dir(&args.model_dir, session_config);
-
-    let state = Arc::new(state);
-    let addr = resolve_single_socket_addr(&args.host, args.port)
-        .await
-        .map_err(|err| CliError::Config(err.to_string()))?;
-
-    sokuto_server::run_server(addr, state, prometheus_handle)
-        .await
-        .map_err(|e| CliError::Server(e.to_string()))?;
-
+    serve(config).await?;
     Ok(())
 }
 

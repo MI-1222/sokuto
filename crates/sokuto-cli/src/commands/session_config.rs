@@ -5,6 +5,7 @@
 
 use crate::error::CliError;
 use sokuto_runtime::engine::{ExecutionProvider, SessionConfig};
+use sokuto_server::bootstrap::preferred_providers_for;
 
 /// CLI 引数用の Execution Provider (実行バックエンド) 指定。
 #[derive(
@@ -235,11 +236,7 @@ impl SessionConfigBuilder {
         }
 
         if let Some(provider) = self.provider {
-            session_config.preferred_providers = match provider {
-                ExecutionProvider::Auto => SessionConfig::default().preferred_providers,
-                ExecutionProvider::CPU => vec![ExecutionProvider::CPU],
-                other => vec![other, ExecutionProvider::CPU],
-            };
+            session_config.preferred_providers = preferred_providers_for(provider);
         }
 
         session_config

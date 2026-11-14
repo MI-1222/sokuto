@@ -18,6 +18,7 @@ use sokuto_core::schema::{
 };
 use sokuto_runtime::engine::CoarseToFineConfig;
 use sokuto_runtime::hierarchical::HierarchicalMapping;
+use sokuto_server::bootstrap::StateCacheConfig;
 use sokuto_server::create_router;
 use sokuto_server::state::AppState;
 use tower::ServiceExt;
@@ -36,7 +37,11 @@ fn init_test_app_state() -> Option<Arc<AppState>> {
         16,
     )
     .expect("テスト用のガードレール設定が検証を通ること。")
-    .init_dual_engine_from_dir(&parts.model_dir, parts.session_config);
+    .init_dual_engine_from_dir(
+        &parts.model_dir,
+        parts.session_config,
+        StateCacheConfig::default(),
+    );
     state.hierarchical_mapping = Some(Arc::new(HierarchicalMapping::banking77()));
     state.auto_hierarchical = true;
 

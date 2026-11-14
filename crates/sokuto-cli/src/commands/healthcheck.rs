@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::commands::net::resolve_host_port_with_deadline;
 use crate::error::CliError;
+use sokuto_server::net::resolve_host_port_with_deadline;
 
 /// 複数アドレスへの接続試行におけるフォールバック開始遅延時間 (RFC 8305 Happy Eyeballs 準拠)。
 const CONNECTION_ATTEMPT_DELAY: Duration = Duration::from_millis(250);

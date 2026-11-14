@@ -10,10 +10,13 @@ use std::time::Instant;
 use axum::http::{HeaderMap, HeaderValue};
 use indexmap::IndexMap;
 use sokuto_core::contract::calibration::CalibrationConfig;
-use sokuto_core::gating::{GatingConfig, SystemRoutingSummary, evaluate_response_routing};
+use sokuto_core::gating::{
+    DecisionRoute, GatingConfig, SystemRoutingSummary, evaluate_response_routing,
+};
 use sokuto_core::schema::{Answer, Question, QuestionType, SystemOneRequest, Usage};
 use sokuto_runtime::engine::{
-    BatchInferenceOptions, CachedStateFeatures, DualSessionEngine, StateCacheManager, StateHash,
+    BatchInferenceOptions, CachedStateFeatures, CoarseToFineConfig, DualSessionEngine,
+    StateCacheManager, StateHash,
 };
 use sokuto_runtime::hierarchical::mapping::HierarchicalMapping;
 use sokuto_runtime::hierarchical::{
@@ -22,11 +25,12 @@ use sokuto_runtime::hierarchical::{
 use sokuto_runtime::tokenizer::JevTokenizer;
 
 use crate::error::ServerError;
+use crate::guardrails::{GuardrailPipeline, PreprocessReport};
 use crate::metrics::{
     record_confidence, record_gating_route, record_hierarchical_early_exit,
     record_hierarchical_soft_beam, record_inference_metrics, record_question_type,
 };
-use crate::state::AppState;
+use crate::state::{AppState, InferenceBackend};
 use crate::state_text::StateValueExt;
 
 /// State キャッシュの利用状況。
@@ -157,15 +161,16 @@ impl InferenceService {
 
     /// 推論リクエストを実行し、結果およびキャッシュ・ゲーティングメタデータを返却する。
     ///
-    /// # 処理フロー
-    /// 1. ガードレールパイプラインによる前処理 (無毒化、特殊トークン除去等)。
-    /// 2. 質問プリミティブ種別ごとのメトリクス集計。
-    /// 3. State テキスト展開とキャッシュキー (ハッシュ) の検証および解決。
-    /// 4. `tokio::task::spawn_blocking` による非同期ワーカースレッド分離。
-    /// 5. デュアルエンジン中間特徴量キャッシュまたは通常粗密エンジンの透過的ディスパッチ。
-    /// 6. 後処理ガードレール (二峰性分布補正、キー復元等) の適用。
-    /// 7. 確信度ゲーティング判定と集約サマリーの算出。
-    /// 8. 推論遅延、確信度分布、ゲーティングルーティングメトリクスの一括記録。
+    /// 責務ごとに次の 3 段へ分割している。
+    ///
+    /// 1. 入力解決 (`Self::preprocess`, `Self::resolve_state_input`):
+    ///    前処理ガードレール、質問種別のメトリクス記録、State 本文とキャッシュキーの解決。
+    /// 2. 同期推論 (`BlockingInference::infer_answers`):
+    ///    `tokio::task::spawn_blocking` によるワーカースレッド分離と、
+    ///    デュアルエンジン中間特徴量キャッシュまたは通常粗密エンジンへの透過的ディスパッチ。
+    /// 3. 後処理・ゲーティング (`BlockingInference::run`, `record_execution_metrics`):
+    ///    後処理ガードレール (二峰性分布補正、キー復元等)、確信度ゲーティング集約、
+    ///    推論遅延・確信度分布・ゲーティングルーティングのメトリクス記録。
     pub async fn execute(
         &self,
         mut req: SystemOneRequest,
@@ -173,324 +178,467 @@ impl InferenceService {
     ) -> Result<InferenceOutput, ServerError> {
         let original_questions = req.questions.clone();
 
-        // 1. ガードレール適用前に空 State オフロード判定を実施
-        let is_raw_state_empty = req.state.is_state_blank();
-
-        let mut offload_report = None;
-        let state_body_len = if is_raw_state_empty {
-            // 空 State 時はメタデータ追記をバイパスし、質問側のガードレール検証のみ実行
-            offload_report = Some(
-                self.state
-                    .guardrail_pipeline
-                    .process_questions_only(&mut req, None)?,
-            );
-            None
-        } else {
-            self.state
-                .guardrail_pipeline
-                .process(&mut req, None)?
-                .state_body_len
-        };
-
+        let preprocessed = self.preprocess(&mut req)?;
         let question_count = req.questions.len();
+        record_question_types(&req.questions);
 
-        // 2. 質問タイプ別メトリクスの記録
-        for question in req.questions.values() {
-            match question.question_type {
-                QuestionType::Choice => record_question_type("choice"),
-                QuestionType::Score => record_question_type("score"),
-                QuestionType::Noul => record_question_type("noul"),
-            }
-        }
-
-        // 3. State 本文の展開とキャッシュ検証
         // 以降 `req.state` は参照されないため、文字列バッファを複製せず移動する。
         let state_text = req.state.into_state_text();
-
-        let is_state_empty = state_text.trim().is_empty();
-
-        let resolved_state = if is_state_empty {
-            // State-Offloading 経路: デュアルエンジン構成(キャッシュマネージャー込み)が必須
-            let (dual_engine, cm) = self.state.backend.dual().ok_or_else(|| {
-                ServerError::StateCacheMiss(
-                    "デュアルセッションエンジンおよび State キャッシュが無効化されているため、State オフロード推論を実行できません。State 本文を含めて再送してください。".to_string(),
-                )
-            })?;
-
-            if let Some(ref h_str) = client_hash_str {
-                let key = h_str.parse::<StateHash>().map_err(|e| {
-                    ServerError::BadRequest(format!("無効な State ハッシュです: {e}。"))
-                })?;
-                let cached = cm.get(key).ok_or_else(|| {
-                    ServerError::StateCacheMiss(
-                        "指定された State ハッシュのキャッシュが見つかりません。State 本文を含めて再送してください。".to_string(),
-                    )
-                })?;
-                // 空 State では質問側のみが検証済みのため、キャッシュ済み State 分のトークン数を加算して再検証する。
-                if let Some(ref report) = offload_report {
-                    self.state
-                        .guardrail_pipeline
-                        .validate_offloaded_state(report, cached.seq_len())?;
-                }
-                ResolvedStateInput::DualOffloaded {
-                    key,
-                    cached,
-                    dual_engine: Arc::clone(dual_engine),
-                }
-            } else {
-                return Err(ServerError::BadRequest(
-                    "State 本文が空で、有効な State ハッシュも指定されていません。".to_string(),
-                ));
-            }
-        } else {
-            match self.state.backend.dual() {
-                Some((dual_engine, cache_manager)) => ResolvedStateInput::DualInline {
-                    key: StateCacheManager::compute_key(cache_key_source(
-                        &state_text,
-                        state_body_len,
-                    )),
-                    text: state_text,
-                    dual_engine: Arc::clone(dual_engine),
-                    cache_manager: Arc::clone(cache_manager),
-                },
-                None => ResolvedStateInput::SingleInline { text: state_text },
-            }
-        };
-
+        let resolved_state =
+            self.resolve_state_input(state_text, &preprocessed, client_hash_str.as_deref())?;
         let state_key = resolved_state.state_key();
 
-        let backend = self.state.backend.clone();
-        let tokenizer = Arc::clone(&self.state.tokenizer);
-        let calib_config = Arc::clone(&self.state.calib_config);
-        let coarse_config = self.state.coarse_config.clone();
-        let guardrail_pipeline = self.state.guardrail_pipeline.clone();
-        let chunk_size = self.state.chunk_size;
-        let questions = req.questions;
         let gating_config = match req.gating.as_ref() {
             Some(patch) => self.state.gating_config.apply_patch(patch)?,
             None => self.state.gating_config.clone(),
         };
-        let auto_hierarchical = req
-            .auto_hierarchical
-            .unwrap_or(self.state.auto_hierarchical);
-        let hierarchical_mapping = self.state.hierarchical_mapping.clone();
-        let hierarchical_config = self.state.hierarchical_config.clone();
+        let task = BlockingInference {
+            backend: self.state.backend.clone(),
+            tokenizer: Arc::clone(&self.state.tokenizer),
+            calib_config: Arc::clone(&self.state.calib_config),
+            coarse_config: self.state.coarse_config.clone(),
+            guardrail_pipeline: self.state.guardrail_pipeline.clone(),
+            chunk_size: self.state.chunk_size,
+            gating_config,
+            auto_hierarchical: req
+                .auto_hierarchical
+                .unwrap_or(self.state.auto_hierarchical),
+            hierarchical_mapping: self.state.hierarchical_mapping.clone(),
+            hierarchical_config: self.state.hierarchical_config.clone(),
+            questions: req.questions,
+            original_questions,
+        };
 
         let inference_start = Instant::now();
-
-        // 4. ブロッキング推論タスクの隔離実行
-        let (answers, prompt_tokens, routing_summary, route_records, cache_hit, cache_status) =
-            tokio::task::spawn_blocking(move || {
-                let engine = backend.engine();
-                // 透過的粗密ルーティング対象質問が 1 つでもある場合のみマッピングを有効化する。
-                let active_mapping = hierarchical_mapping.as_deref().filter(|mapping| {
-                    questions
-                        .values()
-                        .any(|q| is_hierarchical_question(q, mapping, auto_hierarchical))
-                });
-
-                let (mut answers, cache_hit, status, state_tokens) = match resolved_state {
-                    ResolvedStateInput::DualOffloaded {
-                        cached,
-                        dual_engine,
-                        ..
-                    } => {
-                        let ans = execute_dual_engine(
-                            &dual_engine,
-                            &cached,
-                            None,
-                            &tokenizer,
-                            &questions,
-                            &calib_config,
-                            &gating_config,
-                            chunk_size,
-                            active_mapping,
-                            hierarchical_config,
-                            auto_hierarchical,
-                        )?;
-                        (ans, true, CacheStatus::Hit, cached.seq_len())
-                    }
-                    ResolvedStateInput::DualInline {
-                        text,
-                        key,
-                        dual_engine,
-                        cache_manager,
-                    } => {
-                        let (cached_state, hit, status) =
-                            if let Some(cached) = cache_manager.get(key) {
-                                (cached, true, CacheStatus::Hit)
-                            } else {
-                                let state_ids = tokenizer.encode_state(&text)?;
-                                let (s_ids, s_mask) = tokenizer.encode_state_tensor_from_ids(
-                                    &state_ids,
-                                    tokenizer.max_sequence_length(),
-                                )?;
-                                let cached = dual_engine.encode_and_cache_state_with_key(
-                                    key,
-                                    &text,
-                                    &s_ids,
-                                    &s_mask,
-                                    [1, s_ids.len()],
-                                )?;
-                                (cached, false, CacheStatus::Miss)
-                            };
-                        let state_tokens = cached_state.seq_len();
-
-                        let ans = execute_dual_engine(
-                            &dual_engine,
-                            &cached_state,
-                            Some(&text),
-                            &tokenizer,
-                            &questions,
-                            &calib_config,
-                            &gating_config,
-                            chunk_size,
-                            active_mapping,
-                            hierarchical_config,
-                            auto_hierarchical,
-                        )?;
-                        (ans, hit, status, state_tokens)
-                    }
-                    ResolvedStateInput::SingleInline { text } => {
-                        if let Some(mapping) = active_mapping {
-                            let state_ids = tokenizer.encode_state(&text)?;
-                            let state_tokens = tokenizer.state_sequence_len(state_ids.len());
-                            let router = CoarseToFineRouter::new_with_pretokenized_state(
-                                engine,
-                                &tokenizer,
-                                &state_ids,
-                                mapping,
-                                &calib_config,
-                                hierarchical_config,
-                            )?;
-
-                            let combined_answers = route_with_fallback(
-                                &router,
-                                &text,
-                                &questions,
-                                mapping,
-                                &gating_config,
-                                auto_hierarchical,
-                                |fallback_questions| {
-                                    Ok(engine.evaluate_batch_questions_with_options(
-                                        &tokenizer,
-                                        &text,
-                                        fallback_questions,
-                                        &calib_config,
-                                        BatchInferenceOptions::default()
-                                            .with_coarse_to_fine(&coarse_config)
-                                            .with_chunk_size(chunk_size)
-                                            .with_gating(Some(&gating_config))
-                                            .with_pretokenized_state(&state_ids),
-                                    )?)
-                                },
-                            )?;
-
-                            (combined_answers, false, CacheStatus::Bypass, state_tokens)
-                        } else {
-                            let state_ids = tokenizer.encode_state(&text)?;
-                            let state_tokens = tokenizer.state_sequence_len(state_ids.len());
-                            let ans = engine.evaluate_batch_questions_with_options(
-                                &tokenizer,
-                                &text,
-                                &questions,
-                                &calib_config,
-                                BatchInferenceOptions::default()
-                                    .with_coarse_to_fine(&coarse_config)
-                                    .with_chunk_size(chunk_size)
-                                    .with_gating(Some(&gating_config))
-                                    .with_pretokenized_state(&state_ids),
-                            )?;
-                            (ans, false, CacheStatus::Bypass, state_tokens)
-                        }
-                    }
-                };
-
-                // 6. 後処理ガードレール
-                guardrail_pipeline.post_process(&mut answers, &original_questions);
-
-                // 7. 確信度ゲーティングサマリーおよびルーティングレコードの収集
-                let (routing_summary, route_records) = if gating_config.enabled {
-                    let mut records = Vec::with_capacity(answers.len());
-                    for (qid, answer) in answers.iter() {
-                        let q_def = questions.get(qid);
-                        let q_type_str = q_def
-                            .map(|q| match q.question_type {
-                                QuestionType::Choice => "choice",
-                                QuestionType::Score => "score",
-                                QuestionType::Noul => "noul",
-                            })
-                            .unwrap_or("unknown");
-
-                        if let Some(ref meta) = answer.gating {
-                            records.push((
-                                meta.route.as_str(),
-                                q_type_str,
-                                qid.clone(),
-                                meta.route,
-                                meta.confidence,
-                                meta.reason.clone(),
-                            ));
-                        }
-                    }
-                    let summary = evaluate_response_routing(&answers);
-                    (Some(summary), records)
-                } else {
-                    (None, Vec::new())
-                };
-
-                // プロンプト総トークン数の集計 (State は各経路で確定済みの実長を 1 回のみ計上)。
-                let mut total_prompt_tokens = state_tokens;
-                for question in questions.values() {
-                    total_prompt_tokens += tokenizer.count_question_tokens(question)?;
-                }
-
-                Ok::<_, ServerError>((
-                    answers,
-                    total_prompt_tokens,
-                    routing_summary,
-                    route_records,
-                    cache_hit,
-                    status,
-                ))
-            })
+        let outcome = tokio::task::spawn_blocking(move || task.run(resolved_state))
             .await
             .map_err(|join_err| {
                 ServerError::Internal(format!(
                     "ブロッキング推論タスクが異常終了しました: {join_err}。"
                 ))
             })??;
-
         let inference_duration = inference_start.elapsed().as_secs_f64();
 
-        // 8. メトリクスの一括記録
-        record_inference_metrics(inference_duration, question_count);
-
-        for answer in answers.values() {
-            record_confidence(answer.effective_confidence());
-        }
-
-        for (route_str, q_type_str, qid, route, confidence, reason) in route_records {
-            record_gating_route(route_str, q_type_str);
-            tracing::info!(
-                question_id = %qid,
-                route = %route,
-                confidence = confidence,
-                reason = %reason,
-                "確信度ゲーティング判定を適用しました。"
-            );
-        }
-
-        let usage = Usage::new(prompt_tokens);
+        record_execution_metrics(inference_duration, question_count, &outcome);
 
         Ok(InferenceOutput {
-            answers,
-            usage,
-            routing_summary,
-            cache_status,
-            cache_hit,
+            answers: outcome.answers,
+            usage: Usage::new(outcome.prompt_tokens),
+            routing_summary: outcome.routing_summary,
+            cache_status: outcome.cache_status,
+            cache_hit: outcome.cache_hit,
             state_key,
         })
+    }
+
+    /// 前処理ガードレール (無毒化、特殊トークン除去等) を適用する。
+    ///
+    /// 空 State は State-Offloading 経路の候補となるため、基準時刻メタデータの追記を避け、
+    /// 質問側のガードレール検証のみを実行する。
+    fn preprocess(&self, req: &mut SystemOneRequest) -> Result<PreprocessedRequest, ServerError> {
+        let pipeline = &self.state.guardrail_pipeline;
+        if req.state.is_state_blank() {
+            let report = pipeline.process_questions_only(req, None)?;
+            Ok(PreprocessedRequest {
+                state_body_len: None,
+                offload_report: Some(report),
+            })
+        } else {
+            let report = pipeline.process(req, None)?;
+            Ok(PreprocessedRequest {
+                state_body_len: report.state_body_len,
+                offload_report: None,
+            })
+        }
+    }
+
+    /// State 本文とクライアント指定のハッシュから、推論に用いる State 入力を解決する。
+    ///
+    /// - 本文が空の場合は State-Offloading 経路となり、`client_hash_str` のキャッシュを参照する。
+    /// - 本文がある場合は、デュアルエンジン構成ならキャッシュキーを算出し、単一モデル構成ならキー無しとする。
+    ///
+    /// # 引数
+    /// - `state_text`: 前処理後の State 全文。
+    /// - `preprocessed`: [`Self::preprocess`] の結果。
+    /// - `client_hash_str`: クライアントが指定した State ハッシュ文字列。
+    ///
+    /// # エラー
+    /// - デュアルエンジン無効、またはキャッシュ未登録: [`ServerError::StateCacheMiss`] を返す。
+    /// - ハッシュが未指定または不正: [`ServerError::BadRequest`] を返す。
+    fn resolve_state_input(
+        &self,
+        state_text: String,
+        preprocessed: &PreprocessedRequest,
+        client_hash_str: Option<&str>,
+    ) -> Result<ResolvedStateInput, ServerError> {
+        if !state_text.trim().is_empty() {
+            return Ok(match self.state.backend.dual() {
+                Some((dual_engine, cache_manager)) => ResolvedStateInput::DualInline {
+                    key: StateCacheManager::compute_key(cache_key_source(
+                        &state_text,
+                        preprocessed.state_body_len,
+                    )),
+                    text: state_text,
+                    dual_engine: Arc::clone(dual_engine),
+                    cache_manager: Arc::clone(cache_manager),
+                },
+                None => ResolvedStateInput::SingleInline { text: state_text },
+            });
+        }
+
+        // State-Offloading 経路: デュアルエンジン構成 (キャッシュマネージャー込み) が必須
+        let (dual_engine, cm) = self.state.backend.dual().ok_or_else(|| {
+            ServerError::StateCacheMiss(
+                "デュアルセッションエンジンおよび State キャッシュが無効化されているため、State オフロード推論を実行できません。State 本文を含めて再送してください。".to_string(),
+            )
+        })?;
+        let h_str = client_hash_str.ok_or_else(|| {
+            ServerError::BadRequest(
+                "State 本文が空で、有効な State ハッシュも指定されていません。".to_string(),
+            )
+        })?;
+        let key = h_str
+            .parse::<StateHash>()
+            .map_err(|e| ServerError::BadRequest(format!("無効な State ハッシュです: {e}。")))?;
+        let cached = cm.get(key).ok_or_else(|| {
+            ServerError::StateCacheMiss(
+                "指定された State ハッシュのキャッシュが見つかりません。State 本文を含めて再送してください。".to_string(),
+            )
+        })?;
+        // 空 State では質問側のみが検証済みのため、キャッシュ済み State 分のトークン数を加算して再検証する。
+        if let Some(report) = &preprocessed.offload_report {
+            self.state
+                .guardrail_pipeline
+                .validate_offloaded_state(report, cached.seq_len())?;
+        }
+        Ok(ResolvedStateInput::DualOffloaded {
+            key,
+            cached,
+            dual_engine: Arc::clone(dual_engine),
+        })
+    }
+}
+
+/// 前処理ガードレールの結果。
+struct PreprocessedRequest {
+    /// 基準時刻メタデータを除いた State 本文のバイト長。空 State の場合は `None`。
+    state_body_len: Option<usize>,
+    /// 空 State 時に得た、質問側のみの検証レポート。State 本文がある場合は `None`。
+    offload_report: Option<PreprocessReport>,
+}
+
+/// 質問種別を、メトリクスやログで用いるラベルへ変換する。
+const fn question_type_label(question_type: QuestionType) -> &'static str {
+    match question_type {
+        QuestionType::Choice => "choice",
+        QuestionType::Score => "score",
+        QuestionType::Noul => "noul",
+    }
+}
+
+/// 質問種別ごとの件数をメトリクスへ記録する。
+fn record_question_types(questions: &IndexMap<String, Question>) {
+    for question in questions.values() {
+        record_question_type(question_type_label(question.question_type));
+    }
+}
+
+/// 確信度ゲーティングの判定結果 1 件分の記録。
+struct RouteRecord {
+    /// 質問 ID。
+    question_id: String,
+    /// 質問種別のラベル。定義が見つからない場合は `"unknown"`。
+    question_type: &'static str,
+    /// ゲーティングの判定経路。
+    route: DecisionRoute,
+    /// 判定時の確信度。
+    confidence: f64,
+    /// 判定理由。
+    reason: String,
+}
+
+/// 同期推論と後処理を終えた結果。
+struct BlockingOutcome {
+    /// 後処理ガードレール適用後の回答。
+    answers: IndexMap<String, Answer>,
+    /// プロンプト総トークン数。
+    prompt_tokens: usize,
+    /// 確信度ゲーティングサマリー (有効時のみ)。
+    routing_summary: Option<SystemRoutingSummary>,
+    /// ゲーティング判定の記録。ゲーティング無効時は空。
+    route_records: Vec<RouteRecord>,
+    /// State キャッシュがヒットしたか。
+    cache_hit: bool,
+    /// State キャッシュの利用状況。
+    cache_status: CacheStatus,
+}
+
+/// State の解決後に行う推論 (State 特徴量の確保と質問評価) の結果。
+struct StateInference {
+    /// 質問ごとの回答。
+    answers: IndexMap<String, Answer>,
+    /// State キャッシュがヒットしたか。
+    cache_hit: bool,
+    /// State キャッシュの利用状況。
+    cache_status: CacheStatus,
+    /// State が占めるトークン数。
+    state_tokens: usize,
+}
+
+/// `spawn_blocking` へ移送して同期的に実行する推論タスク。
+///
+/// ワーカースレッドへ `'static` で渡すため、必要な設定とエンジンを所有する。
+struct BlockingInference {
+    backend: InferenceBackend,
+    tokenizer: Arc<JevTokenizer>,
+    calib_config: Arc<CalibrationConfig>,
+    coarse_config: CoarseToFineConfig,
+    guardrail_pipeline: GuardrailPipeline,
+    chunk_size: usize,
+    /// リクエストのパッチを適用済みのゲーティング設定。
+    gating_config: GatingConfig,
+    auto_hierarchical: bool,
+    hierarchical_mapping: Option<Arc<HierarchicalMapping>>,
+    hierarchical_config: HierarchicalRouterConfig,
+    /// 前処理ガードレール適用後の質問。
+    questions: IndexMap<String, Question>,
+    /// 前処理ガードレール適用前の質問。後処理でのキー復元に用いる。
+    original_questions: IndexMap<String, Question>,
+}
+
+impl BlockingInference {
+    /// 推論、後処理ガードレール、ゲーティング集約、トークン数集計を順に実行する。
+    fn run(self, resolved_state: ResolvedStateInput) -> Result<BlockingOutcome, ServerError> {
+        let StateInference {
+            mut answers,
+            cache_hit,
+            cache_status,
+            state_tokens,
+        } = self.infer_answers(resolved_state)?;
+
+        self.guardrail_pipeline
+            .post_process(&mut answers, &self.original_questions);
+
+        let (routing_summary, route_records) = self.collect_gating(&answers);
+        let prompt_tokens = self.count_prompt_tokens(state_tokens)?;
+
+        Ok(BlockingOutcome {
+            answers,
+            prompt_tokens,
+            routing_summary,
+            route_records,
+            cache_hit,
+            cache_status,
+        })
+    }
+
+    /// 解決済みの State 入力に応じた推論経路へ振り分け、回答を得る。
+    fn infer_answers(
+        &self,
+        resolved_state: ResolvedStateInput,
+    ) -> Result<StateInference, ServerError> {
+        // 透過的粗密ルーティング対象質問が 1 つでもある場合のみマッピングを有効化する。
+        let active_mapping = self.hierarchical_mapping.as_deref().filter(|mapping| {
+            self.questions
+                .values()
+                .any(|q| is_hierarchical_question(q, mapping, self.auto_hierarchical))
+        });
+
+        match resolved_state {
+            ResolvedStateInput::DualOffloaded {
+                cached,
+                dual_engine,
+                ..
+            } => {
+                let answers = self.run_dual_engine(&dual_engine, &cached, None, active_mapping)?;
+                Ok(StateInference {
+                    answers,
+                    cache_hit: true,
+                    cache_status: CacheStatus::Hit,
+                    state_tokens: cached.seq_len(),
+                })
+            }
+            ResolvedStateInput::DualInline {
+                text,
+                key,
+                dual_engine,
+                cache_manager,
+            } => {
+                let (cached_state, cache_hit, cache_status) =
+                    if let Some(cached) = cache_manager.get(key) {
+                        (cached, true, CacheStatus::Hit)
+                    } else {
+                        let state_ids = self.tokenizer.encode_state(&text)?;
+                        let (s_ids, s_mask) = self.tokenizer.encode_state_tensor_from_ids(
+                            &state_ids,
+                            self.tokenizer.max_sequence_length(),
+                        )?;
+                        let cached = dual_engine.encode_and_cache_state_with_key(
+                            key,
+                            &text,
+                            &s_ids,
+                            &s_mask,
+                            [1, s_ids.len()],
+                        )?;
+                        (cached, false, CacheStatus::Miss)
+                    };
+                let answers =
+                    self.run_dual_engine(&dual_engine, &cached_state, Some(&text), active_mapping)?;
+                Ok(StateInference {
+                    answers,
+                    cache_hit,
+                    cache_status,
+                    state_tokens: cached_state.seq_len(),
+                })
+            }
+            ResolvedStateInput::SingleInline { text } => {
+                self.infer_single_inline(&text, active_mapping)
+            }
+        }
+    }
+
+    /// デュアルエンジンで質問群を評価する。引数の組み立てのみを担う。
+    fn run_dual_engine(
+        &self,
+        dual_engine: &DualSessionEngine,
+        cached_state: &CachedStateFeatures,
+        state_text: Option<&str>,
+        active_mapping: Option<&HierarchicalMapping>,
+    ) -> Result<IndexMap<String, Answer>, ServerError> {
+        execute_dual_engine(
+            dual_engine,
+            cached_state,
+            state_text,
+            &self.tokenizer,
+            &self.questions,
+            &self.calib_config,
+            &self.gating_config,
+            self.chunk_size,
+            active_mapping,
+            self.hierarchical_config.clone(),
+            self.auto_hierarchical,
+        )
+    }
+
+    /// 単一モデル構成 (State キャッシュなし) で質問群を評価する。
+    ///
+    /// `active_mapping` が `Some` の場合は粗密ルーティングを適用し、対象外の質問を通常推論へ回す。
+    fn infer_single_inline(
+        &self,
+        text: &str,
+        active_mapping: Option<&HierarchicalMapping>,
+    ) -> Result<StateInference, ServerError> {
+        let engine = self.backend.engine();
+        let state_ids = self.tokenizer.encode_state(text)?;
+        let state_tokens = self.tokenizer.state_sequence_len(state_ids.len());
+        let evaluate = |questions: &IndexMap<String, Question>| {
+            Ok::<_, ServerError>(
+                engine.evaluate_batch_questions_with_options(
+                    &self.tokenizer,
+                    text,
+                    questions,
+                    &self.calib_config,
+                    BatchInferenceOptions::default()
+                        .with_coarse_to_fine(&self.coarse_config)
+                        .with_chunk_size(self.chunk_size)
+                        .with_gating(Some(&self.gating_config))
+                        .with_pretokenized_state(&state_ids),
+                )?,
+            )
+        };
+
+        let answers = match active_mapping {
+            Some(mapping) => {
+                let router = CoarseToFineRouter::new_with_pretokenized_state(
+                    engine,
+                    &self.tokenizer,
+                    &state_ids,
+                    mapping,
+                    &self.calib_config,
+                    self.hierarchical_config.clone(),
+                )?;
+                route_with_fallback(
+                    &router,
+                    text,
+                    &self.questions,
+                    mapping,
+                    &self.gating_config,
+                    self.auto_hierarchical,
+                    evaluate,
+                )?
+            }
+            None => evaluate(&self.questions)?,
+        };
+
+        Ok(StateInference {
+            answers,
+            cache_hit: false,
+            cache_status: CacheStatus::Bypass,
+            state_tokens,
+        })
+    }
+
+    /// 確信度ゲーティングのサマリーと判定記録を収集する。ゲーティング無効時は空の結果を返す。
+    fn collect_gating(
+        &self,
+        answers: &IndexMap<String, Answer>,
+    ) -> (Option<SystemRoutingSummary>, Vec<RouteRecord>) {
+        if !self.gating_config.enabled {
+            return (None, Vec::new());
+        }
+        let records = answers
+            .iter()
+            .filter_map(|(qid, answer)| {
+                let meta = answer.gating.as_ref()?;
+                let question_type = self
+                    .questions
+                    .get(qid)
+                    .map_or("unknown", |q| question_type_label(q.question_type));
+                Some(RouteRecord {
+                    question_id: qid.clone(),
+                    question_type,
+                    route: meta.route,
+                    confidence: meta.confidence,
+                    reason: meta.reason.clone(),
+                })
+            })
+            .collect();
+        (Some(evaluate_response_routing(answers)), records)
+    }
+
+    /// プロンプト総トークン数を集計する。
+    ///
+    /// State は各経路で確定済みの実長 (`state_tokens`) を 1 回のみ計上する。
+    fn count_prompt_tokens(&self, state_tokens: usize) -> Result<usize, ServerError> {
+        let mut total = state_tokens;
+        for question in self.questions.values() {
+            total += self.tokenizer.count_question_tokens(question)?;
+        }
+        Ok(total)
+    }
+}
+
+/// 推論遅延、確信度分布、ゲーティングルーティングのメトリクスとログを一括記録する。
+fn record_execution_metrics(
+    inference_duration: f64,
+    question_count: usize,
+    outcome: &BlockingOutcome,
+) {
+    record_inference_metrics(inference_duration, question_count);
+
+    for answer in outcome.answers.values() {
+        record_confidence(answer.effective_confidence());
+    }
+
+    for record in &outcome.route_records {
+        record_gating_route(record.route.as_str(), record.question_type);
+        tracing::info!(
+            question_id = %record.question_id,
+            route = %record.route,
+            confidence = record.confidence,
+            reason = %record.reason,
+            "確信度ゲーティング判定を適用しました。"
+        );
     }
 }
 

@@ -23,11 +23,13 @@ pub mod streaming;
 pub mod temporal;
 pub mod window;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use serde_json::Value;
+use sokuto_core::gating::EscalationContext;
 use sokuto_core::schema::{Answer, Criteria, Question, QuestionType, SystemOneRequest};
 use sokuto_runtime::dag::schema::{DagDefinition, DagNode};
 
@@ -487,6 +489,7 @@ impl GuardrailPipeline {
     /// # 処理内容
     /// 1. **二峰性 (バイモーダル) 分布検出**: Score 型の回答において意見二極化を検知した場合、Gating を `ConfirmOrEscalate` へ強制降格する。
     /// 2. **Score 型レスポンスキーの非破壊復元**: 前処理サニタイズで剥離されたプレフィックスを持つ元のラベル名に `probabilities` のマップキーを復元し、クライアント API 破壊を防止する。
+    ///    あわせて `gating.escalation` の `top_candidates[].candidate` と `prompt_template` 内の候補ラベルも同じ対応で復元し、`probabilities` のキーとの不整合を防ぐ。
     pub fn post_process(
         &self,
         answers: &mut IndexMap<String, Answer>,
@@ -520,6 +523,14 @@ impl GuardrailPipeline {
 
                 // 段階数が一致している場合、元のラベルキーでマップを再構築する
                 if probs.len() == orig_list.len() {
+                    // 位置対応でサニタイズ後ラベル -> 元ラベルの対応表を作る (キー復元前に取得する)。
+                    let label_map: HashMap<String, String> = probs
+                        .keys()
+                        .zip(orig_list.iter())
+                        .filter(|(sanitized, orig)| sanitized.as_str() != orig.as_str())
+                        .map(|(sanitized, orig)| (sanitized.clone(), orig.clone()))
+                        .collect();
+
                     let mut restored_probs = IndexMap::with_capacity(orig_list.len());
                     for (k, orig_label) in orig_list.iter().enumerate() {
                         if let Some((_, &p)) = probs.get_index(k) {
@@ -527,9 +538,60 @@ impl GuardrailPipeline {
                         }
                     }
                     *probs = restored_probs;
+
+                    if let Some(escalation) = answer
+                        .gating
+                        .as_mut()
+                        .and_then(|gating| gating.escalation.as_mut())
+                    {
+                        restore_escalation_labels(escalation, &label_map);
+                    }
                 }
             }
         }
+    }
+}
+
+/// `EscalationContext` 内の候補ラベルを、サニタイズ後から元のラベルへ復元する。
+///
+/// - `top_candidates[].candidate`: 対応表に存在するラベルを置換する。
+/// - `prompt_template`: エスカレーションプロンプトが候補を `「ラベル」` の形式で埋め込むため、
+///   この形式に一致する箇所のみを置換し、本文中の同一文字列を誤置換しない。
+///
+/// # 引数
+/// - `escalation`: 復元対象のエスカレーションコンテキスト。
+/// - `label_map`: サニタイズ後ラベルから元ラベルへの対応表。空の場合は何もしない。
+fn restore_escalation_labels(
+    escalation: &mut EscalationContext,
+    label_map: &HashMap<String, String>,
+) {
+    if label_map.is_empty() {
+        return;
+    }
+
+    for candidate in escalation.top_candidates.iter_mut() {
+        if let Some(orig) = label_map.get(&candidate.candidate) {
+            candidate.candidate = orig.clone();
+        }
+    }
+
+    if let Some(prompt) = escalation.prompt_template.as_mut() {
+        // 置換結果が別ラベルの置換対象に再度一致しないよう、1 パスで走査して置換する。
+        let mut restored = String::with_capacity(prompt.len());
+        let mut rest = prompt.as_str();
+        while let Some(start) = rest.find('「') {
+            let after_open = start + '「'.len_utf8();
+            let Some(len) = rest[after_open..].find('」') else {
+                break;
+            };
+            let end = after_open + len;
+            let inner = &rest[after_open..end];
+            restored.push_str(&rest[..after_open]);
+            restored.push_str(label_map.get(inner).map(String::as_str).unwrap_or(inner));
+            rest = &rest[end..];
+        }
+        restored.push_str(rest);
+        *prompt = restored;
     }
 }
 
@@ -686,6 +748,144 @@ mod tests {
         assert_eq!(probs.get("2. 中度"), Some(&0.7));
         assert_eq!(probs.get("(3) 重大"), Some(&0.15));
         assert_eq!(probs.get("第4段階: 致命的"), Some(&0.05));
+    }
+
+    #[test]
+    fn test_pipeline_score_escalation_labels_restored() {
+        use sokuto_core::gating::{
+            CandidateProbability, DecisionRoute, EscalationContext, GatingMetadata,
+        };
+
+        let pipeline = GuardrailPipeline::default();
+
+        let mut questions = IndexMap::new();
+        questions.insert(
+            "q_score".to_string(),
+            Question::new_score(
+                "重大度を判定せよ。".to_string(),
+                vec![
+                    "1: 軽微".to_string(),
+                    "2. 中度".to_string(),
+                    "(3) 重大".to_string(),
+                ],
+            ),
+        );
+
+        let mut score_probs = IndexMap::new();
+        score_probs.insert("軽微".to_string(), 0.40);
+        score_probs.insert("中度".to_string(), 0.45);
+        score_probs.insert("重大".to_string(), 0.15);
+
+        let mut answer = Answer::score(1.75, score_probs, 0.5);
+        answer.gating = Some(GatingMetadata {
+            route: DecisionRoute::ConfirmOrEscalate,
+            confidence: 0.5,
+            entropy: None,
+            margin: Some(0.05),
+            energy: None,
+            is_ood: false,
+            reason: "中確信度".to_string(),
+            escalation: Some(EscalationContext {
+                top_candidates: vec![
+                    CandidateProbability {
+                        candidate: "中度".to_string(),
+                        probability: 0.45,
+                    },
+                    CandidateProbability {
+                        candidate: "軽微".to_string(),
+                        probability: 0.40,
+                    },
+                ],
+                margin: Some(0.05),
+                uncertainty_reason: "中確信度".to_string(),
+                prompt_template: Some(
+                    "質問「q_score」(重大度を判定せよ。) について、候補「中度」(確信度 45.0%) と「軽微」(確信度 40.0%) の間で迷いが生じています。"
+                        .to_string(),
+                ),
+            }),
+        });
+
+        let mut answers = IndexMap::new();
+        answers.insert("q_score".to_string(), answer);
+
+        pipeline.post_process(&mut answers, &questions);
+
+        let restored = answers.get("q_score").unwrap();
+        let esc = restored
+            .gating
+            .as_ref()
+            .and_then(|g| g.escalation.as_ref())
+            .expect("escalation が保持されていること。");
+
+        // top_candidates のキーが probabilities と同じ元ラベルに復元されていること
+        let probs = restored.probabilities().unwrap();
+        for candidate in &esc.top_candidates {
+            assert!(probs.contains_key(&candidate.candidate));
+        }
+        assert_eq!(esc.top_candidates[0].candidate, "2. 中度");
+        assert_eq!(esc.top_candidates[1].candidate, "1: 軽微");
+
+        // プロンプト内の候補ラベルも復元され、候補以外の本文は変化しないこと
+        let prompt = esc.prompt_template.as_deref().unwrap();
+        assert!(prompt.contains("候補「2. 中度」(確信度 45.0%)"));
+        assert!(prompt.contains("「1: 軽微」(確信度 40.0%)"));
+        assert!(prompt.contains("質問「q_score」(重大度を判定せよ。)"));
+    }
+
+    #[test]
+    fn test_pipeline_score_escalation_unchanged_without_prefix() {
+        use sokuto_core::gating::{
+            CandidateProbability, DecisionRoute, EscalationContext, GatingMetadata,
+        };
+
+        let pipeline = GuardrailPipeline::default();
+
+        let mut questions = IndexMap::new();
+        questions.insert(
+            "q_score".to_string(),
+            Question::new_score(
+                "重大度を判定せよ。".to_string(),
+                vec!["軽微".to_string(), "重大".to_string()],
+            ),
+        );
+
+        let mut score_probs = IndexMap::new();
+        score_probs.insert("軽微".to_string(), 0.5);
+        score_probs.insert("重大".to_string(), 0.5);
+
+        let prompt = "候補「軽微」と「重大」で迷いが生じています。".to_string();
+        let mut answer = Answer::score(1.5, score_probs, 0.5);
+        answer.gating = Some(GatingMetadata {
+            route: DecisionRoute::ConfirmOrEscalate,
+            confidence: 0.5,
+            entropy: None,
+            margin: None,
+            energy: None,
+            is_ood: false,
+            reason: "中確信度".to_string(),
+            escalation: Some(EscalationContext {
+                top_candidates: vec![CandidateProbability {
+                    candidate: "軽微".to_string(),
+                    probability: 0.5,
+                }],
+                margin: None,
+                uncertainty_reason: "中確信度".to_string(),
+                prompt_template: Some(prompt.clone()),
+            }),
+        });
+
+        let mut answers = IndexMap::new();
+        answers.insert("q_score".to_string(), answer);
+
+        pipeline.post_process(&mut answers, &questions);
+
+        let esc = answers["q_score"]
+            .gating
+            .as_ref()
+            .and_then(|g| g.escalation.as_ref())
+            .unwrap();
+        assert_eq!(esc.top_candidates[0].candidate, "軽微");
+        assert_eq!(esc.prompt_template.as_deref(), Some(prompt.as_str()));
     }
 
     #[test]

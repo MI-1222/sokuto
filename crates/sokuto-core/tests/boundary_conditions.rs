@@ -536,7 +536,7 @@ mod deterministic_and_contract {
     }
 
     #[test]
-    fn test_choice_duplicate_and_empty_label_rejection() {
+    fn test_choice_empty_key_rejection_and_description_omission() {
         let logits = vec![1.0, 2.0];
 
         // 1. 空文字キー
@@ -557,21 +557,26 @@ mod deterministic_and_contract {
         let err_ws_key = evaluate_choice(&logits, &Criteria::Map(map_ws_key), 1.0).unwrap_err();
         assert!(matches!(err_ws_key, CoreError::EmptyCriteriaLabel { .. }));
 
-        // 3. 空白のみ説明文
+        // 3. 空白のみ・空文字の説明文は、説明の省略として受け付ける。
         let mut map_ws_desc = IndexMap::new();
         map_ws_desc.insert("a".to_string(), "   ".to_string());
-        map_ws_desc.insert("b".to_string(), "説明B".to_string());
-        let err_ws_desc = evaluate_choice(&logits, &Criteria::Map(map_ws_desc), 1.0).unwrap_err();
-        assert!(matches!(err_ws_desc, CoreError::EmptyCriteriaLabel { .. }));
+        map_ws_desc.insert("b".to_string(), String::new());
+        assert!(evaluate_choice(&logits, &Criteria::Map(map_ws_desc), 1.0).is_ok());
 
-        // 4. 重複説明文
+        // 4. 説明文どうしの重複は受け付ける。
         let mut map_dup_desc = IndexMap::new();
         map_dup_desc.insert("a".to_string(), "重複説明".to_string());
         map_dup_desc.insert("b".to_string(), "重複説明".to_string());
-        let err_dup_desc = evaluate_choice(&logits, &Criteria::Map(map_dup_desc), 1.0).unwrap_err();
+        assert!(evaluate_choice(&logits, &Criteria::Map(map_dup_desc), 1.0).is_ok());
+
+        // 5. 重複した候補識別子は拒否する。
+        let mut map_dup_key = IndexMap::new();
+        map_dup_key.insert("a".to_string(), "説明A".to_string());
+        map_dup_key.insert(" a ".to_string(), "説明B".to_string());
+        let err_dup_key = evaluate_choice(&logits, &Criteria::Map(map_dup_key), 1.0).unwrap_err();
         assert!(matches!(
-            err_dup_desc,
-            CoreError::DuplicateCriteriaLabel { ref label, .. } if label == "重複説明"
+            err_dup_key,
+            CoreError::DuplicateCriteriaLabel { .. }
         ));
     }
 

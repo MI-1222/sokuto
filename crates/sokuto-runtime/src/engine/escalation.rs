@@ -11,7 +11,7 @@ use std::fmt::Write;
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfkc_quick};
 
 use sokuto_core::gating::{CandidateProbability, DecisionRoute, GatingMetadata};
-use sokuto_core::schema::{Criteria, Question, QuestionType};
+use sokuto_core::schema::{Criteria, Question, QuestionType, choice_description};
 
 /// デフォルトの State 最大許容文字数 (超過時はトランケーション)。
 pub const DEFAULT_MAX_STATE_CHARS: usize = 8_000;
@@ -182,7 +182,12 @@ impl EscalationPromptBuilder {
 
                     if total <= limit {
                         for (key, desc) in map {
-                            let _ = writeln!(prompt, "  - `{}`: {}", key, desc);
+                            let _ = writeln!(
+                                prompt,
+                                "  - `{}`: {}",
+                                key,
+                                choice_description(key, desc)
+                            );
                         }
                     } else {
                         // 候補数が上限を超える場合: 上位候補を優先表示し、残りを要約
@@ -195,7 +200,12 @@ impl EscalationPromptBuilder {
                                 break;
                             }
                             if let Some(desc) = map.get(&cand.candidate) {
-                                let _ = writeln!(prompt, "  - `{}`: {}", cand.candidate, desc);
+                                let _ = writeln!(
+                                    prompt,
+                                    "  - `{}`: {}",
+                                    cand.candidate,
+                                    choice_description(&cand.candidate, desc)
+                                );
                                 shown_keys.insert(cand.candidate.as_str());
                                 count += 1;
                             }
@@ -207,7 +217,12 @@ impl EscalationPromptBuilder {
                                 break;
                             }
                             if !shown_keys.contains(key.as_str()) {
-                                let _ = writeln!(prompt, "  - `{}`: {}", key, desc);
+                                let _ = writeln!(
+                                    prompt,
+                                    "  - `{}`: {}",
+                                    key,
+                                    choice_description(key, desc)
+                                );
                                 count += 1;
                             }
                         }

@@ -49,9 +49,38 @@ impl fmt::Display for QuestionType {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum Criteria {
     /// Choice 型向け: 候補識別子(キー)と説明文(値)の順序付きマップ。
+    ///
+    /// 説明文は省略できる。`null` は空文字として保持し、説明が無い候補は識別子だけで解釈される。
+    #[serde(deserialize_with = "deserialize_choice_map")]
+    #[cfg_attr(feature = "openapi", schema(value_type = std::collections::HashMap<String, Option<String>>))]
     Map(IndexMap<String, String>),
     /// Score 型向け: 順序付けられた評価段階基準の配列(2〜10段階)。
     List(Vec<String>),
+}
+
+/// Choice 型の候補マップを読み込む。説明文の `null` は空文字へ置き換える。
+fn deserialize_choice_map<'de, D>(
+    deserializer: D,
+) -> std::result::Result<IndexMap<String, String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = IndexMap::<String, Option<String>>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .map(|(key, description)| (key, description.unwrap_or_default()))
+        .collect())
+}
+
+/// Choice 型の候補を、モデルへ渡す説明として解決する。
+///
+/// 説明文が空文字または空白のみの場合は、候補識別子をそのまま説明として返す。
+pub fn choice_description<'a>(key: &'a str, description: &'a str) -> &'a str {
+    if description.trim().is_empty() {
+        key
+    } else {
+        description
+    }
 }
 
 impl Criteria {
@@ -120,7 +149,9 @@ impl Criteria {
     }
 
     /// Map 形式の参照を取得し、Choice 型の候補数境界 (`MIN_NUM_OPTIONS..=MAX_NUM_OPTIONS`)、
-    /// 空文字・空白のみラベルの禁止、および重複検査を検証する。
+    /// 空文字・空白のみの候補識別子の禁止、および候補識別子の重複検査を検証する。
+    ///
+    /// 説明文は検査しない。空文字は説明の省略として扱い、説明文どうしが重複していてもよい。
     ///
     /// # 引数
     /// - `question_id`: 質問識別子(任意)。エラー発生時に診断メッセージへ反映される。
@@ -128,8 +159,8 @@ impl Criteria {
     /// # エラー
     /// - `Criteria::List` の場合は [`CoreError::InvalidCriteriaType`] を返却する。
     /// - 候補数が仕様範囲外の場合は [`CoreError::InvalidChoiceCount`] を返却する。
-    /// - キーまたは説明文が空文字・空白のみの場合は [`CoreError::EmptyCriteriaLabel`] を返却する。
-    /// - キーまたは説明文に重複が存在する場合は [`CoreError::DuplicateCriteriaLabel`] を返却する。
+    /// - キーが空文字・空白のみの場合は [`CoreError::EmptyCriteriaLabel`] を返却する。
+    /// - キーに重複が存在する場合は [`CoreError::DuplicateCriteriaLabel`] を返却する。
     pub fn validate_choice_map(
         &self,
         question_id: Option<&str>,
@@ -142,32 +173,22 @@ impl Criteria {
                 count,
             });
         }
-        for (i, (key, desc)) in map.iter().enumerate() {
+        for (i, key) in map.keys().enumerate() {
             let trimmed_key = key.trim();
             if trimmed_key.is_empty() {
                 return Err(CoreError::EmptyCriteriaLabel {
                     question_id: question_id.map(str::to_string),
                 });
             }
-            let trimmed_desc = desc.trim();
-            if trimmed_desc.is_empty() {
-                return Err(CoreError::EmptyCriteriaLabel {
+            if map
+                .keys()
+                .skip(i + 1)
+                .any(|other_key| trimmed_key == other_key.trim())
+            {
+                return Err(CoreError::DuplicateCriteriaLabel {
                     question_id: question_id.map(str::to_string),
+                    label: key.clone(),
                 });
-            }
-            for (other_key, other_desc) in map.iter().skip(i + 1) {
-                if trimmed_key == other_key.trim() {
-                    return Err(CoreError::DuplicateCriteriaLabel {
-                        question_id: question_id.map(str::to_string),
-                        label: key.clone(),
-                    });
-                }
-                if trimmed_desc == other_desc.trim() {
-                    return Err(CoreError::DuplicateCriteriaLabel {
-                        question_id: question_id.map(str::to_string),
-                        label: desc.clone(),
-                    });
-                }
             }
         }
         Ok(map)
@@ -1181,16 +1202,13 @@ mod tests {
             Err(CoreError::EmptyCriteriaLabel { .. })
         ));
 
-        // 3. 空白のみの説明文
+        // 3. 空文字・空白のみの説明文は、説明の省略として受け付ける。
         let ws_desc_map = IndexMap::from([
             ("opt1".to_string(), "  \t  ".to_string()),
-            ("opt2".to_string(), "説明 2".to_string()),
+            ("opt2".to_string(), String::new()),
         ]);
         let crit_ws_desc = Criteria::Map(ws_desc_map);
-        assert!(matches!(
-            crit_ws_desc.validate_choice_map(Some("q")),
-            Err(CoreError::EmptyCriteriaLabel { .. })
-        ));
+        assert!(crit_ws_desc.validate_choice_map(Some("q")).is_ok());
 
         // 4. 重複キー (トリム後一致)
         let dup_key_map = IndexMap::from([
@@ -1203,16 +1221,30 @@ mod tests {
             Err(CoreError::DuplicateCriteriaLabel { .. })
         ));
 
-        // 5. 重複説明文
+        // 5. 説明文どうしの重複は受け付ける。
         let dup_desc_map = IndexMap::from([
             ("opt1".to_string(), "同じ説明".to_string()),
             ("opt2".to_string(), " 同じ説明 ".to_string()),
         ]);
         let crit_dup_desc = Criteria::Map(dup_desc_map);
-        assert!(matches!(
-            crit_dup_desc.validate_choice_map(Some("q")),
-            Err(CoreError::DuplicateCriteriaLabel { ref label, .. }) if label == "同じ説明"
-        ));
+        assert!(crit_dup_desc.validate_choice_map(Some("q")).is_ok());
+    }
+
+    #[test]
+    fn test_criteria_map_の説明文がnullの場合は空文字として読み込みに成功() {
+        let criteria: Criteria =
+            serde_json::from_str(r#"{"a": null, "b": "説明B", "c": ""}"#).unwrap();
+        let map = criteria.validate_choice_map(None).unwrap();
+        assert_eq!(map["a"], "");
+        assert_eq!(map["b"], "説明B");
+        assert_eq!(map["c"], "");
+    }
+
+    #[test]
+    fn test_choice_description_の説明文が空の場合は候補識別子を返却に成功() {
+        assert_eq!(choice_description("key", "説明"), "説明");
+        assert_eq!(choice_description("key", ""), "key");
+        assert_eq!(choice_description("key", "  \t"), "key");
     }
 
     #[test]

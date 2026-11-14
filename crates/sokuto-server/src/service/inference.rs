@@ -17,7 +17,9 @@ use sokuto_runtime::engine::{
     BatchInferenceOptions, CachedStateFeatures, DualSessionEngine, StateCacheManager, StateHash,
 };
 use sokuto_runtime::hierarchical::mapping::HierarchicalMapping;
-use sokuto_runtime::hierarchical::{CoarseToFineRouter, HierarchicalRouterConfig};
+use sokuto_runtime::hierarchical::{
+    CoarseToFineRouter, HierarchicalPredictor, HierarchicalRouterConfig,
+};
 use sokuto_runtime::tokenizer::JevTokenizer;
 
 use crate::error::ServerError;
@@ -236,24 +238,12 @@ impl InferenceService {
         // 4. ブロッキング推論タスクの隔離実行
         let (answers, prompt_tokens, routing_summary, route_records, cache_hit, cache_status_str) =
             tokio::task::spawn_blocking(move || {
-                // 透過的粗密ルーティング対象質問の有無を判定 (マッピング適合性および候補数閾値ガード)
-                let has_hierarchical_target = if let Some(ref mapping) = hierarchical_mapping {
-                    questions.values().any(|q| {
-                        q.question_type == QuestionType::Choice
-                            && q.criteria
-                                .as_ref()
-                                .and_then(|c| c.as_map())
-                                .map(|m| {
-                                    let k = m.len();
-                                    (auto_hierarchical && k > 8 || k > 16)
-                                        && m.keys()
-                                            .all(|key| mapping.fine_to_coarse.contains_key(key))
-                                })
-                                .unwrap_or(false)
-                    })
-                } else {
-                    false
-                };
+                // 透過的粗密ルーティング対象質問が 1 つでもある場合のみマッピングを有効化する。
+                let active_mapping = hierarchical_mapping.as_deref().filter(|mapping| {
+                    questions
+                        .values()
+                        .any(|q| is_hierarchical_question(q, mapping, auto_hierarchical))
+                });
 
                 let (mut answers, cache_hit, status_str, state_tokens) = match resolved_state {
                     ResolvedStateInput::Offloaded { cached, .. } => {
@@ -269,8 +259,7 @@ impl InferenceService {
                             &calib_config,
                             &gating_config,
                             chunk_size,
-                            has_hierarchical_target,
-                            hierarchical_mapping.as_ref(),
+                            active_mapping,
                             hierarchical_config,
                             auto_hierarchical,
                         )?;
@@ -306,68 +295,34 @@ impl InferenceService {
                                 &calib_config,
                                 &gating_config,
                                 chunk_size,
-                                has_hierarchical_target,
-                                hierarchical_mapping.as_ref(),
+                                active_mapping,
                                 hierarchical_config,
                                 auto_hierarchical,
                             )?;
                             (ans, hit, status, state_tokens)
-                        } else if has_hierarchical_target {
-                            let mapping = hierarchical_mapping
-                                .as_ref()
-                                .expect("マッピングが存在すること。");
+                        } else if let Some(mapping) = active_mapping {
                             let state_ids = tokenizer.encode_state(&text)?;
                             let state_tokens = tokenizer.state_sequence_len(state_ids.len());
                             let router = CoarseToFineRouter::new_with_pretokenized_state(
                                 &engine,
                                 &tokenizer,
                                 &state_ids,
-                                mapping.as_ref(),
+                                mapping,
                                 &calib_config,
                                 hierarchical_config,
                             )?;
 
-                            let mut combined_answers =
-                                indexmap::IndexMap::with_capacity(questions.len());
-                            let mut fallback_questions = indexmap::IndexMap::new();
-
-                            for (qid, question) in &questions {
-                                let is_hierarchical = question.question_type
-                                    == QuestionType::Choice
-                                    && question
-                                        .criteria
-                                        .as_ref()
-                                        .and_then(|c| c.as_map())
-                                        .map(|m| {
-                                            let k = m.len();
-                                            (auto_hierarchical && k > 8 || k > 16)
-                                                && m.keys().all(|key| {
-                                                    mapping.fine_to_coarse.contains_key(key)
-                                                })
-                                        })
-                                        .unwrap_or(false);
-
-                                if is_hierarchical {
-                                    let allowed_criteria =
-                                        question.criteria.as_ref().and_then(|c| c.as_map());
-                                    let res = router.route_with_allowed_candidates_and_id(
-                                        &text,
-                                        Some(qid.as_str()),
-                                        &question.instructions,
-                                        allowed_criteria,
-                                        Some(&gating_config),
-                                    )?;
-                                    if res.trace().soft_beam_triggered {
-                                        record_hierarchical_soft_beam();
-                                    }
-                                    if res.trace().early_exit_triggered {
-                                        record_hierarchical_early_exit();
-                                    }
-                                    combined_answers.insert(qid.clone(), res.into_answer());
-                                } else {
-                                    fallback_questions.insert(qid.clone(), question.clone());
-                                }
-                            }
+                            let HierarchicalSplit {
+                                routed_answers: mut combined_answers,
+                                fallback_questions,
+                            } = route_hierarchical_questions(
+                                &router,
+                                &text,
+                                &questions,
+                                mapping,
+                                &gating_config,
+                                auto_hierarchical,
+                            )?;
 
                             if !fallback_questions.is_empty() {
                                 let fallback_answers = engine
@@ -495,7 +450,94 @@ impl InferenceService {
     }
 }
 
+/// 質問が透過的粗密ルーティングの対象かどうかを判定する。
+///
+/// 次の条件をすべて満たす `Choice` 質問のみが対象となる。
+/// - 候補数が閾値を超える (`auto_hierarchical` 有効時は 8 超、無効時は 16 超)。
+/// - 全候補キーが `mapping` の細分類体系に含まれる。未登録キーが 1 つでもあれば、
+///   粗密ルーティングで候補がサイレントに脱落することを避けるため通常推論へ回す。
+fn is_hierarchical_question(
+    question: &Question,
+    mapping: &HierarchicalMapping,
+    auto_hierarchical: bool,
+) -> bool {
+    question.question_type == QuestionType::Choice
+        && question
+            .criteria
+            .as_ref()
+            .and_then(|c| c.as_map())
+            .is_some_and(|m| {
+                let k = m.len();
+                (if auto_hierarchical { k > 8 } else { k > 16 })
+                    && m.keys().all(|key| mapping.fine_to_coarse.contains_key(key))
+            })
+}
+
+/// 粗密ルーティングによる評価結果と、通常推論へ回す質問の組。
+struct HierarchicalSplit {
+    /// 粗密ルーティングで評価済みの回答。
+    routed_answers: IndexMap<String, Answer>,
+    /// 粗密ルーティング対象外で、通常推論が必要な質問。
+    fallback_questions: IndexMap<String, Question>,
+}
+
+/// 粗密ルーティング対象の質問をルーターで評価し、対象外の質問を分離して返す。
+///
+/// 推論バックエンド (単一・デュアル等) は `P` で抽象化され、本関数は共通のループを担う。
+/// 早期離脱およびソフトビーム発動時はメトリクスを記録する。
+///
+/// # 引数
+/// - `router`: 構築済みの粗密ルーター。
+/// - `state`: ルーターへ渡す State 本文。
+/// - `questions`: 評価対象の全質問。
+/// - `mapping`: 対象判定に用いる階層マッピング。
+/// - `gating_config`: 確信度ゲーティング設定。
+/// - `auto_hierarchical`: 候補数閾値の緩和 (8 超) を有効にするか。
+///
+/// # 戻り値
+/// 評価済み回答と通常推論が必要な質問を保持する [`HierarchicalSplit`]。
+fn route_hierarchical_questions<P: HierarchicalPredictor>(
+    router: &CoarseToFineRouter<'_, P>,
+    state: &str,
+    questions: &IndexMap<String, Question>,
+    mapping: &HierarchicalMapping,
+    gating_config: &GatingConfig,
+    auto_hierarchical: bool,
+) -> Result<HierarchicalSplit, ServerError> {
+    let mut routed_answers = IndexMap::with_capacity(questions.len());
+    let mut fallback_questions = IndexMap::new();
+
+    for (qid, question) in questions {
+        if !is_hierarchical_question(question, mapping, auto_hierarchical) {
+            fallback_questions.insert(qid.clone(), question.clone());
+            continue;
+        }
+        let res = router.route_with_allowed_candidates_and_id(
+            state,
+            Some(qid.as_str()),
+            &question.instructions,
+            question.criteria.as_ref().and_then(|c| c.as_map()),
+            Some(gating_config),
+        )?;
+        if res.trace().soft_beam_triggered {
+            record_hierarchical_soft_beam();
+        }
+        if res.trace().early_exit_triggered {
+            record_hierarchical_early_exit();
+        }
+        routed_answers.insert(qid.clone(), res.into_answer());
+    }
+
+    Ok(HierarchicalSplit {
+        routed_answers,
+        fallback_questions,
+    })
+}
+
 /// デュアルセッションエンジンを用いた質問バッチ推論を実行する。
+///
+/// `hierarchical_mapping` が `Some` の場合のみ粗密ルーティングを適用し、
+/// 対象外の質問は通常のキャッシュ付きバッチ推論へフォールバックする。
 #[allow(clippy::too_many_arguments)]
 fn execute_dual_engine(
     de: &DualSessionEngine,
@@ -506,83 +548,12 @@ fn execute_dual_engine(
     calib_config: &CalibrationConfig,
     gating_config: &GatingConfig,
     chunk_size: usize,
-    has_hierarchical_target: bool,
-    hierarchical_mapping: Option<&Arc<HierarchicalMapping>>,
+    hierarchical_mapping: Option<&HierarchicalMapping>,
     hierarchical_config: HierarchicalRouterConfig,
     auto_hierarchical: bool,
 ) -> Result<IndexMap<String, Answer>, ServerError> {
-    if has_hierarchical_target {
-        let mapping = hierarchical_mapping
-            .as_ref()
-            .expect("マッピングが存在すること。");
-        let router = CoarseToFineRouter::new_dual(
-            de,
-            cached_state,
-            tokenizer,
-            mapping.as_ref(),
-            calib_config,
-            hierarchical_config,
-        )?;
-
-        let mut combined_answers = IndexMap::with_capacity(questions.len());
-        let mut fallback_questions = IndexMap::new();
-
-        let effective_state = state_text_opt
-            .or(cached_state.state_text.as_deref())
-            .unwrap_or("");
-
-        for (qid, question) in questions {
-            let is_hierarchical = question.question_type == QuestionType::Choice
-                && question
-                    .criteria
-                    .as_ref()
-                    .and_then(|c| c.as_map())
-                    .map(|m| {
-                        let k = m.len();
-                        (auto_hierarchical && k > 8 || k > 16)
-                            && m.keys().all(|key| mapping.fine_to_coarse.contains_key(key))
-                    })
-                    .unwrap_or(false);
-
-            if is_hierarchical {
-                let allowed_criteria = question.criteria.as_ref().and_then(|c| c.as_map());
-                let res = router.route_with_allowed_candidates_and_id(
-                    effective_state,
-                    Some(qid.as_str()),
-                    &question.instructions,
-                    allowed_criteria,
-                    Some(gating_config),
-                )?;
-                if res.trace().soft_beam_triggered {
-                    record_hierarchical_soft_beam();
-                }
-                if res.trace().early_exit_triggered {
-                    record_hierarchical_early_exit();
-                }
-                combined_answers.insert(qid.clone(), res.into_answer());
-            } else {
-                fallback_questions.insert(qid.clone(), question.clone());
-            }
-        }
-
-        if !fallback_questions.is_empty() {
-            let fallback_answers = de.evaluate_batch_questions_with_cache(
-                tokenizer,
-                cached_state,
-                state_text_opt,
-                &fallback_questions,
-                calib_config,
-                Some(gating_config),
-                chunk_size,
-            )?;
-            for (qid, answer) in fallback_answers {
-                combined_answers.insert(qid, answer);
-            }
-        }
-
-        Ok(combined_answers)
-    } else {
-        let ans = de.evaluate_batch_questions_with_cache(
+    let Some(mapping) = hierarchical_mapping else {
+        return Ok(de.evaluate_batch_questions_with_cache(
             tokenizer,
             cached_state,
             state_text_opt,
@@ -590,15 +561,107 @@ fn execute_dual_engine(
             calib_config,
             Some(gating_config),
             chunk_size,
+        )?);
+    };
+
+    let router = CoarseToFineRouter::new_dual(
+        de,
+        cached_state,
+        tokenizer,
+        mapping,
+        calib_config,
+        hierarchical_config,
+    )?;
+    let effective_state = state_text_opt
+        .or(cached_state.state_text.as_deref())
+        .unwrap_or("");
+
+    let HierarchicalSplit {
+        routed_answers: mut combined_answers,
+        fallback_questions,
+    } = route_hierarchical_questions(
+        &router,
+        effective_state,
+        questions,
+        mapping,
+        gating_config,
+        auto_hierarchical,
+    )?;
+
+    if !fallback_questions.is_empty() {
+        let fallback_answers = de.evaluate_batch_questions_with_cache(
+            tokenizer,
+            cached_state,
+            state_text_opt,
+            &fallback_questions,
+            calib_config,
+            Some(gating_config),
+            chunk_size,
         )?;
-        Ok(ans)
+        combined_answers.extend(fallback_answers);
     }
+
+    Ok(combined_answers)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sokuto_core::schema::Criteria;
     use sokuto_runtime::engine::CacheCompressionMode;
+
+    /// `n` 個の細分類 (`fine_0`...) を 1 つの大分類へ持つマッピングを生成する。
+    fn build_mapping(n: usize) -> HierarchicalMapping {
+        let fine_items = (0..n)
+            .map(|i| (format!("fine_{i}"), format!("細分類 {i}")))
+            .collect::<Vec<_>>();
+        let mut builder = HierarchicalMapping::builder("test");
+        builder.add_category("coarse", "大分類", fine_items);
+        builder.build().expect("マッピングの構築に成功。")
+    }
+
+    /// 指定キー群を候補に持つ質問を生成する。
+    fn build_question(question_type: QuestionType, keys: &[String]) -> Question {
+        Question {
+            question_type,
+            instructions: "判定せよ。".to_string(),
+            criteria: Some(Criteria::Map(
+                keys.iter()
+                    .map(|k| (k.clone(), "説明".to_string()))
+                    .collect(),
+            )),
+        }
+    }
+
+    #[test]
+    fn test_is_hierarchical_question_thresholds() {
+        let mapping = build_mapping(20);
+        let keys = |n: usize| (0..n).map(|i| format!("fine_{i}")).collect::<Vec<_>>();
+
+        // 自動有効時は 8 超、無効時は 16 超が対象となること
+        let q9 = build_question(QuestionType::Choice, &keys(9));
+        assert!(is_hierarchical_question(&q9, &mapping, true));
+        assert!(!is_hierarchical_question(&q9, &mapping, false));
+        let q17 = build_question(QuestionType::Choice, &keys(17));
+        assert!(is_hierarchical_question(&q17, &mapping, false));
+        let q8 = build_question(QuestionType::Choice, &keys(8));
+        assert!(!is_hierarchical_question(&q8, &mapping, true));
+    }
+
+    #[test]
+    fn test_is_hierarchical_question_rejects_unknown_key_and_non_choice() {
+        let mapping = build_mapping(20);
+        let mut keys = (0..10).map(|i| format!("fine_{i}")).collect::<Vec<_>>();
+
+        // 非 Choice は対象外であること
+        let score = build_question(QuestionType::Score, &keys);
+        assert!(!is_hierarchical_question(&score, &mapping, true));
+
+        // 未登録キーを含む場合は通常推論へフォールバックすること
+        keys.push("unknown".to_string());
+        let unknown = build_question(QuestionType::Choice, &keys);
+        assert!(!is_hierarchical_question(&unknown, &mapping, true));
+    }
 
     #[test]
     fn test_cache_key_source_excludes_metadata() {

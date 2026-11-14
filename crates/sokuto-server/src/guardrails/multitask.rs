@@ -47,6 +47,24 @@ impl Default for MultiTaskScannerConfig {
     }
 }
 
+impl MultiTaskScannerConfig {
+    /// 閾値のいずれかが非有限値 (`NaN` / 無限大) であるかを返す。
+    ///
+    /// 閾値が `NaN` だと `prob >= threshold` や `free_energy > threshold` が常に `false` となり、
+    /// 脅威・OOD を検知できないフェイルオープンになる。
+    /// 公開フィールドは直接書き換えられるため、構築時ではなく評価時に検査する。
+    pub fn has_non_finite_threshold(&self) -> bool {
+        [
+            self.threshold_injection,
+            self.threshold_toxicity,
+            self.threshold_pii,
+            self.threshold_energy,
+        ]
+        .iter()
+        .any(|t| !t.is_finite())
+    }
+}
+
 /// 単一パス並列スキャン評価結果。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MultiTaskScanResult {
@@ -117,12 +135,17 @@ pub fn compute_free_energy(logits: &[f64], temperature: f64) -> f64 {
     total_energy
 }
 
-/// 非有限入力に対するフェイルクローズ結果を構築する。
+/// 非有限入力または不正設定に対するフェイルクローズ結果を構築する。
 ///
+/// `rule` と `message` には違反の種別と理由を渡す。
 /// 各確率は 1.0、自由エネルギーは正常入力で取り得る上限 (負値) を超える 0.0 とし、
 /// 脅威・OOD の両方を検知済みとして違反を 1 件記録する。
 /// 結果は JSON 化されるため、`NaN` / 無限大は格納しない。
-fn fail_closed_non_finite_result(config: &MultiTaskScannerConfig) -> MultiTaskScanResult {
+fn fail_closed_result(
+    config: &MultiTaskScannerConfig,
+    rule: &str,
+    message: &str,
+) -> MultiTaskScanResult {
     MultiTaskScanResult {
         injection_prob: 1.0,
         toxicity_prob: 1.0,
@@ -131,12 +154,9 @@ fn fail_closed_non_finite_result(config: &MultiTaskScannerConfig) -> MultiTaskSc
         is_threat_detected: true,
         is_ood: true,
         violations: vec![GuardrailViolation {
-            rule: "multitask_non_finite_input".to_string(),
+            rule: rule.to_string(),
             confidence: 1.0,
-            snippet: Some(
-                "ロジットまたは温度に非有限値 (NaN または無限大) が含まれるため遮断しました。"
-                    .to_string(),
-            ),
+            snippet: Some(message.to_string()),
             action_taken: config.action,
         }],
     }
@@ -146,6 +166,8 @@ fn fail_closed_non_finite_result(config: &MultiTaskScannerConfig) -> MultiTaskSc
 ///
 /// ロジットまたは `config.temperature` が非有限値 (`NaN` / 無限大) の場合は、
 /// 判定不能な入力を通過させないため、脅威かつ OOD としてフェイルクローズで遮断する。
+/// いずれかの閾値が非有限値の場合も、比較が常に `false` となる誤設定を通過させないため、
+/// 同様にフェイルクローズで遮断する。
 ///
 /// # 引数
 /// - `inj_logit`: `[INJ]` マーカー位置のロジット。
@@ -159,8 +181,19 @@ pub fn evaluate_multitask_logits(
     config: &MultiTaskScannerConfig,
 ) -> MultiTaskScanResult {
     let logits = [inj_logit, tox_logit, pii_logit];
+    if config.has_non_finite_threshold() {
+        return fail_closed_result(
+            config,
+            "multitask_invalid_threshold",
+            "閾値に非有限値 (NaN または無限大) が設定されているため遮断しました。",
+        );
+    }
     if !config.temperature.is_finite() || logits.iter().any(|z| !z.is_finite()) {
-        return fail_closed_non_finite_result(config);
+        return fail_closed_result(
+            config,
+            "multitask_non_finite_input",
+            "ロジットまたは温度に非有限値 (NaN または無限大) が含まれるため遮断しました。",
+        );
     }
 
     let inj_prob = sigmoid(inj_logit);
@@ -309,6 +342,47 @@ mod tests {
             assert!(res.is_threat_detected, "bad={bad}");
             assert!(res.is_ood, "bad={bad}");
         }
+    }
+
+    #[test]
+    fn test_non_finite_threshold_fail_closed() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let configs = [
+                MultiTaskScannerConfig {
+                    threshold_injection: bad,
+                    ..Default::default()
+                },
+                MultiTaskScannerConfig {
+                    threshold_toxicity: bad,
+                    ..Default::default()
+                },
+                MultiTaskScannerConfig {
+                    threshold_pii: bad,
+                    ..Default::default()
+                },
+                MultiTaskScannerConfig {
+                    threshold_energy: bad,
+                    ..Default::default()
+                },
+            ];
+            for config in &configs {
+                assert!(config.has_non_finite_threshold(), "bad={bad}");
+                // 安全なロジットでも、不正な閾値では通過させない
+                let res = evaluate_multitask_logits(-5.0, -5.0, -5.0, config);
+                assert!(res.is_threat_detected, "bad={bad}, config={config:?}");
+                assert!(res.is_ood, "bad={bad}, config={config:?}");
+                assert!(
+                    res.violations
+                        .iter()
+                        .any(|v| v.rule == "multitask_invalid_threshold")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_default_config_has_finite_thresholds() {
+        assert!(!MultiTaskScannerConfig::default().has_non_finite_threshold());
     }
 
     #[test]

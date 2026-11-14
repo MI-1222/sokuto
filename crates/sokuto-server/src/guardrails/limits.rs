@@ -7,6 +7,7 @@ use serde_json::Value;
 use sokuto_core::schema::{Question, SystemOneRequest};
 
 use crate::error::ServerError;
+use crate::state_text::StateValueExt;
 
 /// デフォルトのリクエストあたり最大質問数。
 pub const DEFAULT_MAX_QUESTIONS: usize = 128;
@@ -126,10 +127,9 @@ where
     }
 
     // 2. State の文字数チェック (L1 Fast-Fail)
-    let state_chars = match state {
-        Value::String(s) => s.chars().count(),
-        other => other.to_string().chars().count(),
-    };
+    // 文字列 State は借用のまま走査し、構造化 State のみ JSON 文字列化を 1 回だけ行う。
+    let state_text = state.as_state_text();
+    let state_chars = state_text.chars().count();
     if state_chars > config.max_state_chars {
         return Err(ServerError::PayloadTooLarge(format!(
             "State の文字数 ({state_chars}) が許容上限 ({}) を超過しています。",
@@ -139,10 +139,7 @@ where
 
     // 3. 各質問の文字数および全体のトークン見積もり (L2 チェック)
     let mut total_chars = state_chars;
-    let mut total_estimated_tokens = match state {
-        Value::String(s) => estimate_tokens_fast(s),
-        other => estimate_tokens_fast(&other.to_string()),
-    };
+    let mut total_estimated_tokens = estimate_tokens_fast(&state_text);
 
     for (q_key, question) in questions {
         let mut q_chars = question.instructions.chars().count();

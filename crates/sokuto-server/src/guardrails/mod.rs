@@ -23,6 +23,7 @@ pub mod streaming;
 pub mod temporal;
 pub mod window;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -69,6 +70,7 @@ use crate::guardrails::temporal::{
 pub use crate::guardrails::window::{
     WindowConfig, WindowExtractionResult, estimate_tokens, extract_head_tail_window,
 };
+use crate::state_text::{StateValueExt, map_cow};
 
 /// ガードレール全体の統合設定構造体。
 #[derive(Debug, Clone, PartialEq)]
@@ -203,7 +205,7 @@ impl GuardrailPipeline {
         self.normalize_state(&mut req.state, now, &mut report)?;
 
         // 3. 各 Question (Instructions, Criteria) の正規化
-        req.questions = self.normalize_questions(&req.questions, now);
+        self.normalize_questions(&mut req.questions, now);
 
         Ok(report)
     }
@@ -270,7 +272,7 @@ impl GuardrailPipeline {
         // 3. 各 Inference ノードの Question (Instructions, Criteria) の正規化
         for node in dag.nodes.values_mut() {
             if let DagNode::Inference { question, .. } = node {
-                *question = self.normalize_single_question(question, now);
+                self.normalize_question(question, now);
             }
         }
 
@@ -302,7 +304,7 @@ impl GuardrailPipeline {
         report.estimated_tokens = estimated_tokens;
 
         // 2. 各 Question (Instructions, Criteria) の正規化
-        req.questions = self.normalize_questions(&req.questions, now);
+        self.normalize_questions(&mut req.questions, now);
 
         Ok(report)
     }
@@ -341,31 +343,33 @@ impl GuardrailPipeline {
     }
 
     /// State JSON 値を正規化し、必要に応じてサニタイズ・縮約・日時正規化・算術要約を適用する。
+    ///
+    /// 展開した State テキストは `Cow` で保持し、サニタイズ・縮約・日時正規化のいずれも
+    /// 変更を加えなかった場合は元の文字列バッファを再利用する。
+    /// `state` はすべての検証に成功した後でのみ書き換えるため、違反時は入力のまま残る。
     fn normalize_state(
         &self,
         state: &mut Value,
         now: DateTime<Utc>,
         report: &mut PreprocessReport,
     ) -> Result<(), ServerError> {
-        let is_state_empty = match &*state {
-            Value::Null => true,
-            Value::String(s) => s.trim().is_empty(),
-            _ => false,
-        };
-
-        if is_state_empty {
+        if state.is_state_blank() {
             // 空 State の場合は算術集計や基準時刻のメタデータ追記を行わず空文字を維持する。
             *state = Value::String(String::new());
-        } else {
-            // 算術集計サマリーの事前計算 (元の Value から集計)
-            let arithmetic_summary = compute_arithmetic_summary(state, &self.config.arithmetic);
+            return Ok(());
+        }
 
+        // 算術集計サマリーの事前計算 (元の Value から集計)
+        let arithmetic_summary = compute_arithmetic_summary(state, &self.config.arithmetic);
+
+        // 正規化後に確定する本文。`None` は `state` の文字列を無変更で再利用することを表す。
+        let normalized: Option<String> = {
             // 構造化 JSON の線形化 (または通常文字列展開)
-            let mut raw_state = linearize_state_value(state, &self.config.linearizer)
-                .unwrap_or_else(|| match &*state {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                });
+            let raw_state: Cow<'_, str> =
+                match linearize_state_value(state, &self.config.linearizer) {
+                    Some(linearized) => Cow::Owned(linearized),
+                    None => state.as_state_text(),
+                };
 
             // 展開後の全文を走査する (構造化 State のキー・値の双方が対象)。
             if let Err(violation) = self.fast_fail_scanner.scan(&raw_state) {
@@ -383,105 +387,149 @@ impl GuardrailPipeline {
             }
 
             // State 文字列のサニタイズ、縮約、日時正規化
-            let state_sanitized = sanitize_text(&raw_state, &self.config.sanitizer);
-            let state_compacted = compact_text(&state_sanitized, &self.config.compactor);
-            let state_temporal = normalize_temporal(&state_compacted, now, &self.config.temporal);
+            let sanitized = sanitize_text(&raw_state, &self.config.sanitizer);
+            let compacted = map_cow(sanitized, |t| compact_text(t, &self.config.compactor));
+            let temporal = map_cow(compacted, |t| {
+                normalize_temporal(t, now, &self.config.temporal)
+            });
 
-            raw_state = state_temporal.into_owned();
-
-            // 算術集計サマリーの付加
-            if let Some(summary) = arithmetic_summary {
-                raw_state.push_str(&summary);
-                report.added_arithmetic_summary = true;
+            match temporal {
+                Cow::Owned(text) => Some(text),
+                // 無変更で `raw_state` と同一内容のため、線形化済みの所有文字列はそのまま確定する。
+                Cow::Borrowed(_) => match raw_state {
+                    Cow::Owned(linearized) => Some(linearized),
+                    Cow::Borrowed(_) => None,
+                },
             }
+        };
 
-            // 基準時刻メタデータ付与前の本文長を記録 (キャッシュキー算出用)
-            report.state_body_len = Some(raw_state.len());
+        // 無変更の文字列 State は内部バッファを取り出して以降の追記に再利用する。
+        let mut body = match normalized {
+            Some(text) => text,
+            None => std::mem::take(state).into_state_text(),
+        };
 
-            // 基準時刻メタデータの付加
-            if self.config.temporal.attach_reference_time {
-                append_reference_time_metadata(
-                    &mut raw_state,
-                    now,
-                    self.config.temporal.timezone_offset_hours,
-                );
-                report.added_reference_time = true;
-            }
-
-            // 正規化後の State を再格納
-            *state = Value::String(raw_state);
+        // 算術集計サマリーの付加
+        if let Some(summary) = arithmetic_summary {
+            body.push_str(&summary);
+            report.added_arithmetic_summary = true;
         }
+
+        // 基準時刻メタデータ付与前の本文長を記録 (キャッシュキー算出用)
+        report.state_body_len = Some(body.len());
+
+        // 基準時刻メタデータの付加
+        if self.config.temporal.attach_reference_time {
+            append_reference_time_metadata(
+                &mut body,
+                now,
+                self.config.temporal.timezone_offset_hours,
+            );
+            report.added_reference_time = true;
+        }
+
+        // 正規化後の State を再格納
+        *state = Value::String(body);
 
         Ok(())
     }
 
-    /// 単一の Question (Instructions, Criteria) に対する正規化処理を実行する。
-    pub fn normalize_single_question(&self, question: &Question, now: DateTime<Utc>) -> Question {
+    /// Instructions 等の自由記述テキストに、サニタイズ・縮約・日時正規化を順に適用する。
+    ///
+    /// いずれの段階も変更を加えない場合は入力を借用のまま返却する。
+    fn normalize_text<'a>(&self, text: &'a str, now: DateTime<Utc>) -> Cow<'a, str> {
+        let sanitized = sanitize_text(text, &self.config.sanitizer);
+        let compacted = map_cow(sanitized, |t| compact_text(t, &self.config.compactor));
+        map_cow(compacted, |t| {
+            normalize_temporal(t, now, &self.config.temporal)
+        })
+    }
+
+    /// 単一の Question (Instructions, Criteria) をインプレースで正規化する。
+    ///
+    /// 各テキストはサニタイズ・縮約・日時正規化の結果が元と異なる場合のみ置換し、
+    /// 変更のない質問では文字列の複製やコンテナの再構築を行わない。
+    pub fn normalize_question(&self, question: &mut Question, now: DateTime<Utc>) {
         // Instructions の正規化
-        let inst_sanitized = sanitize_text(&question.instructions, &self.config.sanitizer);
-        let inst_compacted = compact_text(&inst_sanitized, &self.config.compactor);
-        let inst_temporal = normalize_temporal(&inst_compacted, now, &self.config.temporal);
-        let mut normalized_inst = inst_temporal.into_owned();
+        let mut instructions = self.normalize_text(&question.instructions, now);
 
         // Noul 型言明の正準プロンプトテンプレート自動ラッピング
         if question.question_type == QuestionType::Noul
             && self.config.sanitizer.normalize_noul_instructions
         {
-            normalized_inst = normalize_noul_instruction(&normalized_inst).into_owned();
+            instructions = map_cow(instructions, normalize_noul_instruction);
+        }
+        if let Cow::Owned(text) = instructions {
+            question.instructions = text;
         }
 
         // Criteria の正規化
-        let normalized_criteria = match &question.criteria {
-            Some(Criteria::Map(map)) => {
-                let mut new_map = IndexMap::with_capacity(map.len());
-                for (k, v) in map {
-                    let k_sanitized = sanitize_text(k, &self.config.sanitizer);
-                    let v_sanitized = sanitize_text(v, &self.config.sanitizer);
-                    let v_compacted = compact_text(&v_sanitized, &self.config.compactor);
-                    new_map.insert(k_sanitized.into_owned(), v_compacted.into_owned());
-                }
-                Some(Criteria::Map(new_map))
-            }
+        match &mut question.criteria {
+            Some(Criteria::Map(map)) => self.normalize_criteria_map(map),
             Some(Criteria::List(list)) => {
-                let mut compacted_list = Vec::with_capacity(list.len());
-                for item in list {
-                    let item_sanitized = sanitize_text(item, &self.config.sanitizer);
-                    let item_compacted = compact_text(&item_sanitized, &self.config.compactor);
-                    compacted_list.push(item_compacted.into_owned());
-                }
-
-                // Score 型 Criteria の数字・記号プレフィックス自動サニタイズ (プロンプト用)
-                // 重複発生時は自動的に元リストへロールバックされる。
-                if question.question_type == QuestionType::Score
-                    && self.config.sanitizer.sanitize_score_prefixes
-                {
-                    let (sanitized_criteria, _) =
-                        sanitize_score_criteria(&Criteria::List(compacted_list));
-                    Some(sanitized_criteria)
-                } else {
-                    Some(Criteria::List(compacted_list))
+                for item in list.iter_mut() {
+                    let sanitized = sanitize_text(item, &self.config.sanitizer);
+                    let compacted = map_cow(sanitized, |t| compact_text(t, &self.config.compactor));
+                    if let Cow::Owned(text) = compacted {
+                        *item = text;
+                    }
                 }
             }
-            None => None,
-        };
+            None => {}
+        }
 
-        Question {
-            question_type: question.question_type,
-            instructions: normalized_inst,
-            criteria: normalized_criteria,
+        // Score 型 Criteria の数字・記号プレフィックス自動サニタイズ (プロンプト用)
+        // 重複発生時は自動的に元リストへロールバックされる。
+        if question.question_type == QuestionType::Score
+            && self.config.sanitizer.sanitize_score_prefixes
+            && let Some(criteria @ Criteria::List(_)) = &mut question.criteria
+        {
+            let (sanitized_criteria, changed) = sanitize_score_criteria(criteria);
+            if changed {
+                *criteria = sanitized_criteria;
+            }
         }
     }
 
-    /// 各 Question の Instructions および Criteria に対する正規化処理を実行する。
-    fn normalize_questions(
-        &self,
-        questions: &IndexMap<String, Question>,
-        now: DateTime<Utc>,
-    ) -> IndexMap<String, Question> {
-        questions
-            .iter()
-            .map(|(k, q)| (k.clone(), self.normalize_single_question(q, now)))
-            .collect()
+    /// Choice 型 Criteria (候補キー -> 説明文) を正規化する。
+    ///
+    /// キーはサニタイズのみ、説明文はサニタイズと縮約を適用する。
+    /// 最初に変更が生じた要素までは何も確保せず、変更が無ければマップを再構築しない。
+    /// サニタイズ後にキーが衝突した場合は、後続の要素が前の要素を上書きする。
+    fn normalize_criteria_map(&self, map: &mut IndexMap<String, String>) {
+        let mut rebuilt: Option<IndexMap<String, String>> = None;
+
+        for (index, (key, value)) in map.iter().enumerate() {
+            let new_key = sanitize_text(key, &self.config.sanitizer);
+            let sanitized_value = sanitize_text(value, &self.config.sanitizer);
+            let new_value = map_cow(sanitized_value, |t| compact_text(t, &self.config.compactor));
+
+            if rebuilt.is_none()
+                && matches!(new_key, Cow::Borrowed(_))
+                && matches!(new_value, Cow::Borrowed(_))
+            {
+                continue;
+            }
+
+            let rebuilt_map = rebuilt.get_or_insert_with(|| {
+                // 変更が確認された要素の手前までは無変更のため、そのまま複製して引き継ぐ。
+                let mut head = IndexMap::with_capacity(map.len());
+                head.extend(map.iter().take(index).map(|(k, v)| (k.clone(), v.clone())));
+                head
+            });
+            rebuilt_map.insert(new_key.into_owned(), new_value.into_owned());
+        }
+
+        if let Some(rebuilt_map) = rebuilt {
+            *map = rebuilt_map;
+        }
+    }
+
+    /// 各 Question の Instructions および Criteria に対する正規化処理をインプレースで実行する。
+    fn normalize_questions(&self, questions: &mut IndexMap<String, Question>, now: DateTime<Utc>) {
+        for question in questions.values_mut() {
+            self.normalize_question(question, now);
+        }
     }
 
     /// 推論完了後のレスポンス (Answer 群) に対し、後処理ガードレールを適用する。
@@ -1257,5 +1305,100 @@ mod tests {
         let mut dummy_state = json!("ダミー");
         let limit_res = custom_pipeline.process_dag(&mut dummy_state, &mut multi_dag, None);
         assert!(matches!(limit_res, Err(ServerError::PayloadTooLarge(_))));
+    }
+
+    #[test]
+    fn test_pipeline_unchanged_state_reuses_buffer() {
+        let mut config = GuardrailConfig::default();
+        config.temporal.attach_reference_time = false;
+        let pipeline = GuardrailPipeline::new(config);
+
+        let state_text = "在庫は十分に確保されている。".to_string();
+        let ptr = state_text.as_ptr();
+        let mut req = SystemOneRequest::new(Value::String(state_text), IndexMap::new());
+
+        let report = pipeline.process(&mut req, None).unwrap();
+
+        assert!(!report.added_reference_time);
+        assert!(!report.added_arithmetic_summary);
+        assert_eq!(
+            req.state.as_str().unwrap().as_ptr(),
+            ptr,
+            "無変更 State の文字列バッファ再利用に失敗。"
+        );
+    }
+
+    #[test]
+    fn test_pipeline_changed_state_is_still_normalized() {
+        let mut config = GuardrailConfig::default();
+        config.temporal.attach_reference_time = false;
+        let pipeline = GuardrailPipeline::new(config);
+
+        let mut req = SystemOneRequest::new(json!("特殊トークン [OP] を含む。"), IndexMap::new());
+        pipeline.process(&mut req, None).unwrap();
+
+        assert_eq!(req.state.as_str().unwrap(), "特殊トークン [ OP ] を含む。");
+    }
+
+    #[test]
+    fn test_pipeline_fast_fail_keeps_state_untouched() {
+        let mut config = GuardrailConfig::default();
+        config.fast_fail.prohibited_patterns = vec!["禁止語".to_string()];
+        let pipeline = GuardrailPipeline::new(config);
+
+        let mut req = SystemOneRequest::new(json!("禁止語を含む本文。"), IndexMap::new());
+        let res = pipeline.process(&mut req, None);
+
+        assert!(matches!(res, Err(ServerError::GuardrailViolation(_))));
+        assert_eq!(req.state.as_str().unwrap(), "禁止語を含む本文。");
+    }
+
+    #[test]
+    fn test_pipeline_unchanged_question_keeps_allocations() {
+        let pipeline = GuardrailPipeline::default();
+        let now = Utc.with_ymd_and_hms(2026, 9, 22, 10, 0, 0).unwrap();
+
+        let mut choice = Question::new_choice(
+            "どちらか選択せよ。".to_string(),
+            IndexMap::from([("yes".to_string(), "はい".to_string())]),
+        );
+        let inst_ptr = choice.instructions.as_ptr();
+        let value_ptr = choice.criteria.as_ref().unwrap().as_map().unwrap()["yes"].as_ptr();
+
+        pipeline.normalize_question(&mut choice, now);
+
+        assert_eq!(choice.instructions.as_ptr(), inst_ptr);
+        assert_eq!(
+            choice.criteria.as_ref().unwrap().as_map().unwrap()["yes"].as_ptr(),
+            value_ptr
+        );
+    }
+
+    #[test]
+    fn test_pipeline_criteria_map_partial_change_preserves_order() {
+        let pipeline = GuardrailPipeline::default();
+        let now = Utc.with_ymd_and_hms(2026, 9, 22, 10, 0, 0).unwrap();
+
+        let mut question = Question::new_choice(
+            "選択せよ。".to_string(),
+            IndexMap::from([
+                ("a".to_string(), "そのまま".to_string()),
+                ("b".to_string(), "変更あり [OP]".to_string()),
+                ("c".to_string(), "そのまま2".to_string()),
+            ]),
+        );
+        pipeline.normalize_question(&mut question, now);
+
+        let map = question.criteria.as_ref().unwrap().as_map().unwrap();
+        let entries: Vec<(&str, &str)> =
+            map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(
+            entries,
+            vec![
+                ("a", "そのまま"),
+                ("b", "変更あり [ OP ]"),
+                ("c", "そのまま2")
+            ]
+        );
     }
 }

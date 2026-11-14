@@ -31,6 +31,7 @@ pub mod openapi;
 pub mod schema;
 pub mod service;
 pub mod state;
+pub mod state_text;
 
 pub use error::{ErrorResponse, ServerError};
 pub use guardrails::{GuardrailConfig, GuardrailPipeline};

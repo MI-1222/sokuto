@@ -15,6 +15,7 @@ use crate::extract::ApiJson;
 use crate::metrics::{record_dag_execution, record_dag_node_execution};
 use crate::schema::dag::{DagExecutionStatus, DagRequest, DagResponse};
 use crate::state::AppState;
+use crate::state_text::StateValueExt;
 
 /// DAG 実行タイムアウトのサーバー側ハード上限 (ミリ秒)。
 ///
@@ -57,10 +58,8 @@ pub async fn dag_handler(
         .process_dag(&mut req.state, &mut dag_def, None)?;
 
     // 3. サニタイズ・線形化済み State テキストの抽出
-    let state_text = match &req.state {
-        serde_json::Value::String(s) => s.clone(),
-        other => other.to_string(),
-    };
+    //    文字列 State は複製せず借用のまま DAG 実行器へ渡す。
+    let state_text = req.state.as_state_text();
 
     let dag_id = dag_def.dag_id.clone();
 

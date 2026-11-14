@@ -9,7 +9,6 @@ use std::time::Instant;
 
 use axum::http::{HeaderMap, HeaderValue};
 use indexmap::IndexMap;
-use serde_json::Value;
 use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::gating::{GatingConfig, SystemRoutingSummary, evaluate_response_routing};
 use sokuto_core::schema::{Answer, Question, QuestionType, SystemOneRequest, Usage};
@@ -28,6 +27,7 @@ use crate::metrics::{
     record_hierarchical_soft_beam, record_inference_metrics, record_question_type,
 };
 use crate::state::AppState;
+use crate::state_text::StateValueExt;
 
 /// State キャッシュの利用状況。
 ///
@@ -165,11 +165,7 @@ impl InferenceService {
         let original_questions = req.questions.clone();
 
         // 1. ガードレール適用前に空 State オフロード判定を実施
-        let is_raw_state_empty = match &req.state {
-            Value::Null => true,
-            Value::String(s) => s.trim().is_empty(),
-            _ => false,
-        };
+        let is_raw_state_empty = req.state.is_state_blank();
 
         let state_body_len = if is_raw_state_empty {
             // 空 State 時はメタデータ追記をバイパスし、質問側のガードレール検証のみ実行
@@ -196,11 +192,8 @@ impl InferenceService {
         }
 
         // 3. State 本文の展開とキャッシュ検証
-        let state_text = match &req.state {
-            Value::String(s) => s.clone(),
-            Value::Null => String::new(),
-            other => other.to_string(),
-        };
+        // 以降 `req.state` は参照されないため、文字列バッファを複製せず移動する。
+        let state_text = req.state.into_state_text();
 
         let is_state_empty = state_text.trim().is_empty();
 

@@ -3,6 +3,8 @@
 //! 小規模エンコーダーモデルが原理的に苦手とする厳密な四則演算 (金額合算など) や
 //! 配列要素のカウントを前処理で決定論的に代行し、State 末尾に集計メタデータを透過付加する。
 
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 /// 算術事前集計設定構造体。
@@ -151,13 +153,12 @@ pub fn compute_arithmetic_summary(state_val: &Value, config: &ArithmeticConfig) 
         return None;
     }
 
-    // 文字列の場合は JSON パースを試行
-    let parsed_val: Option<Value> = match state_val {
-        Value::String(s) => serde_json::from_str(s).ok(),
-        other => Some(other.clone()),
+    // 文字列の場合のみ JSON パースを試行し、構造化 State は複製せず借用する。
+    let target_val: Cow<'_, Value> = match state_val {
+        Value::String(s) => Cow::Owned(serde_json::from_str(s).ok()?),
+        other => Cow::Borrowed(other),
     };
 
-    let target_val = parsed_val?;
     let summary = inspect_and_aggregate(&target_val, &config.target_numeric_keys)?;
 
     let mut parts = Vec::new();

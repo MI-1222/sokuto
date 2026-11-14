@@ -295,7 +295,8 @@ impl InferenceService {
                                     &state_ids,
                                     tokenizer.max_sequence_length(),
                                 )?;
-                                let cached = de.encode_and_cache_state(
+                                let cached = de.encode_and_cache_state_with_key(
+                                    key,
                                     &text,
                                     &s_ids,
                                     &s_mask,

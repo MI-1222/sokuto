@@ -1253,6 +1253,10 @@ impl DualSessionEngine {
 
     /// `State` をエンコードしてキャッシュへ格納し、キャッシュエントリを返す。
     ///
+    /// キャッシュキーは `state_text` 全体から [`StateCacheManager::compute_key`] で算出する。
+    /// 検索側が `state_text` と異なる文字列 (基準時刻メタデータ除外後の本文等) からキーを算出している場合は、
+    /// キーの不一致を避けるため [`Self::encode_and_cache_state_with_key`] を使用する。
+    ///
     /// 既にキャッシュに存在する場合は推論を省略し、即座にキャッシュエントリを返す。
     ///
     /// # 引数
@@ -1272,6 +1276,33 @@ impl DualSessionEngine {
         dims: [usize; 2],
     ) -> Result<Arc<CachedStateFeatures>> {
         let key = StateCacheManager::compute_key(state_text);
+        self.encode_and_cache_state_with_key(key, state_text, input_ids, attention_mask, dims)
+    }
+
+    /// 呼び出し側で算出済みのキャッシュキーを用いて `State` をエンコードし、キャッシュへ格納する。
+    ///
+    /// キーの算出対象と保存テキストを分離できる。
+    /// 例えば検索キーを基準時刻メタデータ除外後の本文から算出しつつ、
+    /// メタデータ付きの全文をエンコード対象 (保存テキスト) とする場合に用いる。
+    /// 既にキャッシュに存在する場合は推論を省略し、即座にキャッシュエントリを返す。
+    ///
+    /// # 引数
+    /// - `key`: 検索側と同一の手順で算出済みのキャッシュキー。
+    /// - `state_text`: エンコード対象としてキャッシュエントリに保存する `State` テキスト。
+    /// - `input_ids`: トークンID列 (`[batch_size, seq_len]`)。
+    /// - `attention_mask`: アテンションマスク列 (`[batch_size, seq_len]`)。
+    /// - `dims`: `[batch_size, seq_len]` の次元配列。
+    ///
+    /// # エラー
+    /// [`Self::encode_and_cache_state`] と同一。
+    pub fn encode_and_cache_state_with_key(
+        &self,
+        key: StateHash,
+        state_text: &str,
+        input_ids: &[i64],
+        attention_mask: &[i64],
+        dims: [usize; 2],
+    ) -> Result<Arc<CachedStateFeatures>> {
         if let Some(cached) = self.cache_manager.get(key) {
             return Ok(cached);
         }

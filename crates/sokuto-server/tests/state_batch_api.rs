@@ -179,6 +179,89 @@ async fn test_state_offloading_miss_returns_bad_request() {
     assert_eq!(body_json["error"]["code"], "state_cache_miss");
 }
 
+/// 基準時刻メタデータ付与が有効 (既定) な状態で、登録キーと検索キーが一致することの回帰テスト。
+///
+/// 1 回目のリクエストで返却された `X-State-Hash` を用い、2 回目は同一 State の再送でキャッシュ `Hit`、
+/// 3 回目は空 State オフロードで 200 になることを検証する。
+#[tokio::test]
+async fn test_state_cache_key_consistent_with_reference_time() {
+    let state = match init_test_app_state() {
+        Some(s) => s,
+        None => {
+            eprintln!("スキップ: モデルまたはトークナイザーが存在しません。");
+            return;
+        }
+    };
+    if state.backend.dual().is_none() {
+        eprintln!("スキップ: デュアルセッションモデルが存在しません。");
+        return;
+    }
+
+    let app = create_router(state, None);
+
+    let build_questions = || {
+        let mut questions = IndexMap::new();
+        questions.insert(
+            "q1".to_string(),
+            Question::new_choice(
+                "この文章の感情を判定してください。",
+                [
+                    ("positive".to_string(), "肯定的".to_string()),
+                    ("negative".to_string(), "否定的".to_string()),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+        );
+        questions
+    };
+
+    let post = |payload: &SystemOneRequest, hash: Option<&str>| {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/v1/systemone")
+            .header("Content-Type", "application/json");
+        if let Some(h) = hash {
+            builder = builder.header("X-State-Hash", h);
+        }
+        builder
+            .body(Body::from(serde_json::to_vec(payload).unwrap()))
+            .unwrap()
+    };
+
+    let inline_req = SystemOneRequest::new("とても素晴らしい商品でした！", build_questions());
+
+    // 1 回目: キャッシュミスで登録される。
+    let first = app.clone().oneshot(post(&inline_req, None)).await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let state_hash = first
+        .headers()
+        .get("X-State-Hash")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .expect("X-State-Hash ヘッダーが存在すること。");
+
+    // 2 回目: 同一 State の再送でキャッシュヒットとなること。
+    let second = app.clone().oneshot(post(&inline_req, None)).await.unwrap();
+    assert_eq!(second.status(), StatusCode::OK);
+    assert_eq!(
+        second
+            .headers()
+            .get("X-Cache-Status")
+            .and_then(|v| v.to_str().ok()),
+        Some("HIT"),
+        "同一 State の再送でキャッシュがヒットすること。"
+    );
+
+    // 3 回目: 空 State と X-State-Hash によるオフロードが成立すること。
+    let offload_req = SystemOneRequest::new("", build_questions()).with_state_hash(&state_hash);
+    let third = app
+        .oneshot(post(&offload_req, Some(&state_hash)))
+        .await
+        .unwrap();
+    assert_eq!(third.status(), StatusCode::OK);
+}
+
 #[tokio::test]
 async fn test_state_batch_endpoint() {
     let state = match init_test_app_state() {

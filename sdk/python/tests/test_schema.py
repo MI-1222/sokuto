@@ -362,6 +362,64 @@ def test_deserialize_simple_decision() -> None:
     assert result.action == "approve"
 
 
+def test_deserialize_score_probabilities_restores_labels_from_legend() -> None:
+    """Score の確率分布が添字キーで返っても、legend によりラベルのキーへ戻ることを検証する。"""
+    template = compile_schema(UncertainDecision, prefix="unc")
+
+    mock_response = {
+        "answers": {
+            "unc.is_fraud": {"type": "noul", "noul": 0.95},
+            "unc.severity": {
+                "type": "score",
+                "score": 1.8,
+                "legend": {"0": "Grade 1", "1": "Grade 2", "2": "Grade 3", "3": "Grade 4"},
+                "probabilities": {"0": 0.05, "1": 0.15, "2": 0.7, "3": 0.1},
+                "confidence": 0.82,
+            },
+            "unc.target_queue": {
+                "type": "choice",
+                "choice": "security",
+                "confidence": 0.89,
+                "probabilities": {"support": 0.05, "security": 0.89, "ops": 0.06},
+            },
+        }
+    }
+
+    result = template.deserialize(mock_response)
+
+    # Score: 添字ではなくラベルがキーになり、値と並びは変わらない。
+    assert result.severity.meta.probabilities == {
+        "Grade 1": 0.05,
+        "Grade 2": 0.15,
+        "Grade 3": 0.7,
+        "Grade 4": 0.1,
+    }
+    # Choice: legend を持たないため、候補ラベルのままである。
+    assert result.target_queue.meta.probabilities == {
+        "support": 0.05,
+        "security": 0.89,
+        "ops": 0.06,
+    }
+
+
+def test_sokuto_meta_keeps_keys_without_legend() -> None:
+    """legend が無い応答や、legend に無いキーは、そのまま保持されることを検証する。"""
+    without_legend = SokutoMeta.from_answer_dict(
+        {"score": 1.0, "confidence": 0.5, "probabilities": {"0": 0.4, "1": 0.6}}
+    )
+    assert without_legend.probabilities == {"0": 0.4, "1": 0.6}
+
+    partial_legend = SokutoMeta.from_answer_dict(
+        {
+            "score": 1.0,
+            "confidence": 0.5,
+            "legend": {"0": "低"},
+            "probabilities": {"0": 0.4, "1": 0.6},
+        }
+    )
+    assert partial_legend.probabilities == {"低": 0.4, "1": 0.6}
+
+
 def test_deserialize_uncertain_decision() -> None:
     """Uncertain[T] を含むモデルがメタデータを保持して復元されることを検証する。"""
     template = compile_schema(UncertainDecision, prefix="unc")

@@ -350,15 +350,7 @@ pub fn normalize_noul_instruction<'a>(instruction: &'a str) -> Cow<'a, str> {
         return Cow::Borrowed(instruction);
     }
 
-    // 2. 元の入力が疑問文(疑問符または疑問終助詞)であるかを判定する。
-    let is_question = trimmed.ends_with('?')
-        || trimmed.ends_with('？')
-        || trimmed.ends_with('か')
-        || trimmed.ends_with('カ')
-        || trimmed.ends_with("でしょうか")
-        || trimmed.ends_with("ですか");
-
-    // 末尾の記号類(約物)を UTF-8 セーフに除去する。
+    // 2. 末尾の記号類(約物)を UTF-8 セーフに除去する。
     let mut stmt = trimmed;
     while let Some(stripped) = stmt
         .strip_suffix('?')
@@ -373,6 +365,13 @@ pub fn normalize_noul_instruction<'a>(instruction: &'a str) -> Cow<'a, str> {
     if stmt.is_empty() {
         return Cow::Borrowed(instruction);
     }
+
+    let is_question = trimmed.ends_with('?')
+        || trimmed.ends_with('？')
+        || stmt.ends_with('か')
+        || stmt.ends_with('カ')
+        || stmt.ends_with("でしょうか")
+        || stmt.ends_with("ですか");
 
     // 3. 二重否定構文の検出と非破壊保護(最優先分岐)
     // 二重否定の内部を改変せず、付随する末尾の疑問マーカーのみを除去して係り受けを保持する。
@@ -792,6 +791,20 @@ mod tests {
         assert_eq!(
             normalize_noul_instruction("返品対象かどうか？"),
             "前提テキストの情報のみに基づいて、言明「返品対象かどうか」が真実であるか評価せよ。"
+        );
+
+        // 7. 句点・感嘆符で終わる推量否定疑問でも極性を保護
+        assert_eq!(
+            normalize_noul_instruction("契約違反ではないか。"),
+            "前提テキストの情報のみに基づいて、言明「契約違反」が真実であるか評価せよ。"
+        );
+        assert_eq!(
+            normalize_noul_instruction("規約違反ではないでしょうか。"),
+            "前提テキストの情報のみに基づいて、言明「規約違反」が真実であるか評価せよ。"
+        );
+        assert_eq!(
+            normalize_noul_instruction("初期不良じゃありませんか！"),
+            "前提テキストの情報のみに基づいて、言明「初期不良」が真実であるか評価せよ。"
         );
     }
 }

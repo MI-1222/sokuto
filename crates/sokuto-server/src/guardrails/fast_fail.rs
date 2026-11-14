@@ -245,6 +245,35 @@ impl Default for FastFailConfig {
     }
 }
 
+impl FastFailConfig {
+    /// 設定値の整合性を検証する。
+    ///
+    /// - 正規化後に空となる固定文字列は、あらゆる入力に一致して全件遮断となるため拒否する。
+    /// - コンパイルできない正規表現は、走査時に無視されて検知漏れとなるため拒否する。
+    ///
+    /// # エラー
+    /// 不正なパターンと理由を含む文字列を返す。
+    pub fn validate(&self) -> Result<(), String> {
+        for rule in &self.prohibited_patterns {
+            if normalize_for_scan(&rule.pattern).is_empty() {
+                return Err(format!(
+                    "prohibited_patterns に正規化後に空となるパターンがある (元の文字列: {:?})。",
+                    rule.pattern
+                ));
+            }
+        }
+        for rule in &self.prohibited_regexes {
+            if let Err(error) = Regex::new(&rule.pattern) {
+                return Err(format!(
+                    "prohibited_regexes のパターン {:?} をコンパイルできない: {error}",
+                    rule.pattern
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// 表示されない書式制御文字 (ゼロ幅文字, 方向制御, 軟ハイフン, BOM, 異体字セレクタ等) か判定する。
 ///
 /// 制御文字 (`char::is_control`) は含まない。走査用の [`is_invisible_char`] と、

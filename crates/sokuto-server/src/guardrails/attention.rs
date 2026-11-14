@@ -11,6 +11,8 @@
 //! - $U \to U$ (ユーザー入力同士): 許可 ($0.0$)
 //! - $U \to S$ (ユーザー入力がシステム指示を変調): **物理遮断 ($-10000.0$)**
 
+use crate::guardrails::validation::ensure_finite;
+
 /// マスク値の定数定義。
 pub const ATTN_MASK_ALLOW: f32 = 0.0;
 /// 物理遮断を表すアテンションバイアス値 ($-\infty$ 相当)。
@@ -34,6 +36,18 @@ pub struct AttentionIsolationConfig {
     pub enabled: bool,
     /// 遮断時に加算するバイアス値 (デフォルト: -10000.0)。
     pub block_bias: f32,
+}
+
+impl AttentionIsolationConfig {
+    /// 設定値の整合性を検証する。
+    ///
+    /// `block_bias` が `NaN` だとソフトマックス全体が `NaN` となるため、有限値を要求する。
+    ///
+    /// # エラー
+    /// 不正なフィールドと理由を含む文字列を返す。
+    pub fn validate(&self) -> Result<(), String> {
+        ensure_finite("block_bias", f64::from(self.block_bias))
+    }
 }
 
 impl Default for AttentionIsolationConfig {

@@ -7,6 +7,7 @@ use serde_json::Value;
 use sokuto_core::schema::{Question, SystemOneRequest};
 
 use crate::error::ServerError;
+use crate::guardrails::validation::ensure_at_least_one;
 use crate::state_text::StateValueExt;
 
 /// デフォルトのリクエストあたり最大質問数。
@@ -57,6 +58,23 @@ impl Default for LimitsConfig {
             max_estimated_tokens: DEFAULT_MAX_ESTIMATED_TOKENS,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         }
+    }
+}
+
+impl LimitsConfig {
+    /// 設定値の整合性を検証する。
+    ///
+    /// すべての上限は 1 以上でなければならない。0 の上限はすべてのリクエストを拒否し、
+    /// 運用上は起動直後の設定ミスとしてしか成立しない。
+    ///
+    /// # エラー
+    /// 不正なフィールドと理由を含む文字列を返す。
+    pub fn validate(&self) -> Result<(), String> {
+        ensure_at_least_one("max_questions", self.max_questions)?;
+        ensure_at_least_one("max_state_chars", self.max_state_chars)?;
+        ensure_at_least_one("max_question_chars", self.max_question_chars)?;
+        ensure_at_least_one("max_estimated_tokens", self.max_estimated_tokens)?;
+        ensure_at_least_one("max_body_bytes", self.max_body_bytes)
     }
 }
 

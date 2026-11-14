@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::guardrails::fast_fail::{GuardrailAction, GuardrailViolation};
+use crate::guardrails::validation::{ensure_finite, ensure_positive_finite, ensure_unit_interval};
 
 /// 特殊マーカー定義。
 pub const MARKER_INJECTION: &str = "[INJ]";
@@ -50,6 +51,21 @@ impl Default for MultiTaskScannerConfig {
 }
 
 impl MultiTaskScannerConfig {
+    /// 設定値の整合性を検証する。
+    ///
+    /// 確率閾値は有限の `[0.0, 1.0]`、自由エネルギー閾値は有限値、`temperature` は正の有限値でなければならない。
+    /// `NaN` の閾値は脅威・OOD 判定が常に偽となり、検知をすり抜けるフェイルオープンとなる。
+    ///
+    /// # エラー
+    /// 不正なフィールドと理由を含む文字列を返す。
+    pub fn validate(&self) -> Result<(), String> {
+        ensure_unit_interval("threshold_injection", self.threshold_injection)?;
+        ensure_unit_interval("threshold_toxicity", self.threshold_toxicity)?;
+        ensure_unit_interval("threshold_pii", self.threshold_pii)?;
+        ensure_finite("threshold_energy", self.threshold_energy)?;
+        ensure_positive_finite("temperature", self.temperature)
+    }
+
     /// 閾値のいずれかが非有限値 (`NaN` / 無限大) であるかを返す。
     ///
     /// 閾値が `NaN` だと `prob >= threshold` や `free_energy > threshold` が常に `false` となり、

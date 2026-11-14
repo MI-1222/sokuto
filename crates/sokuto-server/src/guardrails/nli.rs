@@ -21,6 +21,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::guardrails::validation::ensure_unit_interval;
+
 /// 数値・通貨・パーセント抽出用正規表現 (符号・全角数字・ピリオド・カンマ・位取り・単位対応)。
 ///
 /// `sign` は負数を表す符号 (`-`, `－`, `−`, `▲`, `△`, `▼`, `マイナス`) を捕捉する。
@@ -278,6 +280,20 @@ impl Default for HallucinationVerifierConfig {
             synonym_margin_beta: 0.20,
             enable_entity_mismatch_check: true,
         }
+    }
+}
+
+impl HallucinationVerifierConfig {
+    /// 設定値の整合性を検証する。
+    ///
+    /// `base_threshold` と `synonym_margin_beta` は有限の `[0.0, 1.0]` でなければならない。
+    /// `NaN` の閾値は含意確率との比較が常に偽となり、ハルシネーションを検知できなくなる。
+    ///
+    /// # エラー
+    /// 不正なフィールドと理由を含む文字列を返す。
+    pub fn validate(&self) -> Result<(), String> {
+        ensure_unit_interval("base_threshold", self.base_threshold)?;
+        ensure_unit_interval("synonym_margin_beta", self.synonym_margin_beta)
     }
 }
 

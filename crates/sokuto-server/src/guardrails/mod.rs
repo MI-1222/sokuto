@@ -21,6 +21,7 @@ pub mod proxy;
 pub mod sanitization;
 pub mod streaming;
 pub mod temporal;
+mod validation;
 pub mod window;
 
 use std::borrow::Cow;
@@ -132,6 +133,35 @@ impl Default for GuardrailConfig {
     }
 }
 
+impl GuardrailConfig {
+    /// 設定値全体の整合性を検証する。
+    ///
+    /// 各セクションの `validate` を順に呼び、最初に見つかった不正値を返す。
+    /// 各セクションの `enabled` の値によらず検証するため、後から有効化しても不正値は混入しない。
+    ///
+    /// 検証対象は、`NaN` や範囲外の閾値、0 の上限値、コンパイルできない禁止正規表現など、
+    /// 実行時には黙って検知漏れ (フェイルオープン) や全件遮断を招く設定である。
+    ///
+    /// # エラー
+    /// 不正な設定を `ServerError::InvalidConfig` で返す。メッセージには `<セクション>.<フィールド>` を含む。
+    pub fn validate(&self) -> Result<(), ServerError> {
+        fn section(name: &str, result: Result<(), String>) -> Result<(), ServerError> {
+            result
+                .map_err(|reason| ServerError::InvalidConfig(format!("guardrails.{name}.{reason}")))
+        }
+
+        section("limits", self.limits.validate())?;
+        section("fast_fail", self.fast_fail.validate())?;
+        section("window", self.window.validate())?;
+        section("attention", self.attention.validate())?;
+        section("multitask", self.multitask.validate())?;
+        section("hallucination", self.hallucination.validate())?;
+        section("streaming", self.streaming.validate())?;
+        section("temporal", self.temporal.validate())?;
+        section("bimodal", self.bimodal.validate())
+    }
+}
+
 /// 前処理ガードレール実行結果レポート。
 #[derive(Debug, Clone, Default)]
 pub struct PreprocessReport {
@@ -161,7 +191,20 @@ pub struct GuardrailPipeline {
 }
 
 impl GuardrailPipeline {
-    /// 新規 `GuardrailPipeline` を生成する。
+    /// 設定を検証したうえで `GuardrailPipeline` を生成する。
+    ///
+    /// 起動時の設定読み込みなど、外部から与えられた設定にはこちらを用いる。
+    ///
+    /// # エラー
+    /// 設定が [`GuardrailConfig::validate`] を満たさない場合に `ServerError::InvalidConfig` を返す。
+    pub fn try_new(config: GuardrailConfig) -> Result<Self, ServerError> {
+        config.validate()?;
+        Ok(Self::new(config))
+    }
+
+    /// 設定を検証せずに `GuardrailPipeline` を生成する。
+    ///
+    /// 既定値や検証済みの設定を渡す場合に限って用いる。外部入力に由来する設定は [`Self::try_new`] を用いる。
     pub fn new(config: GuardrailConfig) -> Self {
         let bimodal_detector = BimodalDetector::new(config.bimodal.clone());
         let fast_fail_scanner = Arc::new(FastFailScanner::new(config.fast_fail.clone()));
@@ -1743,5 +1786,139 @@ mod tests {
         let state = req.state.as_str().unwrap();
         assert!(state.starts_with(raw));
         assert!(state.contains("items_total_amount=5"));
+    }
+
+    /// 設定を 1 箇所だけ壊し、`validate` が該当フィールドを名指しで拒否することを検証する。
+    fn assert_rejected(mutate: impl FnOnce(&mut GuardrailConfig), expected_field: &str) {
+        let mut config = GuardrailConfig::default();
+        mutate(&mut config);
+        let error = config.validate().expect_err("不正な設定が拒否されること。");
+        assert!(
+            matches!(&error, ServerError::InvalidConfig(msg) if msg.contains(expected_field)),
+            "期待したフィールド '{expected_field}' を含まないエラー: {error}"
+        );
+        assert!(
+            GuardrailPipeline::try_new(config).is_err(),
+            "try_new が不正な設定の拒否に失敗。"
+        );
+    }
+
+    #[test]
+    fn test_validate_accepts_default_config() {
+        assert!(GuardrailConfig::default().validate().is_ok());
+        assert!(GuardrailPipeline::try_new(GuardrailConfig::default()).is_ok());
+    }
+
+    #[test]
+    fn test_validate_rejects_zero_limits() {
+        assert_rejected(
+            |c| c.limits.max_questions = 0,
+            "guardrails.limits.max_questions",
+        );
+        assert_rejected(
+            |c| c.limits.max_state_chars = 0,
+            "guardrails.limits.max_state_chars",
+        );
+        assert_rejected(
+            |c| c.limits.max_question_chars = 0,
+            "guardrails.limits.max_question_chars",
+        );
+        assert_rejected(
+            |c| c.limits.max_estimated_tokens = 0,
+            "guardrails.limits.max_estimated_tokens",
+        );
+        assert_rejected(
+            |c| c.limits.max_body_bytes = 0,
+            "guardrails.limits.max_body_bytes",
+        );
+    }
+
+    #[test]
+    fn test_validate_rejects_non_finite_or_out_of_range_thresholds() {
+        for bad in [f64::NAN, f64::INFINITY, -0.1, 1.1] {
+            assert_rejected(
+                |c| c.multitask.threshold_injection = bad,
+                "guardrails.multitask.threshold_injection",
+            );
+            assert_rejected(
+                |c| c.hallucination.base_threshold = bad,
+                "guardrails.hallucination.base_threshold",
+            );
+            assert_rejected(
+                |c| c.streaming.verifier_config.synonym_margin_beta = bad,
+                "guardrails.streaming.verifier_config.synonym_margin_beta",
+            );
+            assert_rejected(
+                |c| c.bimodal.bc_threshold = bad,
+                "guardrails.bimodal.bc_threshold",
+            );
+        }
+        assert_rejected(
+            |c| c.multitask.threshold_energy = f64::NAN,
+            "guardrails.multitask.threshold_energy",
+        );
+        assert_rejected(
+            |c| c.multitask.temperature = 0.0,
+            "guardrails.multitask.temperature",
+        );
+        assert_rejected(
+            |c| c.multitask.temperature = f64::NAN,
+            "guardrails.multitask.temperature",
+        );
+        assert_rejected(
+            |c| c.attention.block_bias = f32::NAN,
+            "guardrails.attention.block_bias",
+        );
+    }
+
+    #[test]
+    fn test_validate_rejects_invalid_misc_fields() {
+        assert_rejected(
+            |c| c.window.chars_per_token_estimate = 0,
+            "guardrails.window.chars_per_token_estimate",
+        );
+        assert_rejected(
+            |c| c.streaming.max_hold_chars = 0,
+            "guardrails.streaming.max_hold_chars",
+        );
+        assert_rejected(
+            |c| c.temporal.timezone_offset_hours = 25,
+            "guardrails.temporal.timezone_offset_hours",
+        );
+        assert_rejected(
+            |c| c.bimodal.min_categories = 1,
+            "guardrails.bimodal.min_categories",
+        );
+    }
+
+    #[test]
+    fn test_validate_rejects_broken_fast_fail_rules() {
+        assert_rejected(
+            |c| {
+                c.fast_fail
+                    .prohibited_regexes
+                    .push(ProhibitedPattern::custom("(未閉じ"));
+            },
+            "guardrails.fast_fail.prohibited_regexes",
+        );
+        assert_rejected(
+            |c| {
+                c.fast_fail
+                    .prohibited_patterns
+                    .push(ProhibitedPattern::custom(""));
+            },
+            "guardrails.fast_fail.prohibited_patterns",
+        );
+    }
+
+    #[test]
+    fn test_validate_checks_disabled_sections_too() {
+        assert_rejected(
+            |c| {
+                c.multitask.enabled = false;
+                c.multitask.threshold_pii = f64::NAN;
+            },
+            "guardrails.multitask.threshold_pii",
+        );
     }
 }

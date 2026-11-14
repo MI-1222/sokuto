@@ -8,6 +8,8 @@
 
 use std::borrow::Cow;
 
+use crate::guardrails::validation::ensure_at_least_one;
+
 /// 縮約窓抽出設定構造体。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowConfig {
@@ -32,6 +34,18 @@ impl Default for WindowConfig {
             tail_tokens: 256,
             chars_per_token_estimate: 2,
         }
+    }
+}
+
+impl WindowConfig {
+    /// 設定値の整合性を検証する。
+    ///
+    /// `chars_per_token_estimate` が 0 だとトークン数の見積もりが成立しないため、1 以上を要求する。
+    ///
+    /// # エラー
+    /// 不正なフィールドと理由を含む文字列を返す。
+    pub fn validate(&self) -> Result<(), String> {
+        ensure_at_least_one("chars_per_token_estimate", self.chars_per_token_estimate)
     }
 }
 

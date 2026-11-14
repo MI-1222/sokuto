@@ -15,6 +15,8 @@ use sokuto_core::math::{
 };
 use sokuto_core::schema::{Answer, Question, QuestionType};
 
+use crate::guardrails::validation::ensure_unit_interval;
+
 /// 二峰性分布検出設定構造体。
 #[derive(Debug, Clone, PartialEq)]
 pub struct BimodalConfig {
@@ -36,6 +38,27 @@ impl Default for BimodalConfig {
             var_ratio_threshold: 0.35,
             min_categories: 3,
         }
+    }
+}
+
+impl BimodalConfig {
+    /// 設定値の整合性を検証する。
+    ///
+    /// 閾値は有限の `[0.0, 1.0]` でなければならず、二峰性は 2 段階以上でしか成立しないため
+    /// `min_categories` は 2 以上とする。
+    ///
+    /// # エラー
+    /// 不正なフィールドと理由を含む文字列を返す。
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        ensure_unit_interval("bc_threshold", self.bc_threshold)?;
+        ensure_unit_interval("var_ratio_threshold", self.var_ratio_threshold)?;
+        if self.min_categories < 2 {
+            return Err(format!(
+                "min_categories は 2 以上でなければならない (現在値: {})。",
+                self.min_categories
+            ));
+        }
+        Ok(())
     }
 }
 

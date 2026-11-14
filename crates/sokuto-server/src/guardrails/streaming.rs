@@ -20,6 +20,7 @@ use crate::guardrails::nli::{
     HallucinationVerificationResult, HallucinationVerifierConfig, NliInferer, disabled_result,
     fail_closed_result, verify_claim_with_inferer,
 };
+use crate::guardrails::validation::ensure_at_least_one;
 
 /// 文境界区切り文字。
 pub const SENTENCE_DELIMITERS: &[char] = &['。', '\n', '！', '？', '!', '?'];
@@ -73,6 +74,22 @@ impl Default for StreamingVerifierConfig {
             replacement_message: TERMINATION_REPLACEMENT_MESSAGE.to_string(),
             verifier_config: HallucinationVerifierConfig::default(),
         }
+    }
+}
+
+impl StreamingVerifierConfig {
+    /// 設定値の整合性を検証する。
+    ///
+    /// `max_hold_chars` が 0 だと文境界を待たずに毎回強制検証となるため、1 以上を要求する。
+    /// 内包する `verifier_config` は、その検証エラーに `verifier_config.` を前置して返す。
+    ///
+    /// # エラー
+    /// 不正なフィールドと理由を含む文字列を返す。
+    pub fn validate(&self) -> Result<(), String> {
+        ensure_at_least_one("max_hold_chars", self.max_hold_chars)?;
+        self.verifier_config
+            .validate()
+            .map_err(|e| format!("verifier_config.{e}"))
     }
 }
 

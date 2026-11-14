@@ -42,6 +42,32 @@ impl Default for TemporalConfig {
     }
 }
 
+/// 設定可能なタイムゾーンオフセット (時間単位) の下限。
+const MIN_TIMEZONE_OFFSET_HOURS: i32 = -12;
+
+/// 設定可能なタイムゾーンオフセット (時間単位) の上限。
+const MAX_TIMEZONE_OFFSET_HOURS: i32 = 14;
+
+impl TemporalConfig {
+    /// 設定値の整合性を検証する。
+    ///
+    /// `timezone_offset_hours` は実在するタイムゾーンの範囲 (UTC-12 から UTC+14) に限る。
+    ///
+    /// # エラー
+    /// 不正なフィールドと理由を含む文字列を返す。
+    pub fn validate(&self) -> Result<(), String> {
+        if !(MIN_TIMEZONE_OFFSET_HOURS..=MAX_TIMEZONE_OFFSET_HOURS)
+            .contains(&self.timezone_offset_hours)
+        {
+            return Err(format!(
+                "timezone_offset_hours は {MIN_TIMEZONE_OFFSET_HOURS} 以上 {MAX_TIMEZONE_OFFSET_HOURS} 以下でなければならない (現在値: {})。",
+                self.timezone_offset_hours
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// 入力文字列から数字のみを抽出し、オーバーフロー安全に `u64` へパースする。
 ///
 /// 数字が 1 桁も含まれていない場合、または算術オーバーフローした場合は `None` を返す。

@@ -82,6 +82,10 @@ pub enum ServerError {
     #[error("JSON ボディの抽出に失敗: {0}")]
     InvalidJson(#[from] axum::extract::rejection::JsonRejection),
 
+    /// 起動時に与えられたサーバー設定の不正 (ガードレール設定の値域違反など)。
+    #[error("サーバー設定が不正です: {0}")]
+    InvalidConfig(String),
+
     /// サーバー内部の不整合・障害。
     #[error("サーバー内部エラー: {0}")]
     Internal(String),
@@ -204,6 +208,15 @@ impl IntoResponse for ServerError {
                 crate::extract::json_rejection_code(&rejection),
                 rejection.body_text(),
             ),
+            ServerError::InvalidConfig(msg) => {
+                tracing::error!("サーバー設定が不正です: {}", msg);
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_server_error",
+                    "invalid_server_config",
+                    msg,
+                )
+            }
             ServerError::Internal(msg) => {
                 tracing::error!("サーバー内部エラーが発生しました: {}", msg);
                 (

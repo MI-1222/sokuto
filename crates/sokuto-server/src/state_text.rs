@@ -5,6 +5,7 @@
 //! 所有権を持つ呼び出し側では `into_state_text` で内部バッファを移動し、複製を避ける。
 
 use std::borrow::Cow;
+use std::io;
 
 use serde_json::Value;
 
@@ -33,6 +34,12 @@ pub trait StateValueExt {
     ///
     /// 構造化 JSON は文字列化せず、常に空ではないとして扱う。
     fn is_state_blank(&self) -> bool;
+
+    /// `as_state_text` で得られる文字列の `(文字数, UTF-8 バイト数)` を返す。
+    ///
+    /// 構造化 JSON も文字列を生成せず、シリアライズ結果を数えるだけでヒープ確保を行わない。
+    /// 長さの検証や見積もりのみが目的で、本文を必要としない場面で用いる。
+    fn state_text_len(&self) -> (usize, usize);
 }
 
 impl StateValueExt for Value {
@@ -58,6 +65,44 @@ impl StateValueExt for Value {
             Value::String(s) => s.trim().is_empty(),
             _ => false,
         }
+    }
+
+    fn state_text_len(&self) -> (usize, usize) {
+        match self {
+            Value::String(s) => (s.chars().count(), s.len()),
+            Value::Null => (0, 0),
+            other => {
+                let mut counter = Utf8LenCounter::default();
+                if serde_json::to_writer(&mut counter, other).is_ok() {
+                    (counter.chars, counter.bytes)
+                } else {
+                    // `Value` のシリアライズは失敗しない想定だが、万一の場合は文字列化して数える。
+                    let text = other.to_string();
+                    (text.chars().count(), text.len())
+                }
+            }
+        }
+    }
+}
+
+/// 書き込まれた UTF-8 バイト列の文字数とバイト数のみを数える `io::Write` 実装。
+///
+/// 文字数は継続バイト(`0b10xxxxxx`)以外の先頭バイトを数えるため、書き込み単位が文字境界と無関係でも正しく数えられる。
+#[derive(Default)]
+struct Utf8LenCounter {
+    chars: usize,
+    bytes: usize,
+}
+
+impl io::Write for Utf8LenCounter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.bytes += buf.len();
+        self.chars += buf.iter().filter(|&&b| (b & 0xC0) != 0x80).count();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -124,6 +169,27 @@ mod tests {
         assert!(!json!("text").is_state_blank());
         assert!(!json!({}).is_state_blank());
         assert!(!json!(0).is_state_blank());
+    }
+
+    #[test]
+    fn test_state_text_len_matches_materialized_text() {
+        let cases = [
+            Value::Null,
+            json!(""),
+            json!("日本語 mixed 😀 text"),
+            json!(42),
+            json!(true),
+            json!([1, 2.5, null, "文字列"]),
+            json!({"顧客": {"名前": "山田\"太郎\"", "改行": "a\nb"}, "items": [{"n": 1}]}),
+        ];
+        for value in &cases {
+            let text = value.as_state_text();
+            assert_eq!(
+                value.state_text_len(),
+                (text.chars().count(), text.len()),
+                "文字数とバイト数の算出が文字列化結果と不一致: {value}"
+            );
+        }
     }
 
     #[test]

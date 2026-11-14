@@ -67,14 +67,21 @@ impl Default for LimitsConfig {
 /// 最悪ケースとして `chars.len()` をベースとした安全側概算を行う。
 #[inline]
 pub fn estimate_tokens_fast(text: &str) -> usize {
+    estimate_tokens_from_len(text.chars().count(), text.len())
+}
+
+/// 文字数と UTF-8 バイト数から、`estimate_tokens_fast` と同一規則で上限トークン数を見積もる。
+///
+/// 本文を持たずに長さだけが分かっている場合(構造化 State のシリアライズ長など)に用いる。
+#[inline]
+pub fn estimate_tokens_from_len(char_count: usize, byte_len: usize) -> usize {
     // 空文字は 0 トークン
-    if text.is_empty() {
+    if byte_len == 0 {
         return 0;
     }
     // 日本語混じりでも 1 文字あたり最大 2 トークン程度に収まる安全側バウンド
-    let char_count = text.chars().count();
     // 最低でも 1 トークン、文字数とバイト数から過大推定 (保守的バジェット)
-    char_count.max(text.len() / 3).max(1)
+    char_count.max(byte_len / 3).max(1)
 }
 
 /// リクエスト全体の文字数および質問数を検証する。
@@ -127,9 +134,8 @@ where
     }
 
     // 2. State の文字数チェック (L1 Fast-Fail)
-    // 文字列 State は借用のまま走査し、構造化 State のみ JSON 文字列化を 1 回だけ行う。
-    let state_text = state.as_state_text();
-    let state_chars = state_text.chars().count();
+    // 本文は不要なため、構造化 State も文字列化せずシリアライズ長だけを数える。
+    let (state_chars, state_bytes) = state.state_text_len();
     if state_chars > config.max_state_chars {
         return Err(ServerError::PayloadTooLarge(format!(
             "State の文字数 ({state_chars}) が許容上限 ({}) を超過しています。",
@@ -139,7 +145,7 @@ where
 
     // 3. 各質問の文字数および全体のトークン見積もり (L2 チェック)
     let mut total_chars = state_chars;
-    let mut total_estimated_tokens = estimate_tokens_fast(&state_text);
+    let mut total_estimated_tokens = estimate_tokens_from_len(state_chars, state_bytes);
 
     for (q_key, question) in questions {
         let mut q_chars = question.instructions.chars().count();

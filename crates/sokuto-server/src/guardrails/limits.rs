@@ -186,6 +186,35 @@ where
     Ok((total_chars, total_estimated_tokens))
 }
 
+/// State-Offloading 時に、キャッシュ済み State のトークン数を加えた総トークン数を検証する。
+///
+/// 空 State のリクエストでは `validate_limits` が State 分を 0 として数えるため、
+/// キャッシュ済み長文 State のトークン数が `max_estimated_tokens` に反映されない。
+/// 本関数は質問側の見積もりにキャッシュ済み State の実トークン数を加算し、
+/// State を本文で送る場合と同一の総量上限を適用する。
+///
+/// # 引数
+/// - `question_tokens`: `validate_limits` が算出した質問側の推定トークン数。
+/// - `state_tokens`: キャッシュ済み State の実トークン数 (`CachedStateFeatures::seq_len`)。
+/// - `config`: リソース制限設定。
+///
+/// # 戻り値
+/// 検証成功時は加算後の推定総トークン数を返却し、上限超過時は `ServerError::PayloadTooLarge` を返却する。
+pub fn validate_offloaded_state_tokens(
+    question_tokens: usize,
+    state_tokens: usize,
+    config: &LimitsConfig,
+) -> Result<usize, ServerError> {
+    let total_estimated_tokens = question_tokens.saturating_add(state_tokens);
+    if total_estimated_tokens > config.max_estimated_tokens {
+        return Err(ServerError::PayloadTooLarge(format!(
+            "キャッシュ済み State ({state_tokens} トークン) を含むリクエスト全体の推定トークン数 ({total_estimated_tokens}) が許容上限 ({}) を超過しています。",
+            config.max_estimated_tokens
+        )));
+    }
+    Ok(total_estimated_tokens)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,5 +270,24 @@ mod tests {
 
         let res = validate_limits(&req, &config);
         assert!(matches!(res, Err(ServerError::PayloadTooLarge(_))));
+    }
+
+    #[test]
+    fn test_validate_offloaded_state_tokens_adds_state_tokens() {
+        let config = LimitsConfig {
+            max_estimated_tokens: 1_000,
+            ..Default::default()
+        };
+
+        // 質問側のみでは上限内でも、キャッシュ済み State を加算すると超過するケース。
+        assert!(matches!(
+            validate_offloaded_state_tokens(600, 500, &config),
+            Err(ServerError::PayloadTooLarge(_))
+        ));
+        // 合計が上限ちょうどの場合は許容する。
+        assert_eq!(
+            validate_offloaded_state_tokens(600, 400, &config).unwrap(),
+            1_000
+        );
     }
 }

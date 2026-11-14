@@ -167,11 +167,14 @@ impl InferenceService {
         // 1. ガードレール適用前に空 State オフロード判定を実施
         let is_raw_state_empty = req.state.is_state_blank();
 
+        let mut offload_report = None;
         let state_body_len = if is_raw_state_empty {
             // 空 State 時はメタデータ追記をバイパスし、質問側のガードレール検証のみ実行
-            self.state
-                .guardrail_pipeline
-                .process_questions_only(&mut req, None)?;
+            offload_report = Some(
+                self.state
+                    .guardrail_pipeline
+                    .process_questions_only(&mut req, None)?,
+            );
             None
         } else {
             self.state
@@ -214,6 +217,12 @@ impl InferenceService {
                         "指定された State ハッシュのキャッシュが見つかりません。State 本文を含めて再送してください。".to_string(),
                     )
                 })?;
+                // 空 State では質問側のみが検証済みのため、キャッシュ済み State 分のトークン数を加算して再検証する。
+                if let Some(ref report) = offload_report {
+                    self.state
+                        .guardrail_pipeline
+                        .validate_offloaded_state(report, cached.seq_len())?;
+                }
                 ResolvedStateInput::Offloaded { key, cached }
             } else {
                 return Err(ServerError::BadRequest(

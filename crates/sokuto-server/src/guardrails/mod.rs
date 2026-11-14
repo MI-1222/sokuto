@@ -46,7 +46,9 @@ pub use crate::guardrails::fast_fail::{
     FastFailConfig, FastFailScanner, GuardrailAction, GuardrailViolation, ProhibitedPattern,
     REDACTION_PLACEHOLDER, RuleActions, RuleCategory,
 };
-use crate::guardrails::limits::{LimitsConfig, validate_limits, validate_limits_core};
+use crate::guardrails::limits::{
+    LimitsConfig, validate_limits, validate_limits_core, validate_offloaded_state_tokens,
+};
 pub use crate::guardrails::linearizer::{
     LinearizerConfig, linearize_state_value, linearize_structured_value,
 };
@@ -314,6 +316,29 @@ impl GuardrailPipeline {
         self.normalize_questions(&mut req.questions, now);
 
         Ok(report)
+    }
+
+    /// State-Offloading 時に、キャッシュ済み State のトークン数を含めた総量上限を検証する。
+    ///
+    /// `process_questions_only` は State を空として数えるため、キャッシュ解決後に本メソッドで補完する。
+    /// ガードレールが無効な場合は何もしない。
+    ///
+    /// # 引数
+    /// - `report`: `process_questions_only` が返却した前処理レポート。
+    /// - `state_tokens`: キャッシュ済み State の実トークン数。
+    ///
+    /// # 戻り値
+    /// 上限超過時は `ServerError::PayloadTooLarge` を返却する。
+    pub fn validate_offloaded_state(
+        &self,
+        report: &PreprocessReport,
+        state_tokens: usize,
+    ) -> Result<(), ServerError> {
+        if !self.config.enabled {
+            return Ok(());
+        }
+        validate_offloaded_state_tokens(report.estimated_tokens, state_tokens, &self.config.limits)
+            .map(|_| ())
     }
 
     /// State JSON 値の全文字列 (オブジェクトのキーと全リーフ値) を Fast-Fail 走査する。

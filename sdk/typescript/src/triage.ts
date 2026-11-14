@@ -81,7 +81,10 @@ export function synthesizeTriagePrompt(params: {
 
   // 4. OOD 警告
   let oodNotice = "";
-  if (params.gating.isOod || (allowNone && params.gating.route === "fallback")) {
+  if (
+    params.gating.isOod ||
+    (allowNone && params.gating.route === "fallback")
+  ) {
     oodNotice = [
       "",
       "【未知ドメイン警告】",

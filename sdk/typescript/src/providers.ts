@@ -100,7 +100,7 @@ export class MockSystem2Provider implements System2Provider {
  */
 export class CallableSystem2Provider implements System2Provider {
   constructor(
-    private readonly fn: (prompt: TriagePrompt) => Promise<unknown> | unknown
+    private readonly fn: (prompt: TriagePrompt) => Promise<unknown> | unknown,
   ) {}
 
   async call(prompt: TriagePrompt): Promise<System2Response> {
@@ -118,14 +118,15 @@ export class CallableSystem2Provider implements System2Provider {
     if (typeof res === "object" && res !== null) {
       const obj = res as Record<string, unknown>;
       if ("decision" in obj) decision = obj.decision;
-      if ("thinking" in obj && typeof obj.thinking === "string") thinking = obj.thinking;
+      if ("thinking" in obj && typeof obj.thinking === "string")
+        thinking = obj.thinking;
     }
 
     return {
       decision,
       thinking,
       rawOutput: String(res),
-      confidence: 0.90,
+      confidence: 0.9,
     };
   }
 }
@@ -138,7 +139,7 @@ export class GenericHttpSystem2Provider implements System2Provider {
     public readonly endpointUrl: string,
     public readonly apiKey = "",
     public readonly model = "gpt-4o",
-    public readonly timeoutMs = 30000
+    public readonly timeoutMs = 30000,
   ) {}
 
   async call(prompt: TriagePrompt): Promise<System2Response> {

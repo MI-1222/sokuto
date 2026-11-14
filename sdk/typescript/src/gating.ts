@@ -15,7 +15,7 @@ import type { DecisionRoute, GatingConfig, GatingDecision } from "./types.js";
  * @returns [未正規化エントロピー, 0.0〜1.0 にクランプされた正規化エントロピー] のタプル。
  */
 export function calculateEntropy(
-  probabilities: number[] | Record<string, number>
+  probabilities: number[] | Record<string, number>,
 ): [number, number] {
   const probs = Array.isArray(probabilities)
     ? probabilities
@@ -50,7 +50,7 @@ export function calculateEntropy(
  * @returns 0.0〜1.0 にクランプされた Top-Margin。
  */
 export function calculateTopMargin(
-  probabilities: number[] | Record<string, number>
+  probabilities: number[] | Record<string, number>,
 ): number {
   const probs = Array.isArray(probabilities)
     ? probabilities
@@ -92,10 +92,7 @@ export function calculateTopMargin(
  * @param temperature 較正温度パラメータ (デフォルト: 1.0)。
  * @returns ヘルムホルツ自由エネルギー実数値。
  */
-export function computeFreeEnergy(
-  logits: number[],
-  temperature = 1.0
-): number {
+export function computeFreeEnergy(logits: number[], temperature = 1.0): number {
   if (logits.length === 0) {
     return 0.0;
   }
@@ -125,7 +122,7 @@ export function computeFreeEnergy(
  * @returns [期待値スコア, 分散, 正規化分散指標, 双峰性係数] のタプル。
  */
 export function calculateScoreMetrics(
-  probabilities: number[]
+  probabilities: number[],
 ): [number, number, number, number] {
   const m = probabilities.length;
   if (m < 2) {
@@ -149,7 +146,7 @@ export function calculateScoreMetrics(
     mu4 += diff2 * diff2 * probabilities[k];
   }
 
-  const maxVariance = ((m - 1.0) ** 2) / 4.0;
+  const maxVariance = (m - 1.0) ** 2 / 4.0;
   const cVar = maxVariance > 0.0 ? 1.0 - variance / maxVariance : 1.0;
   const dispersion = 1.0 - Math.max(0.0, Math.min(1.0, cVar));
 
@@ -202,14 +199,15 @@ export function evaluateGating(params: {
   const marginThreshold = params.config?.marginThreshold ?? 0.15;
   const entropyThreshold = params.config?.entropyThreshold ?? 0.65;
   const energyThreshold = params.config?.energyThreshold ?? -1.0;
-  const scoreVarThreshold = params.config?.scoreVarThreshold ?? 0.50;
+  const scoreVarThreshold = params.config?.scoreVarThreshold ?? 0.5;
   const bimodalityThreshold = params.config?.bimodalityThreshold ?? 0.555;
 
   const qtype = (params.questionType ?? "choice").toLowerCase();
 
   let resolvedFreeEnergy = params.freeEnergy;
   if (resolvedFreeEnergy === undefined || resolvedFreeEnergy === null) {
-    const serverEnergy = params.serverGating?.energy ?? params.serverGating?.free_energy;
+    const serverEnergy =
+      params.serverGating?.energy ?? params.serverGating?.free_energy;
     if (serverEnergy !== undefined && serverEnergy !== null) {
       resolvedFreeEnergy = serverEnergy;
     }
@@ -220,10 +218,14 @@ export function evaluateGating(params: {
     let pTrue = params.noulProbability;
     if (pTrue === undefined || pTrue === null) {
       if (params.probabilities) {
-        if (Array.isArray(params.probabilities) && params.probabilities.length > 0) {
+        if (
+          Array.isArray(params.probabilities) &&
+          params.probabilities.length > 0
+        ) {
           pTrue = params.probabilities[0];
         } else if (!Array.isArray(params.probabilities)) {
-          pTrue = params.probabilities["true"] ?? params.probabilities["True"] ?? 0.5;
+          pTrue =
+            params.probabilities["true"] ?? params.probabilities["True"] ?? 0.5;
         }
       }
     }
@@ -339,7 +341,10 @@ export function evaluateGating(params: {
   const probMap: Record<string, number> = {};
   if (params.probabilities) {
     if (Array.isArray(params.probabilities)) {
-      if (params.labels && params.labels.length === params.probabilities.length) {
+      if (
+        params.labels &&
+        params.labels.length === params.probabilities.length
+      ) {
         for (let i = 0; i < params.probabilities.length; i++) {
           probMap[params.labels[i]] = params.probabilities[i];
         }
@@ -373,7 +378,11 @@ export function evaluateGating(params: {
   const topConf = topCandidates.length > 0 ? topCandidates[0][1] : 0.0;
 
   // 自由エネルギーによる OOD 評価
-  if (resolvedFreeEnergy !== undefined && resolvedFreeEnergy !== null && resolvedFreeEnergy > energyThreshold) {
+  if (
+    resolvedFreeEnergy !== undefined &&
+    resolvedFreeEnergy !== null &&
+    resolvedFreeEnergy > energyThreshold
+  ) {
     return {
       route: "fallback",
       escalate: true,
@@ -404,10 +413,14 @@ export function evaluateGating(params: {
 
   const failureReasons: string[] = [];
   if (margin < marginThreshold) {
-    failureReasons.push(`Top-Margin 拮抗 (Margin=${margin.toFixed(3)} < ${marginThreshold})`);
+    failureReasons.push(
+      `Top-Margin 拮抗 (Margin=${margin.toFixed(3)} < ${marginThreshold})`,
+    );
   }
   if (hNorm > entropyThreshold) {
-    failureReasons.push(`エントロピー拡散 (Entropy=${hNorm.toFixed(3)} > ${entropyThreshold})`);
+    failureReasons.push(
+      `エントロピー拡散 (Entropy=${hNorm.toFixed(3)} > ${entropyThreshold})`,
+    );
   }
 
   return {

@@ -18,10 +18,10 @@ describe("SokutoClient バッチ推論 & 透過キャッシュ", () => {
 
         const respData: StateBatchResponse = {
           answers: {
-            q1: { choice: "承認", confidence: 0.95 },
-            q2: { choice: "否認", confidence: 0.88 },
+            q1: { type: "choice", choice: "承認", confidence: 0.95 },
+            q2: { type: "choice", choice: "否認", confidence: 0.88 },
           },
-          usage: { prompt_tokens: 30, completion_tokens: 0, total_tokens: 30 },
+          usage: { input_tokens: 30, output_tokens: 0 },
           cache_hit: true,
           state_hash: "0123456789abcdef",
         };
@@ -69,7 +69,9 @@ describe("SokutoClient バッチ推論 & 透過キャッシュ", () => {
           assert.equal(body.state, "");
           assert.equal(headers["X-State-Hash"], "prev_hash_123");
           return new Response(
-            JSON.stringify({ error: { code: "state_cache_miss", message: "Miss" } }),
+            JSON.stringify({
+              error: { code: "state_cache_miss", message: "Miss" },
+            }),
             { status: 400 },
           );
         }
@@ -79,8 +81,8 @@ describe("SokutoClient バッチ推論 & 透過キャッシュ", () => {
         assert.equal(headers["X-State-Hash"], undefined);
         return new Response(
           JSON.stringify({
-            answers: { q1: { choice: "OK", confidence: 0.99 } },
-            usage: { prompt_tokens: 50, completion_tokens: 0, total_tokens: 50 },
+            answers: { q1: { type: "choice", choice: "OK", confidence: 0.99 } },
+            usage: { input_tokens: 50, output_tokens: 0 },
             cache_hit: false,
           }),
           {
@@ -95,7 +97,8 @@ describe("SokutoClient バッチ推論 & 透過キャッシュ", () => {
       };
 
       const client = new SokutoClient();
-      (client as unknown as { lastStateHash: string }).lastStateHash = "prev_hash_123";
+      (client as unknown as { lastStateHash: string }).lastStateHash =
+        "prev_hash_123";
 
       const res = await client.evaluateBatch(
         {
@@ -122,17 +125,19 @@ describe("SokutoCascadeClient executeBatch", () => {
         const respData: StateBatchResponse = {
           answers: {
             q_high: {
+              type: "choice",
               choice: "承認",
               confidence: 0.98,
               probabilities: { 承認: 0.98, 却下: 0.02 },
             },
             q_low: {
+              type: "choice",
               choice: "保留",
               confidence: 0.45,
               probabilities: { 保留: 0.45, 却下: 0.44, 承認: 0.11 },
             },
           },
-          usage: { prompt_tokens: 40, completion_tokens: 0, total_tokens: 40 },
+          usage: { input_tokens: 40, output_tokens: 0 },
           cache_hit: true,
         };
 
@@ -182,6 +187,7 @@ describe("SokutoCascadeClient executeBatch", () => {
         const respData: StateBatchResponse = {
           answers: {
             q_ambiguous: {
+              type: "choice",
               confidence: 0.51,
               probabilities: { 承認: 0.51, 却下: 0.49 },
               gating: {
@@ -190,12 +196,13 @@ describe("SokutoCascadeClient executeBatch", () => {
                 reason: "僅差拮抗",
                 escalation: {
                   uncertainty_reason: "僅差拮抗",
-                  prompt_template: "<context>\n(コンテキストが指定されていません。)\n</context>",
+                  prompt_template:
+                    "<context>\n(コンテキストが指定されていません。)\n</context>",
                 },
               },
             },
           },
-          usage: { prompt_tokens: 30, completion_tokens: 0, total_tokens: 30 },
+          usage: { input_tokens: 30, output_tokens: 0 },
           cache_hit: true,
         };
 
@@ -236,8 +243,14 @@ describe("SokutoCascadeClient executeBatch", () => {
       assert.equal(results.q_ambiguous.source, "system2");
       assert.ok(results.q_ambiguous.triagePrompt);
       // 手元の originalStateText が triagePrompt に再構成されて埋め込まれていること
-      assert.ok(results.q_ambiguous.triagePrompt?.userPrompt.includes(originalStateText));
-      assert.ok(results.q_ambiguous.triagePrompt?.userPrompt.includes("佐藤花子"));
+      assert.ok(
+        results.q_ambiguous.triagePrompt?.userPrompt.includes(
+          originalStateText,
+        ),
+      );
+      assert.ok(
+        results.q_ambiguous.triagePrompt?.userPrompt.includes("佐藤花子"),
+      );
     } finally {
       globalThis.fetch = originalFetch;
     }

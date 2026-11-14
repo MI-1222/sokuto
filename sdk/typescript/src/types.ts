@@ -144,19 +144,32 @@ export interface AnswerGatingDetail {
 
 /** sokuto 回答単体インターフェース。 */
 export interface AnswerItem {
+  /** 回答の種別。質問の `type` と一致する。 */
+  type: "choice" | "score" | "noul";
+  /** Choice 型: 採択された候補ラベル。 */
   choice?: string;
+  /** Score 型: 加重平均スコア値。 */
   score?: number;
+  /** Noul 型: 言明が真である確率。 */
   noul?: number;
+  /** Choice / Score 型: 正規化確信度。 */
   confidence?: number;
+  /** Score 型: 評価段階の添字 (`"0"`, `"1"`, ...) から、`criteria` で指定した段階の説明文への対応。 */
+  legend?: Record<string, string>;
+  /**
+   * Choice / Score 型: 確率分布。
+   * キーは、Choice 型では候補ラベル、Score 型では `legend` と同じ評価段階の添字。
+   */
   probabilities?: Record<string, number> | number[];
   gating?: AnswerGatingDetail;
 }
 
 /** sokuto トークン使用統計情報。 */
 export interface TokenUsage {
-  prompt_tokens: number;
-  completion_tokens: number;
-  total_tokens: number;
+  /** 入力コンテキスト (State + Questions) のトークン総数。 */
+  input_tokens: number;
+  /** 生成トークン数 (文章生成を行わないため常に 0)。 */
+  output_tokens: number;
 }
 
 /** リクエスト全体の集約ルーティングサマリー。 */

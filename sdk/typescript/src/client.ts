@@ -26,7 +26,10 @@ export class SokutoClient {
    * @param options 設定オプション。
    */
   constructor(options?: { baseUrl?: string; timeoutMs?: number }) {
-    this.baseUrl = (options?.baseUrl ?? "http://localhost:8080").replace(/\/+$/, "");
+    this.baseUrl = (options?.baseUrl ?? "http://localhost:8080").replace(
+      /\/+$/,
+      "",
+    );
     this.timeoutMs = options?.timeoutMs ?? 50;
   }
 
@@ -102,10 +105,13 @@ export class SokutoClient {
       }
 
       if (!resp.ok) {
-        throw new Error(`sokuto-server HTTP ${resp.status}: ${await resp.text()}`);
+        throw new Error(
+          `sokuto-server HTTP ${resp.status}: ${await resp.text()}`,
+        );
       }
 
-      const receivedHash = resp.headers.get("x-state-hash") ?? resp.headers.get("X-State-Hash");
+      const receivedHash =
+        resp.headers.get("x-state-hash") ?? resp.headers.get("X-State-Hash");
       if (receivedHash) {
         this.lastStateHash = receivedHash;
       }
@@ -182,10 +188,13 @@ export class SokutoClient {
       }
 
       if (!resp.ok) {
-        throw new Error(`sokuto-server HTTP ${resp.status}: ${await resp.text()}`);
+        throw new Error(
+          `sokuto-server HTTP ${resp.status}: ${await resp.text()}`,
+        );
       }
 
-      const receivedHash = resp.headers.get("x-state-hash") ?? resp.headers.get("X-State-Hash");
+      const receivedHash =
+        resp.headers.get("x-state-hash") ?? resp.headers.get("X-State-Hash");
       if (receivedHash) {
         this.lastStateHash = receivedHash;
       }

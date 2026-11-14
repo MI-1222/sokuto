@@ -16,6 +16,7 @@ use sokuto_runtime::hierarchical::mapping::HierarchicalMapping;
 use sokuto_runtime::tokenizer::JevTokenizer;
 
 use crate::cors::CorsConfig;
+use crate::error::ServerError;
 use crate::guardrails::{GuardrailConfig, GuardrailPipeline};
 
 /// デフォルトのバッチチャンクサイズ。
@@ -121,6 +122,7 @@ impl AppState {
     /// 新規 `AppState` を構築する。
     ///
     /// 粗密探索設定・チャンクサイズ・ガードレール設定はいずれも既定値を用いる。
+    /// 既定のガードレール設定は検証を必ず通るため、この関数は失敗しない。
     ///
     /// # 引数
     /// - `engine`: 推論エンジン。
@@ -131,19 +133,22 @@ impl AppState {
         tokenizer: Arc<JevTokenizer>,
         calib_config: Arc<CalibrationConfig>,
     ) -> Self {
-        Self::with_guardrails(
+        Self::from_parts(
             engine,
             tokenizer,
             calib_config,
             CoarseToFineConfig::default(),
             DEFAULT_CHUNK_SIZE,
-            GuardrailConfig::default(),
+            GuardrailPipeline::default(),
         )
     }
 
     /// 設定値をカスタマイズして `AppState` を構築する。
     ///
     /// `max_questions_per_request` はガードレールの `LimitsConfig::max_questions` に反映される。
+    ///
+    /// # エラー
+    /// `max_questions_per_request` が 0 の場合に `ServerError::InvalidConfig` を返す。
     pub fn with_options(
         engine: Arc<InferenceEngine>,
         tokenizer: Arc<JevTokenizer>,
@@ -151,7 +156,7 @@ impl AppState {
         coarse_config: CoarseToFineConfig,
         max_questions_per_request: usize,
         chunk_size: usize,
-    ) -> Self {
+    ) -> Result<Self, ServerError> {
         let mut guardrail_config = GuardrailConfig::default();
         guardrail_config.limits.max_questions = max_questions_per_request;
         Self::with_guardrails(
@@ -168,6 +173,10 @@ impl AppState {
     ///
     /// 1 リクエストあたりの最大質問数は `guardrail_config.limits.max_questions` で指定する。
     /// `chunk_size` は 1 未満の場合 1 に切り上げる。
+    ///
+    /// # エラー
+    /// `guardrail_config` が [`GuardrailConfig::validate`] を満たさない場合に
+    /// `ServerError::InvalidConfig` を返す。
     pub fn with_guardrails(
         engine: Arc<InferenceEngine>,
         tokenizer: Arc<JevTokenizer>,
@@ -175,6 +184,28 @@ impl AppState {
         coarse_config: CoarseToFineConfig,
         chunk_size: usize,
         guardrail_config: GuardrailConfig,
+    ) -> Result<Self, ServerError> {
+        let guardrail_pipeline = GuardrailPipeline::try_new(guardrail_config)?;
+        Ok(Self::from_parts(
+            engine,
+            tokenizer,
+            calib_config,
+            coarse_config,
+            chunk_size,
+            guardrail_pipeline,
+        ))
+    }
+
+    /// 構築済みのガードレールパイプラインから `AppState` を組み立てる。
+    ///
+    /// 設定の検証は呼び出し側の責務である。
+    fn from_parts(
+        engine: Arc<InferenceEngine>,
+        tokenizer: Arc<JevTokenizer>,
+        calib_config: Arc<CalibrationConfig>,
+        coarse_config: CoarseToFineConfig,
+        chunk_size: usize,
+        guardrail_pipeline: GuardrailPipeline,
     ) -> Self {
         let auto_hierarchical = std::env::var("SOKUTO_AUTO_HIERARCHICAL")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -192,7 +223,7 @@ impl AppState {
             calib_config,
             coarse_config,
             chunk_size: chunk_size.max(1),
-            guardrail_pipeline: GuardrailPipeline::new(guardrail_config),
+            guardrail_pipeline,
             gating_config: GatingConfig {
                 enabled: false,
                 ..Default::default()

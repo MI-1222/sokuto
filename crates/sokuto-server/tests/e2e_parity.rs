@@ -56,6 +56,7 @@ fn init_test_app_state() -> Option<Arc<AppState>> {
         16,
         guardrail_config,
     )
+    .expect("テスト用のガードレール設定が検証を通ること。")
     .with_gating_config(parts.calib_config.gating_config());
 
     Some(Arc::new(state))

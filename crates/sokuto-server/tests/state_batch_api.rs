@@ -35,6 +35,7 @@ fn init_test_app_state() -> Option<Arc<AppState>> {
         128,
         16,
     )
+    .expect("テスト用のガードレール設定が検証を通ること。")
     .init_dual_engine_from_dir(&parts.model_dir, parts.session_config);
     state.hierarchical_mapping = Some(Arc::new(HierarchicalMapping::banking77()));
     state.auto_hierarchical = true;

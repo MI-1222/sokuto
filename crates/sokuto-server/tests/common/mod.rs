@@ -105,7 +105,8 @@ pub fn init_app_state(
         CoarseToFineConfig::default(),
         max_questions,
         chunk_size,
-    );
+    )
+    .expect("テスト用のガードレール設定が検証を通ること。");
     Some(Arc::new(state))
 }
 
@@ -127,7 +128,8 @@ pub fn init_app_state_with_guardrails(
         CoarseToFineConfig::default(),
         chunk_size,
         guardrail_config,
-    );
+    )
+    .expect("テスト用のガードレール設定が検証を通ること。");
     Some(Arc::new(state))
 }
 

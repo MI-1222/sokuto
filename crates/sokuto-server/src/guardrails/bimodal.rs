@@ -9,7 +9,7 @@ use std::borrow::Borrow;
 
 use indexmap::IndexMap;
 use sokuto_core::error::Result;
-use sokuto_core::gating::DecisionRoute;
+use sokuto_core::gating::{DecisionRoute, build_escalation_context};
 use sokuto_core::math::{
     bimodality_coefficient, expected_score, score_variance, score_variance_ratio,
 };
@@ -197,6 +197,8 @@ impl Default for BimodalDetector {
 /// - Score 型の質問であり、かつ確率分布が存在する場合に二峰性判定を実施する。
 /// - 二峰性対立が検知された場合：
 ///   - Gating ルートが `AutoExecute` であれば、`ConfirmOrEscalate` へ強制降格する。
+///   - 降格後に `escalation` が未付与であれば、`EscalationContext` (上位候補・理由・プロンプト案) を構築して付与し、
+///     `AutoExecute` 以外では `EscalationContext` が必須であるという契約を維持する。
 ///   - 確信度 (`confidence`) を抑制し、安全マージンを確保する。
 ///   - 監査理由 (`reason`) に二峰性検出ログを付加する。
 pub fn verify_and_adjust_bimodal(
@@ -235,6 +237,32 @@ pub fn verify_and_adjust_bimodal(
             );
 
             // Gating メタデータへの介入 (安全弁降格と確信度抑制)
+            let bimodal_reason = format!(
+                "[Bimodal Contradiction] 意見二極化(バイモーダル分布)を検出したため二次検証を要求 (BC: {:.3} > {:.3}, VarRatio: {:.3} > {:.3})。",
+                report.bc,
+                detector.config.bc_threshold,
+                report.var_ratio,
+                detector.config.var_ratio_threshold
+            );
+
+            // 降格後ルートは非 AutoExecute となるため、未付与の場合に限り EscalationContext を構築する。
+            // 不変借用 (`answer`) を伴うため、`gating` の可変借用より前に生成する。
+            let needs_escalation = answer
+                .gating
+                .as_ref()
+                .is_some_and(|g| g.escalation.is_none());
+            let escalation = needs_escalation.then(|| {
+                let margin = answer.gating.as_ref().and_then(|g| g.margin);
+                build_escalation_context(
+                    answer,
+                    Some(qid.as_str()),
+                    Some(question),
+                    margin,
+                    &bimodal_reason,
+                    true,
+                )
+            });
+
             if let Some(ref mut gating) = answer.gating {
                 gating.confidence = gating.confidence.min(0.20);
 
@@ -242,13 +270,9 @@ pub fn verify_and_adjust_bimodal(
                     gating.route = DecisionRoute::ConfirmOrEscalate;
                 }
 
-                let bimodal_reason = format!(
-                    "[Bimodal Contradiction] 意見二極化(バイモーダル分布)を検出したため二次検証を要求 (BC: {:.3} > {:.3}, VarRatio: {:.3} > {:.3})。",
-                    report.bc,
-                    detector.config.bc_threshold,
-                    report.var_ratio,
-                    detector.config.var_ratio_threshold
-                );
+                if gating.escalation.is_none() {
+                    gating.escalation = escalation;
+                }
 
                 if gating.reason.is_empty() {
                     gating.reason = bimodal_reason;
@@ -343,6 +367,16 @@ mod tests {
         assert_eq!(gating.route, DecisionRoute::ConfirmOrEscalate);
         assert_eq!(gating.confidence, 0.20);
         assert!(gating.reason.contains("[Bimodal Contradiction]"));
+
+        // 降格後は EscalationContext が付与されていること
+        let esc = gating
+            .escalation
+            .as_ref()
+            .expect("降格時は escalation が必須。");
+        assert!(!esc.top_candidates.is_empty());
+        assert!(esc.top_candidates.len() <= 3);
+        assert!(esc.uncertainty_reason.contains("[Bimodal Contradiction]"));
+        assert!(esc.prompt_template.is_some());
         assert_eq!(adjusted.confidence(), Some(0.95));
     }
 }

@@ -892,7 +892,18 @@ fn resolve_routing_decision(
 }
 
 /// エスカレーション時 (`AutoExecute` 以外) に上位候補と任意のプロンプト案を構築する。
-fn build_escalation_context(
+///
+/// ゲーティング評価後の後処理 (ガードレール等) でルートを `AutoExecute` から降格する際に、
+/// `EscalationContext` の契約を満たすためにも利用する。
+///
+/// # 引数
+/// - `answer`: 判定結果 (上位候補の抽出元)。
+/// - `question_id`: 質問識別子 (プロンプト構築用、任意)。
+/// - `question`: 質問定義 (プロンプト構築用、任意)。
+/// - `margin`: 上位 2 候補の確率マージン (任意)。
+/// - `reason`: 不確実性の理由説明文。
+/// - `generate_prompt`: 委託プロンプト案を生成するかどうか。
+pub fn build_escalation_context(
     answer: &Answer,
     question_id: Option<&str>,
     question: Option<&Question>,

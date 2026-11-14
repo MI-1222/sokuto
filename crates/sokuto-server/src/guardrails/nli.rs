@@ -393,7 +393,7 @@ impl NliInferer for UnavailableNliInferer {
 }
 
 /// 確率を算出できない場合に返すフェイルクローズ判定結果を構築する。
-fn fail_closed_result(
+pub(crate) fn fail_closed_result(
     config: &HallucinationVerifierConfig,
     reason: String,
 ) -> HallucinationVerificationResult {

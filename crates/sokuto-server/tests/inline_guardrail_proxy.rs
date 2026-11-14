@@ -20,12 +20,12 @@ use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use sokuto_server::guardrails::{
     ATTN_MASK_ALLOW, ATTN_MASK_BLOCK, AttentionIsolationConfig, FastFailConfig, GuardrailAction,
-    GuardrailEngine, HallucinationVerifierConfig, MultiTaskScannerConfig, NliError, NliInferer,
-    RuleActions, SegmentType, SpeculativeStreamInterceptor, StreamingVerifierConfig, WindowConfig,
-    build_flat_attention_mask, build_multitask_prompt, build_segment_isolated_attention_mask,
-    check_entity_mismatch, compute_free_energy, compute_synonym_coverage,
-    evaluate_multitask_logits, extract_head_tail_window, inline_guardrail_middleware,
-    intercept_sse_stream, verify_claim_nli,
+    GuardrailConfig, GuardrailEngine, HallucinationVerifierConfig, MultiTaskScannerConfig,
+    NliError, NliInferer, RuleActions, SegmentType, SpeculativeStreamInterceptor,
+    StreamingVerifierConfig, WindowConfig, build_flat_attention_mask, build_multitask_prompt,
+    build_segment_isolated_attention_mask, check_entity_mismatch, compute_free_energy,
+    compute_synonym_coverage, evaluate_multitask_logits, extract_head_tail_window,
+    inline_guardrail_middleware, intercept_sse_stream, verify_claim_nli,
 };
 use tower::ServiceExt;
 
@@ -57,16 +57,13 @@ fn create_action_guarded_app(action: GuardrailAction) -> Router {
 
 /// 種類ごとの違反時アクションを指定した Fast-Fail 設定で、ガードレールミドルウェアを適用したルーターを構築する。
 fn create_rule_actions_guarded_app(actions: RuleActions) -> Router {
-    let engine = Arc::new(GuardrailEngine::new(
-        FastFailConfig {
+    let engine = Arc::new(GuardrailEngine::new(GuardrailConfig {
+        fast_fail: FastFailConfig {
             actions,
             ..FastFailConfig::default()
         },
-        WindowConfig::default(),
-        MultiTaskScannerConfig::default(),
-        HallucinationVerifierConfig::default(),
-        StreamingVerifierConfig::default(),
-    ));
+        ..GuardrailConfig::default()
+    }));
     Router::new()
         .route("/api/json", post(dummy_echo_handler))
         .route("/api/raw", post(dummy_raw_echo_handler))
@@ -88,6 +85,29 @@ fn create_test_guarded_app(engine: Arc<GuardrailEngine>) -> Router {
     Router::new()
         .route("/api/test", post(dummy_echo_handler))
         .route_layer(from_fn_with_state(engine, inline_guardrail_middleware))
+}
+
+/// ボディ読み込み上限が `LimitsConfig::max_body_bytes` に連動することの検証。
+#[tokio::test]
+async fn test_middleware_body_limit_follows_guardrail_config() {
+    let mut config = GuardrailConfig::default();
+    config.limits.max_body_bytes = 64;
+    let app = create_test_guarded_app(Arc::new(GuardrailEngine::new(config)));
+
+    let small = serde_json::to_vec(&serde_json::json!({"state": "通常の文章です。"})).unwrap();
+    let response = app
+        .clone()
+        .oneshot(post_request("/api/test", "application/json", small))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let large = serde_json::to_vec(&serde_json::json!({"state": "あ".repeat(100)})).unwrap();
+    let response = app
+        .oneshot(post_request("/api/test", "application/json", large))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

@@ -3,18 +3,22 @@
 //! Axum ミドルウェア層として動作し、Inbound リクエストの脅威防御 (Tier 0 DFA -> Tier 1 縮約窓並列スキャン)
 //! と Outbound レスポンスのハルシネーション検証を 15ms 以内の SLA で完結させる。
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{Request, StatusCode};
+use axum::http::header::CONTENT_LENGTH;
+use axum::http::{HeaderName, HeaderValue, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use serde_json::Value;
 
-use crate::guardrails::fast_fail::{FastFailConfig, FastFailScanner, GuardrailViolation};
+use crate::guardrails::fast_fail::{
+    FastFailConfig, FastFailScanner, GuardrailAction, GuardrailViolation,
+};
 use crate::guardrails::multitask::{MultiTaskScannerConfig, evaluate_multitask_logits};
 use crate::guardrails::nli::{
     HallucinationVerificationResult, HallucinationVerifierConfig, NliInferer,
@@ -189,9 +193,13 @@ impl Default for GuardrailEngine {
     }
 }
 
+/// `FlagOnly` で通過させたリクエストのレスポンスへ付与するヘッダー名。
+pub const GUARDRAIL_FLAG_HEADER: &str = "x-guardrail-flag";
+
 /// JSON 値内の全文字列 (オブジェクトのキーと全リーフ値) を再帰的に Fast-Fail 走査する。
 ///
-/// 文字列以外のスカラー値は対象外とする。
+/// 文字列以外のスカラー値は対象外とする。フィールド名を限定せず全体を走査するため、
+/// `state` / `questions` に限らず `dag` / `messages` / `prompt` 等の任意の位置が対象となる。
 fn scan_json_value(engine: &GuardrailEngine, value: &Value) -> Result<(), GuardrailViolation> {
     match value {
         Value::String(s) => engine.pre_scan_text(s),
@@ -204,9 +212,58 @@ fn scan_json_value(engine: &GuardrailEngine, value: &Value) -> Result<(), Guardr
     }
 }
 
+/// JSON 値内の全文字列 (オブジェクトのキーと全リーフ値) の禁止パターン一致箇所を置換する。
+///
+/// 置換が生じたキーはマップの再構築時に反映する。置換後にキーが衝突した場合は後続の要素が優先される。
+fn redact_json_value(engine: &GuardrailEngine, value: &mut Value) {
+    match value {
+        Value::String(s) => {
+            if let Cow::Owned(redacted) = engine.fast_fail().redact(s) {
+                *s = redacted;
+            }
+        }
+        Value::Object(map) => {
+            let entries = std::mem::take(map);
+            for (key, mut child) in entries {
+                redact_json_value(engine, &mut child);
+                let redacted_key = match engine.fast_fail().redact(&key) {
+                    Cow::Owned(redacted) => redacted,
+                    Cow::Borrowed(_) => key,
+                };
+                map.insert(redacted_key, child);
+            }
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| redact_json_value(engine, item)),
+        _ => {}
+    }
+}
+
+/// 違反を示す 400 Bad Request レスポンスを生成する。
+fn violation_response(violation: GuardrailViolation) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({
+            "error": "guardrail_violation",
+            "violation": violation
+        })),
+    )
+        .into_response()
+}
+
 /// Axum ミドルウェア: Inbound リクエストの双方向インラインガードレール判定。
 ///
-/// リクエストボディをゼロコピーで前処理し、禁止構文や脅威が存在する場合は即座に 400 Bad Request を返却する。
+/// リクエストボディをゼロコピーで前処理し、禁止構文や脅威を検知した場合は
+/// `FastFailConfig::action` に従って処理する。
+///
+/// - 走査範囲: JSON ボディは全フィールドの文字列 (キーを含む) を走査する。
+///   JSON として解釈できないボディも、UTF-8 テキストとして走査する (不正なバイト列は置換文字へ変換して走査)。
+/// - `Block`: 即座に 400 Bad Request を返却する。
+/// - `Sanitize`: 一致箇所を [`REDACTION_PLACEHOLDER`](crate::guardrails::REDACTION_PLACEHOLDER) へ置換したボディを後続へフォワードする。
+///   置換では除去できない一致 (縮約窓の連結境界のみで成立するもの) が残る場合は、フェイルクローズで 400 を返却する。
+/// - `FlagOnly`: 警告ログを出力し、違反情報をリクエスト拡張 (`GuardrailViolation`) に格納して後続へフォワードする。
+///   レスポンスには [`GUARDRAIL_FLAG_HEADER`] ヘッダーを付与する。
 pub async fn inline_guardrail_middleware(
     State(engine): State<Arc<GuardrailEngine>>,
     req: Request<Body>,
@@ -216,7 +273,7 @@ pub async fn inline_guardrail_middleware(
         return Ok(next.run(req).await);
     }
 
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
 
     // 設定された上限 (デフォルト `DEFAULT_MAX_BODY_BYTES`) でリクエストボディをメモリ効率良く取得
     let bytes: Bytes = match axum::body::to_bytes(body, engine.max_body_bytes()).await {
@@ -233,52 +290,76 @@ pub async fn inline_guardrail_middleware(
         }
     };
 
-    // JSON ペイロード解析
-    if let Ok(json_val) = serde_json::from_slice::<Value>(&bytes) {
-        // 1. State フィールドの走査
-        if let Some(state) = json_val.get("state")
-            && let Err(violation) = scan_json_value(&engine, state)
-        {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": "guardrail_violation",
-                    "violation": violation
-                })),
-            )
-                .into_response());
-        }
+    // JSON はパースを 1 回に集約する。JSON でないボディはテキストとして走査する。
+    let mut json_val = serde_json::from_slice::<Value>(&bytes).ok();
+    let text = match json_val {
+        Some(_) => None,
+        None => Some(String::from_utf8_lossy(&bytes)),
+    };
+    let scanned = match (&json_val, &text) {
+        (Some(json), _) => scan_json_value(&engine, json),
+        (None, Some(text)) => engine.pre_scan_text(text),
+        (None, None) => Ok(()),
+    };
 
-        // 2. Questions 内の Instructions / Criteria 走査
-        if let Some(questions) = json_val.get("questions").and_then(|q| q.as_object()) {
-            for question in questions.values() {
-                let scanned = ["instructions", "criteria"]
-                    .iter()
-                    .filter_map(|field| question.get(*field))
-                    .try_for_each(|v| scan_json_value(&engine, v));
-                if let Err(violation) = scanned {
-                    return Err((
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({
-                            "error": "guardrail_violation",
-                            "violation": violation
-                        })),
-                    )
-                        .into_response());
+    let mut flagged = false;
+    let mut forwarded = bytes.clone();
+    if let Err(violation) = scanned {
+        match violation.action_taken {
+            GuardrailAction::Block => return Err(violation_response(violation)),
+            GuardrailAction::FlagOnly => {
+                tracing::warn!(
+                    rule = %violation.rule,
+                    "Fast-Fail 禁止パターンを検知しましたが、FlagOnly 設定のため通過させます。"
+                );
+                parts.extensions.insert(violation);
+                flagged = true;
+            }
+            GuardrailAction::Sanitize => {
+                let (sanitized, rescan) = match (&mut json_val, &text) {
+                    (Some(json), _) => {
+                        redact_json_value(&engine, json);
+                        (
+                            serde_json::to_vec(json).map(Bytes::from).ok(),
+                            scan_json_value(&engine, json),
+                        )
+                    }
+                    (None, Some(text)) => {
+                        let redacted = engine.fast_fail().redact(text);
+                        let rescan = engine.pre_scan_text(&redacted);
+                        (Some(Bytes::from(redacted.into_owned())), rescan)
+                    }
+                    (None, None) => (None, Ok(())),
+                };
+                // 置換後も一致が残る、または再直列化に失敗した場合は、未検証のボディを通さず遮断する。
+                match (sanitized, rescan) {
+                    (Some(body), Ok(())) => {
+                        parts
+                            .headers
+                            .insert(CONTENT_LENGTH, HeaderValue::from(body.len()));
+                        forwarded = body;
+                    }
+                    _ => return Err(violation_response(violation)),
                 }
             }
         }
     }
 
-    // ゼロコピーでリクエストを再構築して後続ハンドラへフォワード
-    let restored_req = Request::from_parts(parts, Body::from(bytes));
-    Ok(next.run(restored_req).await)
+    // リクエストを再構築して後続ハンドラへフォワード
+    let restored_req = Request::from_parts(parts, Body::from(forwarded));
+    let mut response = next.run(restored_req).await;
+    if flagged {
+        response.headers_mut().insert(
+            HeaderName::from_static(GUARDRAIL_FLAG_HEADER),
+            HeaderValue::from_static("fast_fail"),
+        );
+    }
+    Ok(response)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::guardrails::fast_fail::GuardrailAction;
     use crate::guardrails::nli::FixedLogitsInferer;
 
     #[test]

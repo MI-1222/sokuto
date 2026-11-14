@@ -114,35 +114,35 @@ pub fn validate_limits(
     req: &SystemOneRequest,
     config: &LimitsConfig,
 ) -> Result<(usize, usize), ServerError> {
-    validate_limits_core(
-        &req.state,
-        req.questions.iter().map(|(k, v)| (k.as_str(), v)),
-        req.questions.len(),
-        config,
-    )
+    validate_limits_core(&req.state, req.questions.iter(), config)
 }
 
 /// 任意の質問イテレータおよび State の文字数・リソース制限を検証する。
 ///
 /// 通常の `SystemOneRequest` に加え、DAG 内の推論ノード群に対するリソース事前検証にも共用される。
+/// 質問数はイテレータの `len()` から求めるため、呼び出し側が別途件数を渡す必要はない。
+/// `filter_map` のように長さが確定しないイテレータは、呼び出し側で `Vec` 等に集めてから渡す。
 ///
 /// # 引数
 /// - `state`: 入力 State JSON 値。
-/// - `questions`: 質問 ID と質問構造体参照のイテレータ。
-/// - `question_count`: 質問の総数。
+/// - `questions`: 質問 ID と質問構造体参照のイテレータ。`IndexMap::iter()` の戻り値をそのまま渡せる。
 /// - `config`: リソース制限設定。
 ///
 /// # 戻り値
 /// 検証成功時は `(推定総文字数, 推定総トークン数)` のタプルを返却し、上限超過時は `ServerError::PayloadTooLarge` を返却する。
-pub fn validate_limits_core<'a, I>(
+pub fn validate_limits_core<'a, K, I>(
     state: &Value,
     questions: I,
-    question_count: usize,
     config: &LimitsConfig,
 ) -> Result<(usize, usize), ServerError>
 where
-    I: IntoIterator<Item = (&'a str, &'a Question)>,
+    K: AsRef<str> + 'a,
+    I: IntoIterator<Item = (&'a K, &'a Question)>,
+    I::IntoIter: ExactSizeIterator,
 {
+    let questions = questions.into_iter();
+    let question_count = questions.len();
+
     // 1. 質問数上限チェック (L1 Fast-Fail)
     if question_count > config.max_questions {
         return Err(ServerError::PayloadTooLarge(format!(
@@ -166,6 +166,7 @@ where
     let mut total_estimated_tokens = estimate_tokens_from_len(state_chars, state_bytes);
 
     for (q_key, question) in questions {
+        let q_key = q_key.as_ref();
         let mut q_chars = question.instructions.chars().count();
         let mut q_tokens = estimate_tokens_fast(&question.instructions);
 

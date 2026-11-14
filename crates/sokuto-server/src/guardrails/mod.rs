@@ -300,21 +300,18 @@ impl GuardrailPipeline {
         }
 
         // 1. 物理 OOM 防壁 (L1/L2 Fast-Fail)
-        let inference_count = dag
+        // `filter_map` は長さが確定しないため、参照のみの `Vec` に集めて件数を確定させる。
+        let inference_questions: Vec<_> = dag
             .nodes
-            .values()
-            .filter(|node| matches!(node, DagNode::Inference { .. }))
-            .count();
-
-        let (_, estimated_tokens) = validate_limits_core(
-            state,
-            dag.nodes.iter().filter_map(|(node_id, node)| match node {
-                DagNode::Inference { question, .. } => Some((node_id.as_str(), question)),
+            .iter()
+            .filter_map(|(node_id, node)| match node {
+                DagNode::Inference { question, .. } => Some((node_id, question)),
                 _ => None,
-            }),
-            inference_count,
-            &self.config.limits,
-        )?;
+            })
+            .collect();
+
+        let (_, estimated_tokens) =
+            validate_limits_core(state, inference_questions, &self.config.limits)?;
         report.estimated_tokens = estimated_tokens;
 
         // 2. State の正規化 (文字列への展開と前処理)

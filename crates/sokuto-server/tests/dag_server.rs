@@ -17,7 +17,6 @@ use sokuto_server::schema::dag::{
 };
 use tower::ServiceExt;
 
-#[allow(dead_code)]
 mod common;
 
 #[tokio::test]

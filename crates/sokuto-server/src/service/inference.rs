@@ -94,26 +94,35 @@ impl InferenceOutput {
 }
 
 /// 解決済みの State 入力およびキャッシュ情報。
-#[derive(Debug, Clone)]
+///
+/// 推論バックエンドの構成と State キャッシュキーの有無を型で対応づける。
+/// デュアルエンジン構成のバリアントは、必要なエンジンとキャッシュマネージャーを自身で保持するため、
+/// 推論タスク側でバックエンド構成を再判定する必要がなく、不整合な組み合わせは構築できない。
+#[derive(Clone)]
 enum ResolvedStateInput {
-    /// State 本文がインラインで渡された場合。
-    Inline {
+    /// 単一モデル構成で State 本文がインラインで渡された場合 (キャッシュは経由しない)。
+    SingleInline { text: String },
+    /// デュアルエンジン構成で State 本文がインラインで渡された場合。
+    DualInline {
         text: String,
-        key: Option<StateHash>,
+        key: StateHash,
+        dual_engine: Arc<DualSessionEngine>,
+        cache_manager: Arc<StateCacheManager>,
     },
     /// State 本文が省略され、キャッシュ済み特徴量が確保された場合 (State-Offloading)。
-    Offloaded {
+    DualOffloaded {
         key: StateHash,
         cached: Arc<CachedStateFeatures>,
+        dual_engine: Arc<DualSessionEngine>,
     },
 }
 
 impl ResolvedStateInput {
-    /// 対象 State のハッシュキーを取得する。
+    /// 対象 State のハッシュキーを取得する。単一モデル構成では `None`。
     fn state_key(&self) -> Option<StateHash> {
         match self {
-            Self::Inline { key, .. } => *key,
-            Self::Offloaded { key, .. } => Some(*key),
+            Self::SingleInline { .. } => None,
+            Self::DualInline { key, .. } | Self::DualOffloaded { key, .. } => Some(*key),
         }
     }
 }
@@ -202,7 +211,7 @@ impl InferenceService {
 
         let resolved_state = if is_state_empty {
             // State-Offloading 経路: デュアルエンジン構成(キャッシュマネージャー込み)が必須
-            let (_, cm) = self.state.backend.dual().ok_or_else(|| {
+            let (dual_engine, cm) = self.state.backend.dual().ok_or_else(|| {
                 ServerError::StateCacheMiss(
                     "デュアルセッションエンジンおよび State キャッシュが無効化されているため、State オフロード推論を実行できません。State 本文を含めて再送してください。".to_string(),
                 )
@@ -223,19 +232,28 @@ impl InferenceService {
                         .guardrail_pipeline
                         .validate_offloaded_state(report, cached.seq_len())?;
                 }
-                ResolvedStateInput::Offloaded { key, cached }
+                ResolvedStateInput::DualOffloaded {
+                    key,
+                    cached,
+                    dual_engine: Arc::clone(dual_engine),
+                }
             } else {
                 return Err(ServerError::BadRequest(
                     "State 本文が空で、有効な State ハッシュも指定されていません。".to_string(),
                 ));
             }
         } else {
-            let key = self.state.backend.cache_manager().map(|_| {
-                StateCacheManager::compute_key(cache_key_source(&state_text, state_body_len))
-            });
-            ResolvedStateInput::Inline {
-                text: state_text,
-                key,
+            match self.state.backend.dual() {
+                Some((dual_engine, cache_manager)) => ResolvedStateInput::DualInline {
+                    key: StateCacheManager::compute_key(cache_key_source(
+                        &state_text,
+                        state_body_len,
+                    )),
+                    text: state_text,
+                    dual_engine: Arc::clone(dual_engine),
+                    cache_manager: Arc::clone(cache_manager),
+                },
+                None => ResolvedStateInput::SingleInline { text: state_text },
             }
         };
 
@@ -272,15 +290,13 @@ impl InferenceService {
                 });
 
                 let (mut answers, cache_hit, status, state_tokens) = match resolved_state {
-                    ResolvedStateInput::Offloaded { cached, .. } => {
-                        let (de, _) = backend.dual().ok_or_else(|| {
-                            ServerError::Internal(
-                                "State オフロード推論でデュアルエンジン構成が失われました。"
-                                    .to_string(),
-                            )
-                        })?;
+                    ResolvedStateInput::DualOffloaded {
+                        cached,
+                        dual_engine,
+                        ..
+                    } => {
                         let ans = execute_dual_engine(
-                            de,
+                            &dual_engine,
                             &cached,
                             None,
                             &tokenizer,
@@ -294,9 +310,14 @@ impl InferenceService {
                         )?;
                         (ans, true, CacheStatus::Hit, cached.seq_len())
                     }
-                    ResolvedStateInput::Inline { text, key } => {
-                        if let (Some((de, cm)), Some(key)) = (backend.dual(), key) {
-                            let (cached_state, hit, status) = if let Some(cached) = cm.get(key) {
+                    ResolvedStateInput::DualInline {
+                        text,
+                        key,
+                        dual_engine,
+                        cache_manager,
+                    } => {
+                        let (cached_state, hit, status) =
+                            if let Some(cached) = cache_manager.get(key) {
                                 (cached, true, CacheStatus::Hit)
                             } else {
                                 let state_ids = tokenizer.encode_state(&text)?;
@@ -304,7 +325,7 @@ impl InferenceService {
                                     &state_ids,
                                     tokenizer.max_sequence_length(),
                                 )?;
-                                let cached = de.encode_and_cache_state_with_key(
+                                let cached = dual_engine.encode_and_cache_state_with_key(
                                     key,
                                     &text,
                                     &s_ids,
@@ -313,23 +334,25 @@ impl InferenceService {
                                 )?;
                                 (cached, false, CacheStatus::Miss)
                             };
-                            let state_tokens = cached_state.seq_len();
+                        let state_tokens = cached_state.seq_len();
 
-                            let ans = execute_dual_engine(
-                                de,
-                                &cached_state,
-                                Some(&text),
-                                &tokenizer,
-                                &questions,
-                                &calib_config,
-                                &gating_config,
-                                chunk_size,
-                                active_mapping,
-                                hierarchical_config,
-                                auto_hierarchical,
-                            )?;
-                            (ans, hit, status, state_tokens)
-                        } else if let Some(mapping) = active_mapping {
+                        let ans = execute_dual_engine(
+                            &dual_engine,
+                            &cached_state,
+                            Some(&text),
+                            &tokenizer,
+                            &questions,
+                            &calib_config,
+                            &gating_config,
+                            chunk_size,
+                            active_mapping,
+                            hierarchical_config,
+                            auto_hierarchical,
+                        )?;
+                        (ans, hit, status, state_tokens)
+                    }
+                    ResolvedStateInput::SingleInline { text } => {
+                        if let Some(mapping) = active_mapping {
                             let state_ids = tokenizer.encode_state(&text)?;
                             let state_tokens = tokenizer.state_sequence_len(state_ids.len());
                             let router = CoarseToFineRouter::new_with_pretokenized_state(
@@ -689,7 +712,6 @@ fn execute_dual_engine(
 mod tests {
     use super::*;
     use sokuto_core::schema::Criteria;
-    use sokuto_runtime::engine::CacheCompressionMode;
 
     /// `CacheStatus` が 3 種類のキャッシュヘッダーへ同一の文字列で出力されることの検証。
     #[test]
@@ -833,31 +855,12 @@ mod tests {
     }
 
     #[test]
-    fn test_resolved_state_input_state_key() {
-        let key = StateHash::from(42u64);
-        let inline_with_key = ResolvedStateInput::Inline {
+    fn test_single_inline_state_has_no_cache_key() {
+        // デュアルエンジン構成のバリアントは実モデルのセッションを要するため、
+        // ここでは単一モデル構成がキャッシュキーを持たないことのみ検証する。
+        let single_inline = ResolvedStateInput::SingleInline {
             text: "テスト状態".to_string(),
-            key: Some(key),
         };
-        assert_eq!(inline_with_key.state_key(), Some(key));
-
-        let inline_without_key = ResolvedStateInput::Inline {
-            text: "テスト状態".to_string(),
-            key: None,
-        };
-        assert_eq!(inline_without_key.state_key(), None);
-
-        let cached = Arc::new(
-            CachedStateFeatures::new_compressed(
-                key,
-                vec![1, 4, 8],
-                &[0.0f32; 32],
-                CacheCompressionMode::Fp16,
-                vec![1i64; 4],
-            )
-            .expect("CachedStateFeatures の生成に成功。"),
-        );
-        let offloaded = ResolvedStateInput::Offloaded { key, cached };
-        assert_eq!(offloaded.state_key(), Some(key));
+        assert_eq!(single_inline.state_key(), None);
     }
 }

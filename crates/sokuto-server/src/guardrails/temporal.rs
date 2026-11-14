@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Days, Duration, Utc};
+use chrono::{DateTime, Days, FixedOffset, Utc};
 use regex::Regex;
 
 /// 日本語および英語の相対日時表現を検出する正規表現。
@@ -28,8 +28,10 @@ pub struct TemporalConfig {
     pub enable_inline_normalization: bool,
     /// State 末尾に基準時刻メタデータ (`[Reference Time: ...]`) を付加するか。
     pub attach_reference_time: bool,
-    /// 基準日時のタイムゾーンオフセット (時間単位、例: JST は +9、UTC は 0)。
-    pub timezone_offset_hours: i32,
+    /// 基準日時のタイムゾーンオフセット (例: JST は +09:00、UTC は +00:00)。
+    ///
+    /// 日付の絶対化と基準時刻メタデータの両方で同一の値を参照する。
+    pub timezone_offset: FixedOffset,
 }
 
 impl Default for TemporalConfig {
@@ -37,31 +39,31 @@ impl Default for TemporalConfig {
         Self {
             enable_inline_normalization: true,
             attach_reference_time: true,
-            timezone_offset_hours: 0,
+            timezone_offset: FixedOffset::east_opt(0).expect("UTC オフセットは常に有効。"),
         }
     }
 }
 
-/// 設定可能なタイムゾーンオフセット (時間単位) の下限。
-const MIN_TIMEZONE_OFFSET_HOURS: i32 = -12;
+/// 設定可能なタイムゾーンオフセット (秒単位) の下限 (UTC-12:00)。
+const MIN_TIMEZONE_OFFSET_SECS: i32 = -12 * 3600;
 
-/// 設定可能なタイムゾーンオフセット (時間単位) の上限。
-const MAX_TIMEZONE_OFFSET_HOURS: i32 = 14;
+/// 設定可能なタイムゾーンオフセット (秒単位) の上限 (UTC+14:00)。
+const MAX_TIMEZONE_OFFSET_SECS: i32 = 14 * 3600;
 
 impl TemporalConfig {
     /// 設定値の整合性を検証する。
     ///
-    /// `timezone_offset_hours` は実在するタイムゾーンの範囲 (UTC-12 から UTC+14) に限る。
+    /// `FixedOffset` は ±24 時間未満を型で保証するが、
+    /// `timezone_offset` はさらに実在するタイムゾーンの範囲 (UTC-12:00 から UTC+14:00) に限る。
     ///
     /// # エラー
     /// 不正なフィールドと理由を含む文字列を返す。
     pub fn validate(&self) -> Result<(), String> {
-        if !(MIN_TIMEZONE_OFFSET_HOURS..=MAX_TIMEZONE_OFFSET_HOURS)
-            .contains(&self.timezone_offset_hours)
-        {
+        let secs = self.timezone_offset.local_minus_utc();
+        if !(MIN_TIMEZONE_OFFSET_SECS..=MAX_TIMEZONE_OFFSET_SECS).contains(&secs) {
             return Err(format!(
-                "timezone_offset_hours は {MIN_TIMEZONE_OFFSET_HOURS} 以上 {MAX_TIMEZONE_OFFSET_HOURS} 以下でなければならない (現在値: {})。",
-                self.timezone_offset_hours
+                "timezone_offset は UTC-12:00 以上 UTC+14:00 以下でなければならない (現在値: {}、{} 秒)。",
+                self.timezone_offset, secs
             ));
         }
         Ok(())
@@ -139,11 +141,10 @@ fn is_ambiguous_day_offset(haystack: &str, start: usize, end: usize) -> bool {
 fn resolve_relative_date(
     target: &str,
     ref_time: DateTime<Utc>,
-    offset_hours: i32,
+    offset: FixedOffset,
 ) -> Option<String> {
     let lower = target.to_lowercase();
-    let local_time = ref_time.checked_add_signed(Duration::hours(offset_hours as i64))?;
-    let date = local_time.date_naive();
+    let date = ref_time.naive_utc().checked_add_offset(offset)?.date();
 
     if target == "今日" || target == "きょう" || lower == "today" {
         return Some(format!("{target} ({})", date.format("%Y-%m-%d")));
@@ -226,7 +227,7 @@ pub fn normalize_temporal<'a>(
                 return target.to_string();
             }
 
-            resolve_relative_date(target, ref_time, config.timezone_offset_hours)
+            resolve_relative_date(target, ref_time, config.timezone_offset)
                 .unwrap_or_else(|| target.to_string())
         });
 
@@ -244,16 +245,15 @@ pub fn normalize_temporal<'a>(
 pub fn append_reference_time_metadata(
     state: &mut String,
     ref_time: DateTime<Utc>,
-    offset_hours: i32,
+    offset: FixedOffset,
 ) {
-    let offset_sec = (offset_hours.saturating_mul(3600)).clamp(-86399, 86399);
-    let fixed_offset = chrono::FixedOffset::east_opt(offset_sec)
-        .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
-    let local_dt = ref_time.with_timezone(&fixed_offset);
-    let date_str = if offset_hours == 0 {
+    let date_str = if offset.local_minus_utc() == 0 {
         ref_time.format("%Y-%m-%dT%H:%M:%SZ").to_string()
     } else {
-        local_dt.format("%Y-%m-%dT%H:%M:%S%:z").to_string()
+        ref_time
+            .with_timezone(&offset)
+            .format("%Y-%m-%dT%H:%M:%S%:z")
+            .to_string()
     };
     let meta_block = format!("\n[Reference Time: {date_str}]");
     state.push_str(&meta_block);
@@ -297,15 +297,16 @@ mod tests {
 
         // 1. UTC (offset = 0) の場合、今日は 2026-09-21
         let config_utc = TemporalConfig {
-            timezone_offset_hours: 0,
+            timezone_offset: FixedOffset::east_opt(0).unwrap(),
             ..Default::default()
         };
         let res_utc = normalize_temporal("今日は晴れ。", ref_time_utc, &config_utc);
         assert_eq!(res_utc, "今日 (2026-09-21)は晴れ。");
 
         // 2. JST (offset = +9) の場合、日付境界を越えて今日は 2026-09-22
+        let jst = FixedOffset::east_opt(9 * 3600).unwrap();
         let config_jst = TemporalConfig {
-            timezone_offset_hours: 9,
+            timezone_offset: jst,
             ..Default::default()
         };
         let res_jst = normalize_temporal("今日は晴れ。", ref_time_utc, &config_jst);
@@ -313,7 +314,7 @@ mod tests {
 
         // メタデータヘッダーも +09:00 の形式で出力されること
         let mut state = "State内容".to_string();
-        append_reference_time_metadata(&mut state, ref_time_utc, 9);
+        append_reference_time_metadata(&mut state, ref_time_utc, jst);
         assert!(state.contains("[Reference Time: 2026-09-22T08:00:00+09:00]"));
     }
 
@@ -368,6 +369,27 @@ mod tests {
     }
 
     #[test]
+    fn test_validate_timezone_offset_range() {
+        for (secs, ok) in [
+            (-12 * 3600, true),
+            (14 * 3600, true),
+            (5 * 3600 + 1800, true),
+            (-12 * 3600 - 1, false),
+            (14 * 3600 + 1, false),
+        ] {
+            let config = TemporalConfig {
+                timezone_offset: FixedOffset::east_opt(secs).unwrap(),
+                ..Default::default()
+            };
+            assert_eq!(
+                config.validate().is_ok(),
+                ok,
+                "offset={secs}秒の検証結果が不正。"
+            );
+        }
+    }
+
+    #[test]
     fn test_normalize_temporal_overflow_defense() {
         let config = TemporalConfig::default();
         let ref_time = Utc.with_ymd_and_hms(2026, 9, 22, 12, 0, 0).unwrap();
@@ -377,11 +399,17 @@ mod tests {
         let res = normalize_temporal(raw, ref_time, &config);
         assert_eq!(res, raw);
 
-        // タイムゾーンオフセットが極端な値でもオーバーフローせず動作すること。
+        // 型が表現できる最大のオフセット (±23:59:59) でもオーバーフローせず動作すること。
         let mut state = "State内容".to_string();
-        append_reference_time_metadata(&mut state, ref_time, i32::MAX);
-        assert!(state.contains("[Reference Time: "));
-        append_reference_time_metadata(&mut state, ref_time, i32::MIN);
-        assert!(state.contains("[Reference Time: "));
+        for secs in [86_399, -86_399] {
+            let extreme = FixedOffset::east_opt(secs).unwrap();
+            append_reference_time_metadata(&mut state, ref_time, extreme);
+            assert!(state.contains("[Reference Time: "));
+            let config = TemporalConfig {
+                timezone_offset: extreme,
+                ..Default::default()
+            };
+            assert!(normalize_temporal("今日", ref_time, &config).contains("今日 ("));
+        }
     }
 }

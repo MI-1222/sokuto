@@ -7,6 +7,7 @@
 //! - 7.1.4 語彙正規化・エンティティ投影型ハルシネーション検証器 (Soft Margin & Entity Mismatch)
 //! - 7.1.5 投機的ストリーミング検証ミドルウェア (SSE 文境界サーキットブレーカー)
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -317,7 +318,7 @@ fn test_7_1_1_head_tail_window_extraction_for_long_context() {
         max_tokens_threshold: 16,
         head_tokens: 8,
         tail_tokens: 8,
-        chars_per_token_estimate: 2,
+        chars_per_token_estimate: NonZeroUsize::new(2).unwrap(),
     };
 
     // 80 文字 = 約 40 トークン (> 16 トークン)

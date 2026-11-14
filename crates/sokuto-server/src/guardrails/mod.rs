@@ -152,7 +152,6 @@ impl GuardrailConfig {
 
         section("limits", self.limits.validate())?;
         section("fast_fail", self.fast_fail.validate())?;
-        section("window", self.window.validate())?;
         section("attention", self.attention.validate())?;
         section("multitask", self.multitask.validate())?;
         section("hallucination", self.hallucination.validate())?;
@@ -557,11 +556,7 @@ impl GuardrailPipeline {
 
         // 基準時刻メタデータの付加
         if self.config.temporal.attach_reference_time {
-            append_reference_time_metadata(
-                &mut body,
-                now,
-                self.config.temporal.timezone_offset_hours,
-            );
+            append_reference_time_metadata(&mut body, now, self.config.temporal.timezone_offset);
             report.added_reference_time = true;
         }
 
@@ -796,7 +791,7 @@ impl Default for GuardrailPipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use chrono::{FixedOffset, TimeZone};
     use serde_json::json;
 
     #[test]
@@ -1874,16 +1869,12 @@ mod tests {
     #[test]
     fn test_validate_rejects_invalid_misc_fields() {
         assert_rejected(
-            |c| c.window.chars_per_token_estimate = 0,
-            "guardrails.window.chars_per_token_estimate",
-        );
-        assert_rejected(
             |c| c.streaming.max_hold_chars = 0,
             "guardrails.streaming.max_hold_chars",
         );
         assert_rejected(
-            |c| c.temporal.timezone_offset_hours = 25,
-            "guardrails.temporal.timezone_offset_hours",
+            |c| c.temporal.timezone_offset = FixedOffset::east_opt(15 * 3600).unwrap(),
+            "guardrails.temporal.timezone_offset",
         );
         assert_rejected(
             |c| c.bimodal.min_categories = 1,

@@ -341,35 +341,27 @@ impl InferenceService {
                                 hierarchical_config,
                             )?;
 
-                            let HierarchicalSplit {
-                                routed_answers: mut combined_answers,
-                                fallback_questions,
-                            } = route_hierarchical_questions(
+                            let combined_answers = route_with_fallback(
                                 &router,
                                 &text,
                                 &questions,
                                 mapping,
                                 &gating_config,
                                 auto_hierarchical,
-                            )?;
-
-                            if !fallback_questions.is_empty() {
-                                let fallback_answers = engine
-                                    .evaluate_batch_questions_with_options(
+                                |fallback_questions| {
+                                    Ok(engine.evaluate_batch_questions_with_options(
                                         &tokenizer,
                                         &text,
-                                        &fallback_questions,
+                                        fallback_questions,
                                         &calib_config,
                                         BatchInferenceOptions::default()
                                             .with_coarse_to_fine(&coarse_config)
                                             .with_chunk_size(chunk_size)
                                             .with_gating(Some(&gating_config))
                                             .with_pretokenized_state(&state_ids),
-                                    )?;
-                                for (qid, answer) in fallback_answers {
-                                    combined_answers.insert(qid, answer);
-                                }
-                            }
+                                    )?)
+                                },
+                            )?;
 
                             (combined_answers, false, CacheStatus::Bypass, state_tokens)
                         } else {
@@ -563,6 +555,73 @@ fn route_hierarchical_questions<P: HierarchicalPredictor>(
     })
 }
 
+/// 粗密ルーティングと、対象外質問の通常バッチ推論を合成し、入力順の回答を返す。
+///
+/// 粗密ルーティング対象の質問を [`route_hierarchical_questions`] で評価し、
+/// 対象外の質問が残る場合のみ `run_fallback` で通常推論を実行する。
+/// 両者の結果は `questions` の挿入順へ並べ直して返す。
+/// 通常推論の実体 (単一・デュアルエンジン) は `run_fallback` として呼び出し側が注入する。
+///
+/// # 引数
+/// - `router`: 構築済みの粗密ルーター。
+/// - `state`: ルーターへ渡す State 本文。
+/// - `questions`: 評価対象の全質問。
+/// - `mapping`: 対象判定に用いる階層マッピング。
+/// - `gating_config`: 確信度ゲーティング設定。
+/// - `auto_hierarchical`: 候補数閾値の緩和 (8 超) を有効にするか。
+/// - `run_fallback`: 粗密ルーティング対象外の質問群を通常推論するクロージャ。対象外が空の場合は呼ばれない。
+///
+/// # 戻り値
+/// `questions` と同一順序の回答マップ。
+fn route_with_fallback<P, F>(
+    router: &CoarseToFineRouter<'_, P>,
+    state: &str,
+    questions: &IndexMap<String, Question>,
+    mapping: &HierarchicalMapping,
+    gating_config: &GatingConfig,
+    auto_hierarchical: bool,
+    run_fallback: F,
+) -> Result<IndexMap<String, Answer>, ServerError>
+where
+    P: HierarchicalPredictor,
+    F: FnOnce(&IndexMap<String, Question>) -> Result<IndexMap<String, Answer>, ServerError>,
+{
+    let HierarchicalSplit {
+        routed_answers: mut combined_answers,
+        fallback_questions,
+    } = route_hierarchical_questions(
+        router,
+        state,
+        questions,
+        mapping,
+        gating_config,
+        auto_hierarchical,
+    )?;
+
+    if !fallback_questions.is_empty() {
+        combined_answers.extend(run_fallback(&fallback_questions)?);
+    }
+
+    Ok(restore_question_order(questions, combined_answers))
+}
+
+/// 回答マップを `questions` のキー順へ並べ直す。
+///
+/// `questions` に存在しないキーの回答が混入していた場合は、末尾へ元の相対順で残す。
+fn restore_question_order(
+    questions: &IndexMap<String, Question>,
+    mut answers: IndexMap<String, Answer>,
+) -> IndexMap<String, Answer> {
+    let mut ordered = IndexMap::with_capacity(answers.len());
+    for qid in questions.keys() {
+        if let Some(answer) = answers.swap_remove(qid) {
+            ordered.insert(qid.clone(), answer);
+        }
+    }
+    ordered.extend(answers);
+    ordered
+}
+
 /// デュアルセッションエンジンを用いた質問バッチ推論を実行する。
 ///
 /// `hierarchical_mapping` が `Some` の場合のみ粗密ルーティングを適用し、
@@ -605,32 +664,25 @@ fn execute_dual_engine(
         .or(cached_state.state_text.as_deref())
         .unwrap_or("");
 
-    let HierarchicalSplit {
-        routed_answers: mut combined_answers,
-        fallback_questions,
-    } = route_hierarchical_questions(
+    route_with_fallback(
         &router,
         effective_state,
         questions,
         mapping,
         gating_config,
         auto_hierarchical,
-    )?;
-
-    if !fallback_questions.is_empty() {
-        let fallback_answers = de.evaluate_batch_questions_with_cache(
-            tokenizer,
-            cached_state,
-            state_text_opt,
-            &fallback_questions,
-            calib_config,
-            Some(gating_config),
-            chunk_size,
-        )?;
-        combined_answers.extend(fallback_answers);
-    }
-
-    Ok(combined_answers)
+        |fallback_questions| {
+            Ok(de.evaluate_batch_questions_with_cache(
+                tokenizer,
+                cached_state,
+                state_text_opt,
+                fallback_questions,
+                calib_config,
+                Some(gating_config),
+                chunk_size,
+            )?)
+        },
+    )
 }
 
 #[cfg(test)]
@@ -713,6 +765,51 @@ mod tests {
         keys.push("unknown".to_string());
         let unknown = build_question(QuestionType::Choice, &keys);
         assert!(!is_hierarchical_question(&unknown, &mapping, true));
+    }
+
+    /// 真実確率 `probability` を持つ Noul 型の回答を生成する。
+    fn build_noul_answer(probability: f64) -> Answer {
+        Answer {
+            payload: sokuto_core::schema::AnswerPayload::Noul { probability },
+            gating: None,
+        }
+    }
+
+    #[test]
+    fn test_restore_question_order_follows_question_keys() {
+        let keys = ["q1", "q2", "q3", "q4"].map(String::from);
+        let questions: IndexMap<String, Question> = keys
+            .iter()
+            .map(|k| (k.clone(), build_question(QuestionType::Noul, &[])))
+            .collect();
+
+        // 粗密ルーティング済み (q3, q1) の後に通常推論 (q4, q2) が連結された状態を再現する。
+        let mut shuffled = IndexMap::new();
+        for (qid, p) in [("q3", 0.3), ("q1", 0.1), ("q4", 0.4), ("q2", 0.2)] {
+            shuffled.insert(qid.to_string(), build_noul_answer(p));
+        }
+
+        let ordered = restore_question_order(&questions, shuffled);
+
+        assert_eq!(ordered.keys().cloned().collect::<Vec<_>>(), keys);
+        assert_eq!(ordered["q2"].payload.as_noul(), Some(0.2));
+        assert_eq!(ordered["q3"].payload.as_noul(), Some(0.3));
+    }
+
+    #[test]
+    fn test_restore_question_order_keeps_unknown_keys_at_tail() {
+        let questions: IndexMap<String, Question> =
+            std::iter::once(("q1".to_string(), build_question(QuestionType::Noul, &[]))).collect();
+        let mut answers = IndexMap::new();
+        answers.insert("extra".to_string(), build_noul_answer(0.9));
+        answers.insert("q1".to_string(), build_noul_answer(0.1));
+
+        let ordered = restore_question_order(&questions, answers);
+
+        assert_eq!(
+            ordered.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["q1", "extra"]
+        );
     }
 
     #[test]

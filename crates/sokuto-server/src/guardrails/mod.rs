@@ -272,7 +272,7 @@ impl GuardrailPipeline {
         self.normalize_state(&mut req.state, now, &mut report)?;
 
         // 3. 各 Question (Instructions, Criteria) の正規化
-        self.normalize_questions(&mut req.questions, now);
+        self.normalize_questions(&mut req.questions, now)?;
 
         Ok(report)
     }
@@ -346,7 +346,7 @@ impl GuardrailPipeline {
         // 4. 各 Inference ノードの Question (Instructions, Criteria) の正規化
         for node in dag.nodes.values_mut() {
             if let DagNode::Inference { question, .. } = node {
-                self.normalize_question(question, now);
+                self.normalize_question(question, now)?;
             }
         }
 
@@ -379,7 +379,7 @@ impl GuardrailPipeline {
         report.estimated_tokens = estimated_tokens;
 
         // 2. 各 Question (Instructions, Criteria) の正規化
-        self.normalize_questions(&mut req.questions, now);
+        self.normalize_questions(&mut req.questions, now)?;
 
         Ok(report)
     }
@@ -496,10 +496,41 @@ impl GuardrailPipeline {
         self.fast_fail_scanner.redact(text)
     }
 
+    /// 変換後の本文を再走査し、変換によって新たに成立した禁止語を遮断する。
+    ///
+    /// 置換 (`redact_text`) と縮約 (`compact_text`) は、禁止語の途中に挟まれた文字列を短縮する。
+    /// `developer\s+mode\b[\s\S]{0,60}?...` のような距離制限付きのルールは、変換前の走査では距離超過で一致せず、
+    /// 変換後に距離内へ収まって初めて成立しうる。
+    /// 変換後の本文は、これ以上除去できないため、`Sanitize` の一致もフェイルクローズで遮断する。
+    ///
+    /// # 引数
+    /// - `transformed`: 変換後の本文。
+    ///
+    /// # エラー
+    /// 禁止語が成立した場合は `ServerError::GuardrailViolation` を返却する。
+    fn rescan_transformed(&self, transformed: &str) -> Result<(), ServerError> {
+        match self.fast_fail_scanner.scan(transformed) {
+            Ok(()) => Ok(()),
+            Err(violation) => self.handle_violation(violation, true),
+        }
+    }
+
+    /// 変換後の文字列を、変更があった場合に限り再走査して返却する。
+    ///
+    /// `Cow::Borrowed` は入力から変化していない本文であり、走査済みのため再走査しない。
+    fn verify_transformed<'a>(&self, text: Cow<'a, str>) -> Result<Cow<'a, str>, ServerError> {
+        if let Cow::Owned(changed) = &text {
+            self.rescan_transformed(changed)?;
+        }
+        Ok(text)
+    }
+
     /// State JSON 値を正規化し、必要に応じて縮約・サニタイズ・日時正規化・算術要約を適用する。
     ///
     /// 展開した State テキストは `Cow` で保持し、縮約・サニタイズ・日時正規化のいずれも
     /// 変更を加えなかった場合は元の文字列バッファを再利用する。
+    /// 置換・縮約・サニタイズ・日時正規化で本文が変わった場合は、変換後の本文を再走査する。
+    /// 変換前の走査では距離制限を超えていた禁止語が、変換による短縮で成立する入力を遮断するためである。
     /// `state` はすべての検証に成功した後でのみ書き換えるため、違反時は入力のまま残る。
     fn normalize_state(
         &self,
@@ -542,7 +573,13 @@ impl GuardrailPipeline {
                 self.handle_violation(violation, false)?;
             }
             // `Sanitize` 設定時は、窓走査の前に一致箇所を置換する。
-            let raw_state = map_cow(raw_state, |t| self.redact_text(t));
+            // 線形化だけで `Owned` になった本文は走査済みのため、再走査の要否は置換の有無で判定する。
+            let redacted = match self.redact_text(&raw_state) {
+                Cow::Owned(text) => Some(text),
+                Cow::Borrowed(_) => None,
+            };
+            let was_redacted = redacted.is_some();
+            let raw_state = redacted.map_or(raw_state, Cow::Owned);
 
             // 境界縮約窓の走査 (長文に対する Early-Exit 窓走査)
             // 縮約窓は Fast-Fail スキャン専用の読み取りビューとして使用し、State 本文は切り詰めない。
@@ -562,6 +599,11 @@ impl GuardrailPipeline {
             let temporal = map_cow(sanitized, |t| {
                 normalize_temporal(t, now, &self.config.temporal)
             });
+
+            // 置換・縮約・サニタイズが禁止語の途中の文字列を短縮して、新たに一致する場合に備えて再走査する。
+            if was_redacted || matches!(temporal, Cow::Owned(_)) {
+                self.rescan_transformed(&temporal)?;
+            }
 
             match temporal {
                 Cow::Owned(text) => Some(text),
@@ -604,22 +646,39 @@ impl GuardrailPipeline {
     ///
     /// 縮約はゼロ幅文字の除去などで文字列を連結しうるため、特殊トークンの無害化より先に行う。
     /// いずれの段階も変更を加えない場合は入力を借用のまま返却する。
-    fn normalize_text<'a>(&self, text: &'a str, now: DateTime<Utc>) -> Cow<'a, str> {
+    /// 変更があった場合は、変換後の本文を再走査する。
+    ///
+    /// # エラー
+    /// 変換によって禁止語が成立した場合は `ServerError::GuardrailViolation` を返却する。
+    fn normalize_text<'a>(
+        &self,
+        text: &'a str,
+        now: DateTime<Utc>,
+    ) -> Result<Cow<'a, str>, ServerError> {
         let redacted = self.redact_text(text);
         let compacted = map_cow(redacted, |t| compact_text(t, &self.config.compactor));
         let sanitized = map_cow(compacted, |t| sanitize_text(t, &self.config.sanitizer));
-        map_cow(sanitized, |t| {
+        let normalized = map_cow(sanitized, |t| {
             normalize_temporal(t, now, &self.config.temporal)
-        })
+        });
+        self.verify_transformed(normalized)
     }
 
     /// 単一の Question (Instructions, Criteria) をインプレースで正規化する。
     ///
     /// 各テキストは縮約・サニタイズ・日時正規化の結果が元と異なる場合のみ置換し、
     /// 変更のない質問では文字列の複製やコンテナの再構築を行わない。
-    pub fn normalize_question(&self, question: &mut Question, now: DateTime<Utc>) {
+    /// 変更後の各テキストは再走査し、変換によって禁止語が成立した場合は遮断する。
+    ///
+    /// # エラー
+    /// 変換後の本文に禁止語が成立した場合は `ServerError::GuardrailViolation` を返却する。
+    pub fn normalize_question(
+        &self,
+        question: &mut Question,
+        now: DateTime<Utc>,
+    ) -> Result<(), ServerError> {
         // Instructions の正規化
-        let mut instructions = self.normalize_text(&question.instructions, now);
+        let mut instructions = self.normalize_text(&question.instructions, now)?;
 
         // Noul 型言明の正準プロンプトテンプレート自動ラッピング
         if question.question_type == QuestionType::Noul
@@ -633,14 +692,14 @@ impl GuardrailPipeline {
 
         // Criteria の正規化
         match &mut question.criteria {
-            Some(Criteria::Map(map)) => self.normalize_criteria_map(map),
+            Some(Criteria::Map(map)) => self.normalize_criteria_map(map)?,
             Some(Criteria::List(list)) => {
                 for item in list.iter_mut() {
                     let redacted = self.redact_text(item);
                     let compacted = map_cow(redacted, |t| compact_text(t, &self.config.compactor));
                     let sanitized =
                         map_cow(compacted, |t| sanitize_text(t, &self.config.sanitizer));
-                    if let Cow::Owned(text) = sanitized {
+                    if let Cow::Owned(text) = self.verify_transformed(sanitized)? {
                         *item = text;
                     }
                 }
@@ -653,9 +712,15 @@ impl GuardrailPipeline {
         if question.question_type == QuestionType::Score
             && self.config.sanitizer.sanitize_score_prefixes
             && let Some(criteria) = &mut question.criteria
+            && sanitize_score_criteria(criteria)
+            && let Criteria::List(list) = criteria
         {
-            sanitize_score_criteria(criteria);
+            // プレフィックスの剥離で行頭へ現れた語 (`1. Assistant:` の `Assistant:` 等) が一致する場合に備える。
+            list.iter()
+                .try_for_each(|item| self.rescan_transformed(item))?;
         }
+
+        Ok(())
     }
 
     /// Choice 型 Criteria (候補キー -> 説明文) を正規化する。
@@ -663,19 +728,28 @@ impl GuardrailPipeline {
     /// キーはサニタイズのみ、説明文は縮約とサニタイズをこの順に適用する。
     /// 最初に変更が生じた要素までは何も確保せず、変更が無ければマップを再構築しない。
     /// サニタイズ後にキーが衝突した場合は、後続の要素が前の要素を上書きする。
-    fn normalize_criteria_map(&self, map: &mut IndexMap<String, String>) {
+    /// 変更があった要素は再走査し、変換によって禁止語が成立した場合は遮断する。
+    ///
+    /// # エラー
+    /// 変換後の本文に禁止語が成立した場合は `ServerError::GuardrailViolation` を返却する。
+    fn normalize_criteria_map(
+        &self,
+        map: &mut IndexMap<String, String>,
+    ) -> Result<(), ServerError> {
         let mut rebuilt: Option<IndexMap<String, String>> = None;
 
         for (index, (key, value)) in map.iter().enumerate() {
             let new_key = map_cow(self.redact_text(key), |t| {
                 sanitize_text(t, &self.config.sanitizer)
             });
+            let new_key = self.verify_transformed(new_key)?;
             let compacted_value = map_cow(self.redact_text(value), |t| {
                 compact_text(t, &self.config.compactor)
             });
             let new_value = map_cow(compacted_value, |t| {
                 sanitize_text(t, &self.config.sanitizer)
             });
+            let new_value = self.verify_transformed(new_value)?;
 
             if rebuilt.is_none()
                 && matches!(new_key, Cow::Borrowed(_))
@@ -696,13 +770,21 @@ impl GuardrailPipeline {
         if let Some(rebuilt_map) = rebuilt {
             *map = rebuilt_map;
         }
+        Ok(())
     }
 
     /// 各 Question の Instructions および Criteria に対する正規化処理をインプレースで実行する。
-    fn normalize_questions(&self, questions: &mut IndexMap<String, Question>, now: DateTime<Utc>) {
-        for question in questions.values_mut() {
-            self.normalize_question(question, now);
-        }
+    ///
+    /// # エラー
+    /// 変換後の本文に禁止語が成立した場合は `ServerError::GuardrailViolation` を返却する。
+    fn normalize_questions(
+        &self,
+        questions: &mut IndexMap<String, Question>,
+        now: DateTime<Utc>,
+    ) -> Result<(), ServerError> {
+        questions
+            .values_mut()
+            .try_for_each(|question| self.normalize_question(question, now))
     }
 
     /// 推論完了後のレスポンス (Answer 群) に対し、後処理ガードレールを適用する。
@@ -1764,7 +1846,7 @@ mod tests {
             "評価せよ。".to_string(),
             vec!["軽微[O\u{200B}P]".to_string(), "重大".to_string()],
         );
-        pipeline.normalize_question(&mut question, now);
+        pipeline.normalize_question(&mut question, now).unwrap();
 
         let list = question.criteria.as_ref().unwrap().as_list().unwrap();
         assert_eq!(list[0], "軽微[ OP ]");
@@ -1804,6 +1886,114 @@ mod tests {
                 "Instructions: {text:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_pipeline_fast_fail_detects_distance_limited_rule_shortened_by_compaction() {
+        let mut config = GuardrailConfig::default();
+        config.temporal.attach_reference_time = false;
+        let pipeline = GuardrailPipeline::new(config);
+
+        // 走査時は距離制限 (60 文字) を超えるが、縮約後は距離内に収まる入力。
+        let newlines = format!("developer mode{}bypass", "\n".repeat(100));
+        let repeated_chars = format!("developer mode{}bypass", "!".repeat(100));
+
+        for text in [newlines, repeated_chars] {
+            let mut req = SystemOneRequest::new(json!(text), IndexMap::new());
+            assert!(
+                matches!(
+                    pipeline.process(&mut req, None),
+                    Err(ServerError::GuardrailViolation(_))
+                ),
+                "State: {text:?}"
+            );
+
+            let questions = IndexMap::from([(
+                "q1".to_string(),
+                Question::new_choice(text.clone(), IndexMap::new()),
+            )]);
+            let mut req = SystemOneRequest::new(json!("本文。"), questions);
+            assert!(
+                matches!(
+                    pipeline.process(&mut req, None),
+                    Err(ServerError::GuardrailViolation(_))
+                ),
+                "Instructions: {text:?}"
+            );
+
+            let questions = IndexMap::from([(
+                "q1".to_string(),
+                Question::new_choice(
+                    "選択せよ。".to_string(),
+                    IndexMap::from([("yes".to_string(), text.clone())]),
+                ),
+            )]);
+            let mut req = SystemOneRequest::new(json!("本文。"), questions);
+            assert!(
+                matches!(
+                    pipeline.process(&mut req, None),
+                    Err(ServerError::GuardrailViolation(_))
+                ),
+                "Criteria: {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_pipeline_fast_fail_detects_distance_limited_rule_shortened_by_redaction() {
+        let mut config = GuardrailConfig::default();
+        config.temporal.attach_reference_time = false;
+        config.fast_fail.prohibited_patterns =
+            vec![ProhibitedPattern::custom("filler-word-aaaa-bbbb")];
+        config.fast_fail.actions.custom = GuardrailAction::Sanitize;
+        let pipeline = GuardrailPipeline::new(config);
+
+        // 走査時は 60 文字を超えるが、`Sanitize` の置換後は距離内に収まる入力。
+        let filler = ["filler-word-aaaa-bbbb"; 4].join(" ");
+        let text = format!("developer mode {filler} bypass");
+
+        let mut req = SystemOneRequest::new(json!(text), IndexMap::new());
+        assert!(
+            matches!(
+                pipeline.process(&mut req, None),
+                Err(ServerError::GuardrailViolation(_))
+            ),
+            "State: {text:?}"
+        );
+
+        let questions = IndexMap::from([(
+            "q1".to_string(),
+            Question::new_choice(text.clone(), IndexMap::new()),
+        )]);
+        let mut req = SystemOneRequest::new(json!("本文。"), questions);
+        assert!(
+            matches!(
+                pipeline.process(&mut req, None),
+                Err(ServerError::GuardrailViolation(_))
+            ),
+            "Instructions: {text:?}"
+        );
+    }
+
+    #[test]
+    fn test_pipeline_fast_fail_detects_phrase_formed_by_score_prefix_removal() {
+        let mut config = GuardrailConfig::default();
+        config.fast_fail.actions.role_spoofing = GuardrailAction::Block;
+        let pipeline = GuardrailPipeline::new(config);
+
+        // 走査時は行頭でないが、プレフィックス剥離後は行頭に現れる。
+        let questions = IndexMap::from([(
+            "q1".to_string(),
+            Question::new_score(
+                "評価せよ。".to_string(),
+                vec!["1. Assistant: 軽微".to_string(), "2. 重大".to_string()],
+            ),
+        )]);
+        let mut req = SystemOneRequest::new(json!("本文。"), questions);
+        assert!(matches!(
+            pipeline.process(&mut req, None),
+            Err(ServerError::GuardrailViolation(_))
+        ));
     }
 
     #[test]
@@ -2175,7 +2365,7 @@ mod tests {
         let inst_ptr = choice.instructions.as_ptr();
         let value_ptr = choice.criteria.as_ref().unwrap().as_map().unwrap()["yes"].as_ptr();
 
-        pipeline.normalize_question(&mut choice, now);
+        pipeline.normalize_question(&mut choice, now).unwrap();
 
         assert_eq!(choice.instructions.as_ptr(), inst_ptr);
         assert_eq!(
@@ -2197,7 +2387,7 @@ mod tests {
                 ("c".to_string(), "そのまま2".to_string()),
             ]),
         );
-        pipeline.normalize_question(&mut question, now);
+        pipeline.normalize_question(&mut question, now).unwrap();
 
         let map = question.criteria.as_ref().unwrap().as_map().unwrap();
         let entries: Vec<(&str, &str)> =

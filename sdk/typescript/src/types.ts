@@ -201,6 +201,8 @@ export interface SokutoResponse {
 
 /** sokuto 一括バッチ質問レスポンスペイロード。 */
 export interface StateBatchResponse {
+  /** 判定に使用したモデルの名前。 */
+  model: string;
   answers: Record<string, AnswerItem>;
   usage: TokenUsage;
   routing?: SystemRoutingSummary;

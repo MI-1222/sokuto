@@ -287,6 +287,7 @@ async fn test_state_batch_endpoint() {
     let body_bytes = response.into_body().collect().await.unwrap().to_bytes();
     let res: StateBatchResponse = serde_json::from_slice(&body_bytes).unwrap();
 
+    assert_eq!(res.model, sokuto_server::state::DEFAULT_MODEL_NAME);
     assert!(res.answers.contains_key("sentiment"));
     assert!(res.answers.contains_key("factual"));
     assert!(res.usage.input_tokens > 0);

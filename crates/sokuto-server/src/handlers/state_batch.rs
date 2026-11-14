@@ -38,10 +38,12 @@ pub async fn state_batch_handler(
     headers: HeaderMap,
     ApiJson(req): ApiJson<StateBatchRequest>,
 ) -> Result<impl IntoResponse, ServerError> {
+    let model_name = state.model_name.clone();
     let (resp_headers, output) = validate_and_infer(state, &headers, req).await?;
     let hex_key_opt = output.state_key.map(|k| k.to_string());
 
-    let mut response = StateBatchResponse::new(output.answers, output.usage, output.cache_hit);
+    let mut response =
+        StateBatchResponse::new(model_name, output.answers, output.usage, output.cache_hit);
     if let Some(summary) = output.routing_summary {
         response = response.with_routing(summary);
     }

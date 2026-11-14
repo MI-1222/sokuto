@@ -36,6 +36,7 @@ def test_predict_batch_and_state_cache() -> None:
         return httpx.Response(
             status_code=200,
             json={
+                "model": "sokuto-test",
                 "answers": {
                     "q1": {"type": "choice", "choice": "承認", "confidence": 0.96},
                     "q2": {"type": "choice", "choice": "低", "confidence": 0.91},
@@ -79,6 +80,7 @@ def test_execute_models_batch() -> None:
         return httpx.Response(
             status_code=200,
             json={
+                "model": "sokuto-test",
                 "answers": {
                     "m0_.decision": {
                         "type": "choice",
@@ -148,6 +150,7 @@ def test_enable_state_offloading_fallback() -> None:
         return httpx.Response(
             status_code=200,
             json={
+                "model": "sokuto-test",
                 "answers": {
                     "decision": {
                         "type": "choice",
@@ -188,6 +191,7 @@ async def test_cascade_partial_escalation() -> None:
         return httpx.Response(
             status_code=200,
             json={
+                "model": "sokuto-test",
                 "answers": {
                     "q_high": {
                         "type": "choice",
@@ -240,6 +244,7 @@ async def test_cascade_partial_escalation() -> None:
     # q_high: System 1 で即時確定
     assert batch_res["q_high"].source.value == "system1"
     assert batch_res["q_high"].decision == "承認"
+    assert batch_res["q_high"].model_name == "sokuto-test"
 
     # q_low: System 2 へ部分エスカレーション
     assert batch_res["q_low"].source.value == "system2"

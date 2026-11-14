@@ -238,6 +238,40 @@ fn test_systemone_response_schema_parity() {
 }
 
 #[test]
+fn test_state_batch_response_schema_parity() {
+    let spec = generate_openapi_spec();
+    let spec_json = serde_json::to_value(&spec).expect("JSON シリアライズに成功すること。");
+
+    let properties = &spec_json["components"]["schemas"]["StateBatchResponse"]["properties"];
+    for field in ["model", "answers", "usage", "cache_hit"] {
+        assert!(
+            properties.get(field).is_some(),
+            "StateBatchResponse スキーマにフィールド '{field}' が定義されていること。"
+        );
+    }
+
+    // 実際のシリアライズ結果のキーが、OpenAPI スキーマのプロパティに含まれること。
+    let resp = sokuto_core::schema::StateBatchResponse::new(
+        "sokuto-test",
+        IndexMap::new(),
+        Usage::new(7),
+        true,
+    );
+    let resp_json = serde_json::to_value(&resp).unwrap();
+    assert_eq!(resp_json["model"], "sokuto-test");
+    assert_eq!(
+        resp_json["usage"],
+        serde_json::json!({"input_tokens": 7, "output_tokens": 0})
+    );
+    for key in resp_json.as_object().unwrap().keys() {
+        assert!(
+            properties.get(key).is_some(),
+            "StateBatchResponse JSON のキー '{key}' が OpenAPI スキーマプロパティに含まれていること。"
+        );
+    }
+}
+
+#[test]
 fn test_answer_flat_schema_parity() {
     let spec = generate_openapi_spec();
     let spec_json = serde_json::to_value(&spec).expect("JSON シリアライズに成功すること。");

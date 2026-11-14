@@ -502,6 +502,7 @@ export class SokutoCascadeClient {
           source: "system1",
           gating,
           latencyMs: performance.now() - startTime,
+          modelName: batchResp.model,
           rawS1Response: { answer, batch_usage: batchResp.usage },
         };
       }

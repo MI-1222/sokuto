@@ -1034,6 +1034,9 @@ pub type StateBatchRequest = SystemOneRequest;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct StateBatchResponse {
+    /// 判定に使用したモデルの名前。
+    pub model: String,
+
     /// 各 `question_id` に対応する判定結果マップ。
     pub answers: IndexMap<String, Answer>,
 
@@ -1054,8 +1057,20 @@ pub struct StateBatchResponse {
 
 impl StateBatchResponse {
     /// 新規バッチレスポンスを生成する。
-    pub fn new(answers: IndexMap<String, Answer>, usage: Usage, cache_hit: bool) -> Self {
+    ///
+    /// # 引数
+    /// - `model`: 判定に使用したモデルの名前。
+    /// - `answers`: 各 `question_id` に対応する判定結果マップ。
+    /// - `usage`: トークン使用統計情報。
+    /// - `cache_hit`: `State` 特徴量キャッシュがヒットしたかどうか。
+    pub fn new(
+        model: impl Into<String>,
+        answers: IndexMap<String, Answer>,
+        usage: Usage,
+        cache_hit: bool,
+    ) -> Self {
         Self {
+            model: model.into(),
             answers,
             usage,
             routing: None,

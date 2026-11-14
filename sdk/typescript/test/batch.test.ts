@@ -17,6 +17,7 @@ describe("SokutoClient バッチ推論 & 透過キャッシュ", () => {
         assert.ok(body.questions.q1);
 
         const respData: StateBatchResponse = {
+          model: "sokuto-test",
           answers: {
             q1: { type: "choice", choice: "承認", confidence: 0.95 },
             q2: { type: "choice", choice: "否認", confidence: 0.88 },
@@ -123,6 +124,7 @@ describe("SokutoCascadeClient executeBatch", () => {
     try {
       globalThis.fetch = async () => {
         const respData: StateBatchResponse = {
+          model: "sokuto-test",
           answers: {
             q_high: {
               type: "choice",
@@ -169,6 +171,7 @@ describe("SokutoCascadeClient executeBatch", () => {
       // q_high は System 1 で即時確定
       assert.equal(batchResults.q_high.source, "system1");
       assert.equal(batchResults.q_high.decision, "承認");
+      assert.equal(batchResults.q_high.modelName, "sokuto-test");
 
       // q_low は System 2 へ部分エスカレーション
       assert.equal(batchResults.q_low.source, "system2");
@@ -185,6 +188,7 @@ describe("SokutoCascadeClient executeBatch", () => {
       globalThis.fetch = async (_url, init) => {
         sentBody = String(init?.body ?? "");
         const respData: StateBatchResponse = {
+          model: "sokuto-test",
           answers: {
             q_ambiguous: {
               type: "choice",

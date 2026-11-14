@@ -10,8 +10,8 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use sokuto_core::schema::{SystemOneRequest, SystemOneResponse};
 
+use super::common::validate_and_infer;
 use crate::error::{ErrorResponse, ServerError};
-use crate::service::InferenceService;
 use crate::state::AppState;
 
 /// TypeSafe AI Jev 互換の非自己回帰型判断推論エンドポイント。
@@ -35,19 +35,8 @@ pub async fn system_one_handler(
     headers: HeaderMap,
     axum::Json(req): axum::Json<SystemOneRequest>,
 ) -> Result<impl IntoResponse, ServerError> {
-    req.validate()?;
+    let (resp_headers, output) = validate_and_infer(state, &headers, req).await?;
 
-    let client_hash_str = headers
-        .get("x-state-hash")
-        .or_else(|| headers.get("X-State-Hash"))
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-        .or_else(|| req.state_hash.clone());
-
-    let inference_service = InferenceService::new(state);
-    let output = inference_service.execute(req, client_hash_str).await?;
-
-    let resp_headers = output.to_headers();
     let mut response = SystemOneResponse::new(output.answers, output.usage);
     if let Some(summary) = output.routing_summary {
         response = response.with_routing(summary);

@@ -10,8 +10,8 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use sokuto_core::schema::{StateBatchRequest, StateBatchResponse};
 
+use super::common::validate_and_infer;
 use crate::error::{ErrorResponse, ServerError};
-use crate::service::InferenceService;
 use crate::state::AppState;
 
 /// 単一 `State` に対する一括バッチ質問推論エンドポイント。
@@ -35,19 +35,7 @@ pub async fn state_batch_handler(
     headers: HeaderMap,
     axum::Json(req): axum::Json<StateBatchRequest>,
 ) -> Result<impl IntoResponse, ServerError> {
-    req.validate()?;
-
-    let client_hash_str = headers
-        .get("x-state-hash")
-        .or_else(|| headers.get("X-State-Hash"))
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-        .or_else(|| req.state_hash.clone());
-
-    let inference_service = InferenceService::new(state);
-    let output = inference_service.execute(req, client_hash_str).await?;
-
-    let resp_headers = output.to_headers();
+    let (resp_headers, output) = validate_and_infer(state, &headers, req).await?;
     let hex_key_opt = output.state_key.map(|k| k.to_string());
 
     let mut response = StateBatchResponse::new(output.answers, output.usage, output.cache_hit);

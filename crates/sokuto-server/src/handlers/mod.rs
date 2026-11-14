@@ -2,6 +2,7 @@
 //!
 //! 推論 API および運用監視 API のハンドラを再エクスポートする。
 
+mod common;
 pub mod dag;
 pub mod ops;
 pub mod state_batch;

@@ -4,6 +4,7 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::Arc;
 
 use sokuto_core::contract::calibration::CalibrationConfig;
@@ -18,6 +19,33 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// セッションプール数の既定値。
 const DEFAULT_POOL_SIZE: usize = 2;
 
+/// 環境変数の文字列を `T` として解釈する。
+///
+/// 未設定の場合は `None` を返す。解釈できない値が指定された場合は、
+/// 設定ミスに気づけるよう警告ログを出力したうえで `None` を返す。
+/// 呼び出し側は `None` を既定値へのフォールバックとして扱う。
+///
+/// # 引数
+/// - `name`: 環境変数名。警告ログに使用する。
+/// - `raw`: 環境変数の値。未設定の場合は `None`。
+fn parse_env_value<T: FromStr>(name: &str, raw: Option<&str>) -> Option<T> {
+    let raw = raw?;
+    match raw.parse::<T>() {
+        Ok(value) => Some(value),
+        Err(_) => {
+            tracing::warn!("環境変数 {name} の値 `{raw}` を解釈できないため、既定値を使用します。");
+            None
+        }
+    }
+}
+
+/// 環境変数 `name` を読み取り、`T` として解釈する。
+///
+/// 解釈の挙動は [`parse_env_value`] に従う。
+fn read_env_parsed<T: FromStr>(name: &str) -> Option<T> {
+    parse_env_value(name, std::env::var(name).ok().as_deref())
+}
+
 /// 環境変数 `SOKUTO_POOL_SIZE` の文字列からセッションプール数を決定する。
 ///
 /// 未設定またはパース不能な場合は [`DEFAULT_POOL_SIZE`] を返す。
@@ -26,7 +54,7 @@ const DEFAULT_POOL_SIZE: usize = 2;
 /// # 引数
 /// - `raw`: 環境変数の値。未設定の場合は `None`。
 fn resolve_pool_size(raw: Option<&str>) -> usize {
-    raw.and_then(|s| s.parse::<usize>().ok())
+    parse_env_value("SOKUTO_POOL_SIZE", raw)
         .unwrap_or(DEFAULT_POOL_SIZE)
         .max(1)
 }
@@ -101,13 +129,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let pool_size = resolve_pool_size(std::env::var("SOKUTO_POOL_SIZE").ok().as_deref());
 
-    let intra_threads = std::env::var("SOKUTO_INTRA_THREADS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok());
-    let inter_threads = std::env::var("SOKUTO_INTER_THREADS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .or(Some(1));
+    let intra_threads = read_env_parsed::<usize>("SOKUTO_INTRA_THREADS");
+    let inter_threads = read_env_parsed::<usize>("SOKUTO_INTER_THREADS").or(Some(1));
 
     let session_config = SessionConfig {
         pool_size,
@@ -141,10 +164,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let state = Arc::new(state);
 
     let host = std::env::var("SOKUTO_HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
-    let port = std::env::var("SOKUTO_PORT")
-        .ok()
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(3000);
+    let port = read_env_parsed::<u16>("SOKUTO_PORT").unwrap_or(3000);
 
     let addr: SocketAddr = format!("{host}:{port}").parse()?;
     sokuto_server::run_server(addr, state, prometheus_handle).await?;
@@ -155,6 +175,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_env_value_未設定と不正値はnone() {
+        assert_eq!(parse_env_value::<u16>("SOKUTO_PORT", None), None);
+        assert_eq!(parse_env_value::<u16>("SOKUTO_PORT", Some("abc")), None);
+        assert_eq!(parse_env_value::<u16>("SOKUTO_PORT", Some("70000")), None);
+    }
+
+    #[test]
+    fn test_parse_env_value_正常値の解釈に成功() {
+        assert_eq!(
+            parse_env_value::<u16>("SOKUTO_PORT", Some("8080")),
+            Some(8080)
+        );
+    }
 
     #[test]
     fn test_resolve_pool_size_未設定は既定値() {

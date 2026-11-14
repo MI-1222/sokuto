@@ -696,7 +696,7 @@ mod tests {
         let state_str = req.state.as_str().unwrap();
         // 特殊トークンは含まれていないが、算術集計と基準時刻が付与されていること
         assert!(state_str.contains("items_count=2"));
-        assert!(state_str.contains("total_amount=300"));
+        assert!(state_str.contains("items_total_amount=300"));
         assert!(state_str.contains("[Reference Time: 2026-09-22T10:00:00Z]"));
 
         // Question 側の [OP] がサニタイズされ、相対日時が絶対化されていること
@@ -1427,7 +1427,7 @@ mod tests {
 
         let state = req.state.as_str().unwrap();
         assert!(state.contains("- items[0].amount: 1"));
-        assert!(state.contains("total_amount=3"));
+        assert!(state.contains("items_total_amount=3"));
         assert!(report.added_arithmetic_summary);
     }
 
@@ -1444,6 +1444,6 @@ mod tests {
 
         let state = req.state.as_str().unwrap();
         assert!(state.starts_with(raw));
-        assert!(state.contains("total_amount=5"));
+        assert!(state.contains("items_total_amount=5"));
     }
 }

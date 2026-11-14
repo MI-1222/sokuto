@@ -203,7 +203,7 @@ Connection timed out.
 ```text
 // After (正規化および集計注釈付与後)
 {"items":[{"name":"プランA","price":5000},{"name":"オプション","price":1500},{"name":"初期費用","price":3000}]}
-[Derived Stats: item_count=3, total_price=9500]
+[Derived Stats: key_count=1, items_count=3, items_total_price=9500]
 ```
 
 ---

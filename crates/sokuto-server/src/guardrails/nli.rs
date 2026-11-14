@@ -18,11 +18,27 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-/// 数値・通貨・パーセント抽出用正規表現 (全角数字・ピリオド・カンマ・位取り・単位対応)。
+/// 数値・通貨・パーセント抽出用正規表現 (符号・全角数字・ピリオド・カンマ・位取り・単位対応)。
+///
+/// `sign` は負数を表す符号 (`-`, `－`, `−`, `▲`, `△`, `▼`, `マイナス`) を捕捉する。
+/// 範囲表記 (`10-20`) の区切りとの区別は [`is_negative_sign`] が前方文脈で行う。
 static NUMERIC_ENTITY_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?P<val>[0-9０-９]+(?:[,\.，．][0-9０-９]+)*)\s*(?P<scale>万|億|兆)?\s*(?P<unit>円|ドル|%|％|個|本|件|人|名|倍)?")
+    Regex::new(r"(?P<sign>[\-－−▲△▼]|マイナス)?(?P<val>[0-9０-９]+(?:[,\.，．][0-9０-９]+)*)\s*(?P<scale>万|億|兆)?\s*(?P<unit>円|ドル|%|％|個|本|件|人|名|倍)?")
         .expect("数値エンティティ抽出正規表現のコンパイルに成功すること。")
 });
+
+/// 符号文字が負数符号として扱えるかを判定する。
+///
+/// 会計表記の `▲`・`△`・`▼`・`−`(U+2212)・`マイナス` は常に負数とみなす。
+/// ASCII/全角ハイフンは、直前が数字・半角英字の場合は範囲や識別子の区切り (`10-20`, `A-100`) とみなし負数としない。
+fn is_negative_sign(sign: &str, preceding: Option<char>) -> bool {
+    match sign {
+        "-" | "－" => {
+            !preceding.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '０'..='９'))
+        }
+        _ => true,
+    }
+}
 
 /// 年月日日付エンティティ抽出用正規表現 (2026年10月4日, 2026-10-04, 2026/10/04 等)。
 static DATE_ENTITY_REGEX: LazyLock<Regex> = LazyLock::new(|| {
@@ -181,6 +197,12 @@ pub fn extract_normalized_entities(text: &str) -> Vec<NormalizedEntity> {
             continue;
         };
 
+        // 負数符号の反映 (範囲表記のハイフンは除外)
+        let is_negative = caps.name("sign").is_some_and(|sign_match| {
+            let preceding = text[..sign_match.start()].chars().next_back();
+            is_negative_sign(sign_match.as_str(), preceding)
+        });
+
         // 位取り (万 -> 1e4, 億 -> 1e8, 兆 -> 1e12) に応じた桁数正規化
         if let Some(scale_match) = caps.name("scale") {
             match scale_match.as_str() {
@@ -198,6 +220,10 @@ pub fn extract_normalized_entities(text: &str) -> Vec<NormalizedEntity> {
             other => other.to_string(),
         });
 
+        if is_negative {
+            val = -val;
+        }
+
         entities.push(NormalizedEntity {
             raw: whole_match.as_str().to_string(),
             normalized_value: val,
@@ -206,6 +232,30 @@ pub fn extract_normalized_entities(text: &str) -> Vec<NormalizedEntity> {
     }
 
     entities
+}
+
+/// `text` 中の `term` の出現箇所のうち、エンティティ表層 `raw` を内包するものがあるかを判定する。
+///
+/// 符号付きエンティティ (`-2倍`) が符号なしの同義語 (`2倍`) に誤って救済されないよう、
+/// `raw` から符号を除いた表層で照合したうえで、`raw` 自体が符号を持つ場合は救済対象外とする。
+fn entity_within_term(text: &str, term: &str, raw: &str) -> bool {
+    let has_sign = raw
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '-' | '－' | '−' | '▲' | '△' | '▼'))
+        || raw.starts_with("マイナス");
+    if has_sign || raw.is_empty() {
+        return false;
+    }
+    text.match_indices(term).any(|(start, matched)| {
+        let span = &text[start..start + matched.len()];
+        // 符号が直前に付く出現箇所は負数表現であるため除外する
+        let negated = text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| matches!(c, '▲' | '△' | '▼' | '−'));
+        !negated && span.contains(raw)
+    })
 }
 
 /// State と Claim の数値・日付エンティティを照合し、不整合 (未記載の数値や単位の食い違い) があるか判定する。
@@ -236,14 +286,11 @@ pub fn check_entity_mismatch(state: &str, claim: &str) -> bool {
         });
 
         if !found {
-            // 同義語表現 (例: state に「倍増」があり、claim_ent が「2倍」「100%増」の場合) を救済
+            // 同義語表現 (例: state に「倍増」があり、claim_ent が「2倍」「100%増」の場合) を救済。
+            // 救済は当該エンティティを内包する同義語の出現箇所に限定し、文全体の同義語存在では適用しない。
             let is_covered_by_synonym = SYNONYM_PAIRS.iter().any(|(s1, s2)| {
-                (state.contains(s1)
-                    && claim.contains(s2)
-                    && (claim_ent.raw.contains(s2) || s2.contains(&claim_ent.raw)))
-                    || (state.contains(s2)
-                        && claim.contains(s1)
-                        && (claim_ent.raw.contains(s1) || s1.contains(&claim_ent.raw)))
+                (state.contains(s1) && entity_within_term(claim, s2, &claim_ent.raw))
+                    || (state.contains(s2) && entity_within_term(claim, s1, &claim_ent.raw))
             });
 
             if !is_covered_by_synonym {
@@ -308,6 +355,24 @@ pub fn verify_claim_nli(
     nli_logits: [f64; 3],
     config: &HallucinationVerifierConfig,
 ) -> HallucinationVerificationResult {
+    // NaN・無限大を含むロジットは確率を計算できないためフェイルクローズで遮断する
+    if nli_logits.iter().any(|l| !l.is_finite()) {
+        return HallucinationVerificationResult {
+            entailment_prob: 0.0,
+            neutral_prob: 0.0,
+            contradiction_prob: 0.0,
+            hallucination_score: 1.0,
+            effective_threshold: config.base_threshold,
+            synonym_coverage: 0.0,
+            entity_mismatch: false,
+            is_hallucination: true,
+            reason: Some(
+                "NLI ロジットに非有限値 (NaN または無限大) が含まれるため遮断しました。"
+                    .to_string(),
+            ),
+        };
+    }
+
     // Softmax 計算
     let max_logit = nli_logits.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     let exp_e = (nli_logits[0] - max_logit).exp();
@@ -335,7 +400,7 @@ pub fn verify_claim_nli(
         (config.base_threshold - config.synonym_margin_beta * synonym_cov).max(0.10);
 
     // 含意確率が要求閾値を下回るか、エンティティ不一致の場合にハルシネーションと判定
-    let is_hallucination = entity_mismatch || (p_entailment < effective_threshold);
+    let is_hallucination = entity_mismatch || p_entailment < effective_threshold;
 
     let reason = if entity_mismatch {
         Some("数値・エンティティの不整合を検知しました (Entity Mismatch)。".to_string())
@@ -408,6 +473,49 @@ mod tests {
         let res = verify_claim_nli(state, claim, [1.5, 0.5, -1.0], &config);
         assert!(res.effective_threshold < config.base_threshold);
         assert!(!res.is_hallucination);
+    }
+
+    #[test]
+    fn test_negative_sign_is_distinguished() {
+        let entities =
+            extract_normalized_entities("損失は▲500万円、差は-300円、範囲は 10-20 です。");
+        assert_eq!(entities[0].normalized_value, -5_000_000.0);
+        assert_eq!(entities[1].normalized_value, -300.0);
+        assert_eq!(entities[2].normalized_value, 10.0);
+        assert_eq!(entities[3].normalized_value, 20.0);
+
+        assert!(check_entity_mismatch(
+            "利益は500万円です。",
+            "利益は-500万円です。"
+        ));
+        assert!(check_entity_mismatch(
+            "損失は▲500万円です。",
+            "損失は500万円です。"
+        ));
+        assert!(!check_entity_mismatch(
+            "損失は-500万円です。",
+            "損失は-500万円です。"
+        ));
+    }
+
+    #[test]
+    fn test_nan_logits_fail_closed() {
+        let config = HallucinationVerifierConfig::default();
+        let res = verify_claim_nli("前提", "主張", [f64::NAN, 0.0, 0.0], &config);
+        assert!(res.is_hallucination);
+        let res = verify_claim_nli("前提", "主張", [f64::INFINITY, f64::INFINITY, 0.0], &config);
+        assert!(res.is_hallucination);
+    }
+
+    #[test]
+    fn test_synonym_rescue_is_scoped_to_entity() {
+        // 「2倍」は救済されるが、同一文内の無関係な「5件」は救済されない
+        let state = "売上は倍増しました。";
+        assert!(!check_entity_mismatch(state, "売上は2倍になりました。"));
+        assert!(check_entity_mismatch(
+            state,
+            "売上は2倍で、不具合は5件です。"
+        ));
     }
 
     #[test]

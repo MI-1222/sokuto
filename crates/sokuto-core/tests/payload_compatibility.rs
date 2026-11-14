@@ -153,13 +153,13 @@ fn test_response_round_trip() {
     answers.insert("is_verified".to_string(), Answer::noul(0.96));
 
     let usage = Usage::new(142);
-    let original_response = SystemOneResponse::new(answers, usage);
+    let original_response = SystemOneResponse::new("sokuto-test", answers, usage);
 
     // シリアライズして JSON 文字列化する。
     let serialized = serde_json::to_string_pretty(&original_response).unwrap();
 
-    // 出力 JSON に completion_tokens: 0 が含まれていることを検証する。
-    assert!(serialized.contains(r#""completion_tokens": 0"#));
+    // 出力 JSON に output_tokens: 0 が含まれていることを検証する。
+    assert!(serialized.contains(r#""output_tokens": 0"#));
 
     // デシリアライズして元の構造体と一致することを検証する。
     let deserialized: SystemOneResponse = serde_json::from_str(&serialized).unwrap();
@@ -414,9 +414,13 @@ fn test_answer_payload_type_safety_and_roundtrip() {
     assert_eq!(ans_score.question_type(), QuestionType::Score);
 
     let score_val = serde_json::to_value(&ans_score).unwrap();
+    assert_eq!(score_val["type"], "score");
     assert_eq!(score_val["score"], 1.8);
     assert!(score_val.get("choice").is_none());
     assert!(score_val.get("noul").is_none());
+    // ラベルが数字でも、キーは 0 起点の添字になり、ラベルは legend に出力される。
+    assert_eq!(score_val["legend"], json!({"0": "1", "1": "2"}));
+    assert_eq!(score_val["probabilities"], json!({"0": 0.2, "1": 0.8}));
 
     let restored_score: Answer = serde_json::from_value(score_val).unwrap();
     assert_eq!(restored_score, ans_score);

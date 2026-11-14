@@ -89,6 +89,9 @@ impl InferenceBackend {
     }
 }
 
+/// 応答の `model` に返すモデル名の既定値。
+pub const DEFAULT_MODEL_NAME: &str = "sokuto";
+
 /// サーバー全体で共有されるアプリケーション状態。
 #[derive(Clone)]
 pub struct AppState {
@@ -116,6 +119,8 @@ pub struct AppState {
     pub auto_hierarchical: bool,
     /// CORS の許可オリジン設定(既定は同一オリジンのみ)。
     pub cors_config: CorsConfig,
+    /// 応答の `model` に返すモデル名。
+    pub model_name: String,
 }
 
 impl AppState {
@@ -229,7 +234,16 @@ impl AppState {
             hierarchical_config: HierarchicalRouterConfig::default(),
             auto_hierarchical: false,
             cors_config: CorsConfig::default(),
+            model_name: DEFAULT_MODEL_NAME.to_string(),
         }
+    }
+
+    /// 応答の `model` に返すモデル名を指定する。
+    ///
+    /// 既定(未指定)では [`DEFAULT_MODEL_NAME`] を返す。
+    pub fn with_model_name(mut self, model_name: impl Into<String>) -> Self {
+        self.model_name = model_name.into();
+        self
     }
 
     /// デュアルセッション推論エンジンおよびキャッシュマネージャーを設定する。

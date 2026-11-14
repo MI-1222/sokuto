@@ -292,9 +292,11 @@ async fn test_systemone_inference_mixed_primitives() {
     assert!((0.0..=1.0).contains(&noul_prob));
 
     // 4. トークン使用量の検証
-    assert!(response.usage.prompt_tokens > 0);
-    assert_eq!(response.usage.completion_tokens, 0);
-    assert_eq!(response.usage.total_tokens, response.usage.prompt_tokens);
+    assert!(response.usage.input_tokens > 0);
+    assert_eq!(response.usage.output_tokens, 0);
+
+    // 5. モデル名の検証 (未指定時は既定の名前を返す)
+    assert_eq!(response.model, sokuto_server::state::DEFAULT_MODEL_NAME);
 }
 
 #[tokio::test]

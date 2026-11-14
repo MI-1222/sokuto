@@ -38,9 +38,10 @@ pub async fn system_one_handler(
     headers: HeaderMap,
     ApiJson(req): ApiJson<SystemOneRequest>,
 ) -> Result<impl IntoResponse, ServerError> {
+    let model_name = state.model_name.clone();
     let (resp_headers, output) = validate_and_infer(state, &headers, req).await?;
 
-    let mut response = SystemOneResponse::new(output.answers, output.usage);
+    let mut response = SystemOneResponse::new(model_name, output.answers, output.usage);
     if let Some(summary) = output.routing_summary {
         response = response.with_routing(summary);
     }

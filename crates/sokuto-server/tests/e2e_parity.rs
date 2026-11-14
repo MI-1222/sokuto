@@ -313,10 +313,9 @@ async fn test_e2e_scenario_ec_hardware_defect_details() {
     let eff_conf = defect.effective_confidence();
     assert!(eff_conf > 0.80);
 
-    // Usage トークン数が 0 より大きいこと、completion_tokens が 0 であること
-    assert!(actual.usage.prompt_tokens > 0);
-    assert_eq!(actual.usage.completion_tokens, 0);
-    assert_eq!(actual.usage.total_tokens, actual.usage.prompt_tokens);
+    // Usage トークン数が 0 より大きいこと、output_tokens が 0 であること
+    assert!(actual.usage.input_tokens > 0);
+    assert_eq!(actual.usage.output_tokens, 0);
 }
 
 /// 実務再現シナリオ B (決済インシデント E-403) の詳細結合検証。

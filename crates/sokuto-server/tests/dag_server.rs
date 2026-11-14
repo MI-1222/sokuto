@@ -543,7 +543,7 @@ async fn test_systemone_transparent_hierarchical_routing_integration() {
     // 確率の合計値がほぼ 1.0 であること
     let sum_prob: f64 = probs.values().sum();
     assert!((sum_prob - 1.0).abs() < 1e-4);
-    assert_eq!(sys1_res.usage.completion_tokens, 0);
+    assert_eq!(sys1_res.usage.output_tokens, 0);
 }
 
 #[tokio::test]
@@ -614,7 +614,7 @@ async fn test_systemone_transparent_hierarchical_routing_fallback_on_unrelated_c
         .get("q_priority")
         .expect("回答が存在すること。");
     assert!(answer.is_choice());
-    assert_eq!(sys1_res.usage.completion_tokens, 0);
+    assert_eq!(sys1_res.usage.output_tokens, 0);
 }
 
 #[tokio::test]

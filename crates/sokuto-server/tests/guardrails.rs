@@ -183,7 +183,7 @@ async fn test_guardrail_sanitization_and_inference_success() {
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let resp: SystemOneResponse = serde_json::from_slice(&bytes).unwrap();
     assert!(resp.answers.contains_key("intent"));
-    assert!(resp.usage.prompt_tokens > 0);
+    assert!(resp.usage.input_tokens > 0);
 }
 
 #[tokio::test]

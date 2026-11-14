@@ -7,7 +7,7 @@ use std::fmt;
 
 use indexmap::IndexMap;
 use serde::de::Deserializer;
-use serde::ser::{SerializeStruct, Serializer};
+use serde::ser::{SerializeMap, SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::contract::model_spec::{
@@ -581,8 +581,13 @@ impl AnswerPayload {
 
 /// 単一の質問に対する判定結果。
 ///
-/// Jev 公式互換のフラット JSON 表現(`choice`, `score`, `noul`, `probabilities`, `confidence`, `gating`)と
-/// 型安全な直和型表現(`AnswerPayload`)を透過的に相互変換する。
+/// Jev 公式互換のフラット JSON 表現(`type`, `choice`, `score`, `noul`, `legend`, `probabilities`,
+/// `confidence`, `gating`)と型安全な直和型表現(`AnswerPayload`)を透過的に相互変換する。
+///
+/// # 備考
+/// Score 型の確率分布は、内部では段階ラベルをキーに保持する。JSON では Jev に合わせ、
+/// `probabilities` のキーを段階の添字 (`"0"`, `"1"`, ...) とし、添字からラベルへの対応を `legend` に出力する。
+/// 逆変換では `legend` を使ってラベルをキーに戻す。`legend` を持たない JSON はキーをそのまま保持する。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
     /// 判定ペイロード(Choice / Score / Noul の直和型)。
@@ -594,13 +599,17 @@ pub struct Answer {
 
 /// OpenAPI 仕様書向け `Answer` フラットスキーマ定義ヘルパー。
 ///
-/// Jev 公式互換のフラット JSON レスポンス表現(`choice`, `score`, `noul`, `probabilities`, `confidence`, `gating`)を
-/// OpenAPI ドキュメントへ正確に反映するための内部スキーマ構造体である。
+/// Jev 公式互換のフラット JSON レスポンス表現(`type`, `choice`, `score`, `noul`, `legend`, `probabilities`,
+/// `confidence`, `gating`)を OpenAPI ドキュメントへ正確に反映するための内部スキーマ構造体である。
 #[cfg(feature = "openapi")]
 #[derive(utoipa::ToSchema)]
 #[schema(as = Answer)]
 #[allow(dead_code)]
 struct AnswerFlatSchema {
+    /// 回答の種別(`choice`, `score`, `noul`)。質問の `type` と一致する。
+    #[schema(rename = "type")]
+    question_type: QuestionType,
+
     /// Choice 型: 採択候補ラベル。
     #[schema(example = "candidate_a")]
     choice: Option<String>,
@@ -613,7 +622,11 @@ struct AnswerFlatSchema {
     #[schema(example = 0.95)]
     noul: Option<f64>,
 
-    /// Choice / Score 型: 候補または各評価段階の確率分布マップ。
+    /// Score 型: 評価段階の添字(`"0"`, `"1"`, ...)から、`criteria` で指定した段階の説明文への対応。
+    legend: Option<IndexMap<String, String>>,
+
+    /// Choice / Score 型: 確率分布マップ。
+    /// キーは、Choice 型では候補ラベル、Score 型では `legend` と同じ評価段階の添字。
     probabilities: Option<IndexMap<String, f64>>,
 
     /// Choice / Score 型: 分布の尖り度に基づく正規化確信度(0.0 <= C <= 1.0)。
@@ -649,12 +662,39 @@ impl utoipa::ToSchema for Answer {
     }
 }
 
+/// Score 型の確率分布を、段階の添字をキーとするマップとして直列化するアダプタ。
+///
+/// `legend` が真の場合は添字からラベルへの対応を、偽の場合は添字から確率値への対応を出力する。
+struct ScoreIndexedMap<'a> {
+    probabilities: &'a IndexMap<String, f64>,
+    legend: bool,
+}
+
+impl Serialize for ScoreIndexedMap<'_> {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut map = serializer.serialize_map(Some(self.probabilities.len()))?;
+        for (index, (label, probability)) in self.probabilities.iter().enumerate() {
+            let key = index.to_string();
+            if self.legend {
+                map.serialize_entry(&key, label)?;
+            } else {
+                map.serialize_entry(&key, probability)?;
+            }
+        }
+        map.end()
+    }
+}
+
 impl Serialize for Answer {
     fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        let mut state = serializer.serialize_struct("Answer", 6)?;
+        let mut state = serializer.serialize_struct("Answer", 7)?;
+        state.serialize_field("type", &self.payload.question_type())?;
         match &self.payload {
             AnswerPayload::Choice {
                 selected,
@@ -671,7 +711,20 @@ impl Serialize for Answer {
                 confidence,
             } => {
                 state.serialize_field("score", value)?;
-                state.serialize_field("probabilities", probabilities)?;
+                state.serialize_field(
+                    "legend",
+                    &ScoreIndexedMap {
+                        probabilities,
+                        legend: true,
+                    },
+                )?;
+                state.serialize_field(
+                    "probabilities",
+                    &ScoreIndexedMap {
+                        probabilities,
+                        legend: false,
+                    },
+                )?;
                 state.serialize_field("confidence", confidence)?;
             }
             AnswerPayload::Noul { probability } => {
@@ -687,6 +740,8 @@ impl Serialize for Answer {
 
 #[derive(Deserialize)]
 struct AnswerFlatHelper {
+    #[serde(default, rename = "type")]
+    question_type: Option<QuestionType>,
     #[serde(default)]
     choice: Option<String>,
     #[serde(default)]
@@ -694,11 +749,29 @@ struct AnswerFlatHelper {
     #[serde(default)]
     noul: Option<f64>,
     #[serde(default)]
+    legend: Option<IndexMap<String, String>>,
+    #[serde(default)]
     probabilities: Option<IndexMap<String, f64>>,
     #[serde(default)]
     confidence: Option<f64>,
     #[serde(default)]
     gating: Option<GatingMetadata>,
+}
+
+/// 添字をキーとする Score 型の確率分布を、`legend` を使ってラベルをキーとする分布へ戻す。
+///
+/// `legend` に無いキーが確率分布に含まれる場合は、そのキーを `Err` で返す。
+fn relabel_score_probabilities(
+    probabilities: IndexMap<String, f64>,
+    legend: &IndexMap<String, String>,
+) -> std::result::Result<IndexMap<String, f64>, String> {
+    probabilities
+        .into_iter()
+        .map(|(key, probability)| match legend.get(&key) {
+            Some(label) => Ok((label.clone(), probability)),
+            None => Err(key),
+        })
+        .collect()
 }
 
 impl<'de> Deserialize<'de> for Answer {
@@ -713,11 +786,23 @@ impl<'de> Deserialize<'de> for Answer {
                 probabilities: helper.probabilities.unwrap_or_default(),
                 confidence: helper.confidence.unwrap_or(0.0),
             },
-            (None, Some(value), None) => AnswerPayload::Score {
-                value,
-                probabilities: helper.probabilities.unwrap_or_default(),
-                confidence: helper.confidence.unwrap_or(0.0),
-            },
+            (None, Some(value), None) => {
+                let probabilities = helper.probabilities.unwrap_or_default();
+                let probabilities = match helper.legend {
+                    Some(ref legend) => relabel_score_probabilities(probabilities, legend)
+                        .map_err(|key| {
+                            serde::de::Error::custom(format!(
+                                "Answer 'probabilities' contains key '{key}' that is missing from 'legend'."
+                            ))
+                        })?,
+                    None => probabilities,
+                };
+                AnswerPayload::Score {
+                    value,
+                    probabilities,
+                    confidence: helper.confidence.unwrap_or(0.0),
+                }
+            }
             (None, None, Some(probability)) => AnswerPayload::Noul { probability },
             (None, None, None) => {
                 return Err(serde::de::Error::custom(
@@ -730,6 +815,15 @@ impl<'de> Deserialize<'de> for Answer {
                 ));
             }
         };
+
+        if let Some(declared) = helper.question_type
+            && declared != payload.question_type()
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Answer 'type' is '{declared}' but the payload is '{actual}'.",
+                actual = payload.question_type()
+            )));
+        }
 
         Ok(Answer {
             payload,
@@ -866,27 +960,26 @@ impl Answer {
 
 /// トークン消費量メタデータ。
 ///
-/// System One モデルは文章生成を行わないため、`completion_tokens` は常に 0 となる。
+/// System One モデルは文章生成を行わないため、`output_tokens` は常に 0 となる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Usage {
     /// 入力コンテキスト(State + Questions)のトークン総数。
-    pub prompt_tokens: usize,
+    pub input_tokens: usize,
 
-    /// 生成完了トークン数(常に 0)。
-    pub completion_tokens: usize,
-
-    /// 処理に要した総トークン数(prompt_tokens と一致)。
-    pub total_tokens: usize,
+    /// 生成トークン数(常に 0)。
+    pub output_tokens: usize,
 }
 
 impl Usage {
     /// 新規 Usage メタデータを生成する。
-    pub fn new(prompt_tokens: usize) -> Self {
+    ///
+    /// # 引数
+    /// - `input_tokens`: 入力コンテキストのトークン総数。
+    pub fn new(input_tokens: usize) -> Self {
         Self {
-            prompt_tokens,
-            completion_tokens: 0,
-            total_tokens: prompt_tokens,
+            input_tokens,
+            output_tokens: 0,
         }
     }
 }
@@ -895,6 +988,9 @@ impl Usage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SystemOneResponse {
+    /// 判定に使用したモデルの名前。
+    pub model: String,
+
     /// 各 question_id に対応する判定結果マップ。
     pub answers: IndexMap<String, Answer>,
 
@@ -908,8 +1004,14 @@ pub struct SystemOneResponse {
 
 impl SystemOneResponse {
     /// 新規レスポンスを生成する。
-    pub fn new(answers: IndexMap<String, Answer>, usage: Usage) -> Self {
+    ///
+    /// # 引数
+    /// - `model`: 判定に使用したモデルの名前。
+    /// - `answers`: 各 question_id に対応する判定結果マップ。
+    /// - `usage`: トークン使用統計情報。
+    pub fn new(model: impl Into<String>, answers: IndexMap<String, Answer>, usage: Usage) -> Self {
         Self {
+            model: model.into(),
             answers,
             usage,
             routing: None,
@@ -1096,6 +1198,70 @@ mod tests {
             crit_dup_desc.validate_choice_map(Some("q")),
             Err(CoreError::DuplicateCriteriaLabel { ref label, .. }) if label == "同じ説明"
         ));
+    }
+
+    #[test]
+    fn test_answer_score_json_の添字キーとラベルの相互変換に成功() {
+        let probs = IndexMap::from([
+            ("低".to_string(), 0.1),
+            ("中".to_string(), 0.3),
+            ("高".to_string(), 0.6),
+        ]);
+        let answer = Answer::score(1.5, probs, 0.7);
+
+        let value = serde_json::to_value(&answer).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "type": "score",
+                "score": 1.5,
+                "legend": {"0": "低", "1": "中", "2": "高"},
+                "probabilities": {"0": 0.1, "1": 0.3, "2": 0.6},
+                "confidence": 0.7,
+            })
+        );
+
+        // legend を使って、内部表現のラベルキーへ戻る。
+        let restored: Answer = serde_json::from_value(value).unwrap();
+        assert_eq!(restored, answer);
+    }
+
+    #[test]
+    fn test_answer_type_と_legend_を持たない_json_の読み込みに成功() {
+        let score: Answer = serde_json::from_value(serde_json::json!({
+            "score": 0.8,
+            "probabilities": {"低": 0.2, "高": 0.8},
+            "confidence": 0.6,
+        }))
+        .unwrap();
+        // legend が無い場合は、キーをそのまま保持する。
+        let keys: Vec<_> = score.probabilities().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["低", "高"]);
+
+        let noul: Answer = serde_json::from_value(serde_json::json!({"noul": 0.9})).unwrap();
+        assert_eq!(noul.as_noul(), Some(0.9));
+        assert_eq!(
+            serde_json::to_value(&noul).unwrap(),
+            serde_json::json!({"type": "noul", "noul": 0.9})
+        );
+    }
+
+    #[test]
+    fn test_answer_type_の不一致と_legend_に無いキーの拒否に成功() {
+        let mismatched = serde_json::from_value::<Answer>(serde_json::json!({
+            "type": "choice",
+            "noul": 0.9,
+        }));
+        assert!(mismatched.unwrap_err().to_string().contains("'type'"));
+
+        let missing_key = serde_json::from_value::<Answer>(serde_json::json!({
+            "type": "score",
+            "score": 0.8,
+            "legend": {"0": "低"},
+            "probabilities": {"0": 0.2, "1": 0.8},
+            "confidence": 0.6,
+        }));
+        assert!(missing_key.unwrap_err().to_string().contains("'legend'"));
     }
 
     #[test]

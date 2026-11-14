@@ -289,7 +289,7 @@ async fn test_state_batch_endpoint() {
 
     assert!(res.answers.contains_key("sentiment"));
     assert!(res.answers.contains_key("factual"));
-    assert!(res.usage.prompt_tokens > 0);
+    assert!(res.usage.input_tokens > 0);
 }
 
 #[tokio::test]

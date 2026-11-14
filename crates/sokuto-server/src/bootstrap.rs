@@ -25,7 +25,7 @@ use crate::cors::{CORS_ALLOWED_ORIGINS_ENV, CorsConfig, CorsConfigError};
 use crate::env::{parse_env_bool, parse_env_value};
 use crate::metrics::setup_metrics_recorder;
 use crate::net::{NetError, resolve_single_socket_addr};
-use crate::state::AppState;
+use crate::state::{AppState, DEFAULT_MODEL_NAME};
 
 /// バインド先ホストの既定値。
 pub const DEFAULT_HOST: &str = "0.0.0.0";
@@ -131,6 +131,8 @@ impl StateCacheConfig {
 pub struct ServerBootstrapConfig {
     /// モデルディレクトリ。`model.onnx` と `tokenizer.json` を必須とする。
     pub model_dir: PathBuf,
+    /// 応答の `model` に返すモデル名。モデルディレクトリのパスとは独立に指定する。
+    pub model_name: String,
     /// バインド先ホスト。IP リテラル (角括弧付き IPv6 を含む) またはホスト名。
     pub host: String,
     /// バインド先ポート。
@@ -153,6 +155,7 @@ impl ServerBootstrapConfig {
     pub fn new(model_dir: impl Into<PathBuf>) -> Self {
         Self {
             model_dir: model_dir.into(),
+            model_name: DEFAULT_MODEL_NAME.to_string(),
             host: DEFAULT_HOST.to_string(),
             port: DEFAULT_PORT,
             session_config: SessionConfig::default(),
@@ -169,6 +172,7 @@ impl ServerBootstrapConfig {
     /// | 環境変数 | 内容 |
     /// | :-- | :-- |
     /// | `SOKUTO_MODEL_DIR` | モデルディレクトリ |
+    /// | `SOKUTO_MODEL_NAME` | 応答の `model` に返すモデル名 (未設定または空白のみの場合は `sokuto`) |
     /// | `SOKUTO_HOST`, `SOKUTO_PORT` | バインド先 |
     /// | `SOKUTO_POOL_SIZE` | セッションプール数 (0 は 1 に補正) |
     /// | `SOKUTO_INTRA_THREADS`, `SOKUTO_INTER_THREADS` | ONNX Runtime のスレッド数 |
@@ -202,6 +206,7 @@ impl ServerBootstrapConfig {
 
         Ok(Self {
             model_dir: PathBuf::from(model_dir),
+            model_name: resolve_model_name(lookup("SOKUTO_MODEL_NAME").as_deref()),
             host: lookup("SOKUTO_HOST").unwrap_or_else(|| DEFAULT_HOST.to_string()),
             port: lookup_parsed(&lookup, "SOKUTO_PORT").unwrap_or(DEFAULT_PORT),
             session_config: session_config_from_lookup(&lookup),
@@ -237,6 +242,19 @@ pub fn preferred_providers_for(provider: ExecutionProvider) -> Vec<ExecutionProv
         ExecutionProvider::CPU => vec![ExecutionProvider::CPU],
         other => vec![other, ExecutionProvider::CPU],
     }
+}
+
+/// 応答の `model` に返すモデル名を決める。
+///
+/// 前後の空白を除いた値を返す。未指定または空白のみの場合は [`DEFAULT_MODEL_NAME`] を返す。
+///
+/// # 引数
+/// - `raw`: 指定されたモデル名。未指定の場合は `None`。
+pub fn resolve_model_name(raw: Option<&str>) -> String {
+    raw.map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(DEFAULT_MODEL_NAME)
+        .to_string()
 }
 
 /// モデルディレクトリと必須成果物 (`model.onnx`, `tokenizer.json`) の存在を検証する。
@@ -323,6 +341,7 @@ impl AppState {
 
         Ok(AppState::new(engine, tokenizer, calib_config)
             .with_cors_config(config.cors_config.clone())
+            .with_model_name(config.model_name.clone())
             .with_gating_config(gating_config)
             .with_auto_hierarchical(config.auto_hierarchical)
             .load_hierarchical_mapping_from_dir(model_dir)
@@ -427,6 +446,7 @@ mod tests {
     fn test_from_lookup_未設定は既定値() {
         let config = ServerBootstrapConfig::from_lookup(lookup_from(&[])).unwrap();
         assert_eq!(config.model_dir, PathBuf::from(DEFAULT_MODEL_DIR));
+        assert_eq!(config.model_name, DEFAULT_MODEL_NAME);
         assert_eq!(config.host, DEFAULT_HOST);
         assert_eq!(config.port, DEFAULT_PORT);
         assert_eq!(
@@ -437,6 +457,22 @@ mod tests {
         assert!(!config.cors_config.is_enabled());
         assert!(!config.auto_hierarchical);
         assert_eq!(config.state_cache, StateCacheConfig::default());
+    }
+
+    #[test]
+    fn test_from_lookup_モデル名の反映と空白のみの値の既定値への補正に成功() {
+        let named = ServerBootstrapConfig::from_lookup(lookup_from(&[
+            ("SOKUTO_MODEL_DIR", "/models/x"),
+            ("SOKUTO_MODEL_NAME", " sokuto-ja-310m-int8 "),
+        ]))
+        .unwrap();
+        // モデルディレクトリのパスは名前に使わない。
+        assert_eq!(named.model_name, "sokuto-ja-310m-int8");
+
+        let blank =
+            ServerBootstrapConfig::from_lookup(lookup_from(&[("SOKUTO_MODEL_NAME", "   ")]))
+                .unwrap();
+        assert_eq!(blank.model_name, DEFAULT_MODEL_NAME);
     }
 
     #[test]

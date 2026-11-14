@@ -205,6 +205,7 @@ fn test_systemone_response_schema_parity() {
     let resp_schema = &spec_json["components"]["schemas"]["SystemOneResponse"];
     let properties = &resp_schema["properties"];
 
+    assert!(properties.get("model").is_some());
     assert!(properties.get("answers").is_some());
     assert!(properties.get("usage").is_some());
 
@@ -214,15 +215,26 @@ fn test_systemone_response_schema_parity() {
         Answer::choice("opt_a", IndexMap::new(), 0.95),
     );
 
-    let resp = SystemOneResponse::new(answers, Usage::new(42));
+    let resp = SystemOneResponse::new("sokuto-test", answers, Usage::new(42));
     let resp_json = serde_json::to_value(&resp).unwrap();
 
     assert!(resp_json["answers"]["q1"].is_object());
     assert_eq!(resp_json["answers"]["q1"]["choice"], "opt_a");
     assert_eq!(resp_json["answers"]["q1"]["confidence"], 0.95);
-    assert_eq!(resp_json["usage"]["prompt_tokens"], 42);
-    assert_eq!(resp_json["usage"]["completion_tokens"], 0);
-    assert_eq!(resp_json["usage"]["total_tokens"], 42);
+    assert_eq!(resp_json["model"], "sokuto-test");
+    assert_eq!(resp_json["answers"]["q1"]["type"], "choice");
+    assert_eq!(
+        resp_json["usage"],
+        serde_json::json!({"input_tokens": 42, "output_tokens": 0})
+    );
+
+    // 実際の usage のキーが、OpenAPI スキーマのプロパティと一致すること。
+    let usage_properties = spec_json["components"]["schemas"]["Usage"]["properties"]
+        .as_object()
+        .expect("Usage スキーマにプロパティが定義されていること。");
+    let mut schema_keys: Vec<_> = usage_properties.keys().map(String::as_str).collect();
+    schema_keys.sort_unstable();
+    assert_eq!(schema_keys, ["input_tokens", "output_tokens"]);
 }
 
 #[test]
@@ -251,9 +263,11 @@ fn test_answer_flat_schema_parity() {
 
     // フラット化された公開フィールド群の存在検証
     let expected_fields = [
+        "type",
         "choice",
         "score",
         "noul",
+        "legend",
         "probabilities",
         "confidence",
         "gating",
@@ -275,8 +289,27 @@ fn test_answer_flat_schema_parity() {
         );
     }
 
-    let score_ans = Answer::score(3.5, IndexMap::new(), 0.85);
+    assert!(
+        answer_schema["required"]
+            .as_array()
+            .is_some_and(|required| required.iter().any(|name| name == "type")),
+        "Answer スキーマで 'type' が必須であること。"
+    );
+
+    let score_ans = Answer::score(
+        3.5,
+        IndexMap::from([("低".to_string(), 0.25), ("高".to_string(), 0.75)]),
+        0.85,
+    );
     let score_val = serde_json::to_value(&score_ans).unwrap();
+    assert_eq!(
+        score_val["legend"],
+        serde_json::json!({"0": "低", "1": "高"})
+    );
+    assert_eq!(
+        score_val["probabilities"],
+        serde_json::json!({"0": 0.25, "1": 0.75})
+    );
     for key in score_val.as_object().unwrap().keys() {
         assert!(
             properties.get(key).is_some(),

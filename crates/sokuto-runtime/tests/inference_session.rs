@@ -175,6 +175,7 @@ fn test_end_to_end_question_inference_and_decision() {
     answers.insert("q_choice_01".to_string(), answer);
 
     let response = SystemOneResponse::new(
+        "sokuto-test",
         answers,
         sokuto_core::schema::Usage::new(tokenized.input_ids.len()),
     );

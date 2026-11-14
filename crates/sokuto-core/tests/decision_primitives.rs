@@ -186,14 +186,32 @@ fn test_evaluate_question_and_systemone_response() {
     answers.insert("is_paid".to_string(), ans_noul);
 
     let usage = Usage::new(128);
-    let response = SystemOneResponse::new(answers, usage);
+    let response = SystemOneResponse::new("sokuto-test", answers, usage);
 
     // JSON シリアライズとスキーマ整合性検証
     let res_json = serde_json::to_value(&response).unwrap();
-    assert_eq!(res_json["usage"]["completion_tokens"], json!(0));
-    assert_eq!(res_json["usage"]["prompt_tokens"], json!(128));
+    assert_eq!(res_json["model"], json!("sokuto-test"));
+    assert_eq!(
+        res_json["usage"],
+        json!({"input_tokens": 128, "output_tokens": 0})
+    );
+    assert_eq!(res_json["answers"]["category"]["type"], json!("choice"));
     assert_eq!(res_json["answers"]["category"]["choice"], json!("bug"));
+    assert_eq!(res_json["answers"]["urgency"]["type"], json!("score"));
     assert!(res_json["answers"]["urgency"]["score"].as_f64().unwrap() > 1.5);
+    // Score の確率分布は段階の添字をキーとし、ラベルは legend に出力される。
+    assert_eq!(
+        res_json["answers"]["urgency"]["legend"],
+        json!({"0": "低", "1": "中", "2": "高"})
+    );
+    let urgency_probs = res_json["answers"]["urgency"]["probabilities"]
+        .as_object()
+        .unwrap();
+    assert_eq!(
+        urgency_probs.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["0", "1", "2"]
+    );
+    assert_eq!(res_json["answers"]["is_paid"]["type"], json!("noul"));
     assert!(res_json["answers"]["is_paid"]["noul"].as_f64().unwrap() > 0.85);
 }
 

@@ -127,25 +127,12 @@ fn evaluate_score_list_with_buf(
     // 順序尺度分散確信度の算出。
     let confidence = normalized_variance_confidence_from_variance(m_observed, var);
 
-    // 確率マップキーの一意性判定(M <= 10 のため HashSet を使わず二重走査でアロケーションゼロ判定)。
-    let is_unique_and_non_empty = list
+    // 呼び出し側の検証でラベルの重複と空文字は拒否済みのため、ラベルをそのままキーにできる。
+    let probabilities = list
         .iter()
-        .enumerate()
-        .all(|(i, label)| !label.is_empty() && list[i + 1..].iter().all(|other| label != other));
-
-    let probabilities = if is_unique_and_non_empty {
-        list.iter()
-            .cloned()
-            .zip(probs_buf.iter().copied())
-            .collect()
-    } else {
-        probs_buf
-            .iter()
-            .copied()
-            .enumerate()
-            .map(|(k, prob)| (k.to_string(), prob))
-            .collect()
-    };
+        .cloned()
+        .zip(probs_buf.iter().copied())
+        .collect();
 
     Ok(Answer::score(score_val, probabilities, confidence))
 }
@@ -158,9 +145,8 @@ fn evaluate_score_list_with_buf(
 /// - 加重平均期待値 $\hat{s} = \sum_{k=0}^{M-1} k \cdot p_k$ を連続値スコアとして算出する。
 /// - 確信度には順序尺度のバイモーダル(両極端割れ)と低分散(隣接割れ)を適切に分離する
 ///   正規化分散確信度 $C_{\text{var}} = 1.0 - \frac{4 \cdot \text{Var}\[S\]}{(M-1)^2}$ を採用する。
-/// - 確率マップのキーには、評価段階ラベルに重複がない場合はそのラベル名を用い、
-///   重複または空文字が存在する場合はインデックス文字列 (`"0"`, `"1"`, ...) を用いる。
-///   $M \le 10$ であるため、重複検査はヒープ確保を行わずにスタック上の二重走査で実施する。
+/// - 確率マップのキーには評価段階ラベルを用いる。ラベルの重複と空文字は検証で拒否する。
+///   JSON へ変換する際は、キーが段階の添字 (`"0"`, `"1"`, ...) に置き換わり、ラベルは `legend` に出力される。
 /// - 同一確率バッファに対する加重平均期待値と事後分散の算出は [`score_moments_iter`] による単一パス走査に集約し、二重走査を排除する。
 ///
 /// # 引数

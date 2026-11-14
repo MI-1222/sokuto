@@ -16,6 +16,7 @@ use sokuto_runtime::hierarchical::mapping::HierarchicalMapping;
 use sokuto_runtime::tokenizer::JevTokenizer;
 
 use crate::cors::CorsConfig;
+use crate::env::read_env_parsed;
 use crate::error::ServerError;
 use crate::guardrails::{GuardrailConfig, GuardrailPipeline};
 
@@ -332,25 +333,13 @@ impl AppState {
                 query_model_path.display()
             );
 
-            let cache_max_bytes = std::env::var("SOKUTO_STATE_CACHE_MAX_BYTES")
-                .ok()
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(512 * 1024 * 1024);
-
-            let cache_ttl_secs = std::env::var("SOKUTO_STATE_CACHE_TTL_SECS")
-                .ok()
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(600);
-
-            let compression_mode = match std::env::var("SOKUTO_STATE_CACHE_COMPRESSION")
-                .unwrap_or_else(|_| "fp16".to_string())
-                .to_lowercase()
-                .as_str()
-            {
-                "none" | "fp32" => CacheCompressionMode::None,
-                "int8" => CacheCompressionMode::Int8Symmetric,
-                _ => CacheCompressionMode::Fp16,
-            };
+            let cache_max_bytes =
+                read_env_parsed::<u64>("SOKUTO_STATE_CACHE_MAX_BYTES").unwrap_or(512 * 1024 * 1024);
+            let cache_ttl_secs =
+                read_env_parsed::<u64>("SOKUTO_STATE_CACHE_TTL_SECS").unwrap_or(600);
+            let compression_mode =
+                read_env_parsed::<CacheCompressionMode>("SOKUTO_STATE_CACHE_COMPRESSION")
+                    .unwrap_or(CacheCompressionMode::Fp16);
 
             let cache_manager = Arc::new(StateCacheManager::new(
                 cache_max_bytes,

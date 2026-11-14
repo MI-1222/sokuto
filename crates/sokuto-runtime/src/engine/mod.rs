@@ -16,7 +16,7 @@ pub use batch::{BatchInferenceOptions, BatchScratchpad, DEFAULT_MAX_BATCH_CHUNK_
 pub use cache::{
     AlignedBuffer64, CacheCompressionMode, CachedStateFeatures, CachedTensorPayload,
     DEFAULT_DUAL_MAX_BATCH_CHUNK_SIZE, DualSessionEngine, StateCacheManager, StateHash,
-    is_aligned_64,
+    UnknownCacheCompressionModeError, is_aligned_64,
 };
 pub use coarse::{
     CandidateEmbeddingCache, CoarseScorer, CoarseToFineConfig, DEFAULT_COARSE_THRESHOLD,

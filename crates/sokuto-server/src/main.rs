@@ -4,13 +4,13 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::Arc;
 
 use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_runtime::engine::{InferenceEngine, SessionConfig};
 use sokuto_runtime::tokenizer::JevTokenizer;
 use sokuto_server::cors::{CORS_ALLOWED_ORIGINS_ENV, CorsConfig};
+use sokuto_server::env::{parse_env_value, read_env_parsed};
 use sokuto_server::metrics::setup_metrics_recorder;
 use sokuto_server::state::AppState;
 
@@ -19,33 +19,6 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// セッションプール数の既定値。
 const DEFAULT_POOL_SIZE: usize = 2;
-
-/// 環境変数の文字列を `T` として解釈する。
-///
-/// 未設定の場合は `None` を返す。解釈できない値が指定された場合は、
-/// 設定ミスに気づけるよう警告ログを出力したうえで `None` を返す。
-/// 呼び出し側は `None` を既定値へのフォールバックとして扱う。
-///
-/// # 引数
-/// - `name`: 環境変数名。警告ログに使用する。
-/// - `raw`: 環境変数の値。未設定の場合は `None`。
-fn parse_env_value<T: FromStr>(name: &str, raw: Option<&str>) -> Option<T> {
-    let raw = raw?;
-    match raw.parse::<T>() {
-        Ok(value) => Some(value),
-        Err(_) => {
-            tracing::warn!("環境変数 {name} の値 `{raw}` を解釈できないため、既定値を使用します。");
-            None
-        }
-    }
-}
-
-/// 環境変数 `name` を読み取り、`T` として解釈する。
-///
-/// 解釈の挙動は [`parse_env_value`] に従う。
-fn read_env_parsed<T: FromStr>(name: &str) -> Option<T> {
-    parse_env_value(name, std::env::var(name).ok().as_deref())
-}
 
 /// 環境変数 `SOKUTO_POOL_SIZE` の文字列からセッションプール数を決定する。
 ///
@@ -186,21 +159,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_parse_env_value_未設定と不正値はnone() {
-        assert_eq!(parse_env_value::<u16>("SOKUTO_PORT", None), None);
-        assert_eq!(parse_env_value::<u16>("SOKUTO_PORT", Some("abc")), None);
-        assert_eq!(parse_env_value::<u16>("SOKUTO_PORT", Some("70000")), None);
-    }
-
-    #[test]
-    fn test_parse_env_value_正常値の解釈に成功() {
-        assert_eq!(
-            parse_env_value::<u16>("SOKUTO_PORT", Some("8080")),
-            Some(8080)
-        );
-    }
 
     #[test]
     fn test_resolve_pool_size_未設定は既定値() {

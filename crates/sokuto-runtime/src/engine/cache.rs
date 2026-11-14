@@ -13,6 +13,7 @@ use std::num::NonZeroUsize;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::ptr::NonNull;
+use std::str::FromStr;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -237,6 +238,30 @@ pub enum CacheCompressionMode {
     Fp16,
     /// トークン単位対称 `INT8` 量子化（75%の容量削減、誤差 <= 8e-4）。
     Int8Symmetric,
+}
+
+/// 未知のキャッシュ圧縮モード文字列を表すエラー。
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("未知のキャッシュ圧縮モード: {0} (none, fp32, fp16, int8 のいずれかを指定)")]
+pub struct UnknownCacheCompressionModeError(
+    /// 解釈に失敗した文字列。
+    pub String,
+);
+
+impl FromStr for CacheCompressionMode {
+    type Err = UnknownCacheCompressionModeError;
+
+    /// 設定文字列を [`CacheCompressionMode`] へ変換する。
+    ///
+    /// 大文字小文字は区別しない。受理する値は `none` / `fp32` (圧縮なし)、`fp16`、`int8` である。
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "none" | "fp32" => Ok(Self::None),
+            "fp16" => Ok(Self::Fp16),
+            "int8" => Ok(Self::Int8Symmetric),
+            _ => Err(UnknownCacheCompressionModeError(s.to_string())),
+        }
+    }
 }
 
 /// `f32` スライスを `half::f16` へ圧縮する。
@@ -1787,6 +1812,27 @@ impl DualSessionEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_cache_compression_mode_from_str_受理値と大文字小文字() {
+        for (raw, expected) in [
+            ("none", CacheCompressionMode::None),
+            ("fp32", CacheCompressionMode::None),
+            ("FP16", CacheCompressionMode::Fp16),
+            ("Int8", CacheCompressionMode::Int8Symmetric),
+        ] {
+            assert_eq!(raw.parse::<CacheCompressionMode>(), Ok(expected), "{raw}");
+        }
+    }
+
+    #[test]
+    fn test_cache_compression_mode_from_str_不正値はエラー() {
+        assert_eq!(
+            "fp61".parse::<CacheCompressionMode>(),
+            Err(UnknownCacheCompressionModeError("fp61".to_string()))
+        );
+        assert!("".parse::<CacheCompressionMode>().is_err());
+    }
 
     #[test]
     fn test_state_hash_formatting_and_parsing() {

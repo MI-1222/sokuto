@@ -89,6 +89,8 @@ Web UI 上で全エンドポイントの仕様確認やテストリクエスト�
 | `inference_engine_error`    | `internal_server_error` | ONNX Runtime の推論実行中にエラーが発生。                                  |
 | `internal_server_error`     | `internal_server_error` | サーバー内部の不整合・スレッド異常が発生。                                 |
 
+`internal_server_error` 型(HTTP 500 系)の `message` には、モデルのパスや ONNX Runtime の内部情報が漏れないよう、汎用文言のみを返します。詳細はサーバーログ(`tracing` の `ERROR` レベル)に記録されます。
+
 ## 6. OpenAPI 仕様書と Swagger UI
 
 `sokuto` は、`utoipa` クレートを通じて OpenAPI 3.1 仕様書をバイナリコンパイル時に自動生成します。

@@ -45,7 +45,27 @@ impl ErrorResponse {
     }
 }
 
+/// 推論エンジン障害時にクライアントへ返す汎用文言。
+const MESSAGE_INFERENCE_ENGINE: &str =
+    "推論エンジンでエラーが発生しました。詳細はサーバーログを参照してください。";
+/// DAG の推論エンジン障害時にクライアントへ返す汎用文言。
+const MESSAGE_DAG_INFERENCE_ENGINE: &str =
+    "DAG 推論エンジンでエラーが発生しました。詳細はサーバーログを参照してください。";
+/// DAG の実行失敗時にクライアントへ返す汎用文言。
+const MESSAGE_DAG_EXECUTION_FAILED: &str =
+    "DAG の実行に失敗しました。詳細はサーバーログを参照してください。";
+/// サーバー設定不正時にクライアントへ返す汎用文言。
+const MESSAGE_INVALID_CONFIG: &str =
+    "サーバー設定が不正です。詳細はサーバーログを参照してください。";
+/// サーバー内部エラー時にクライアントへ返す汎用文言。
+const MESSAGE_INTERNAL: &str =
+    "サーバー内部でエラーが発生しました。詳細はサーバーログを参照してください。";
+
 /// サーバー内部で発生する各種エラーの統括型。
+///
+/// 500 系に対応するバリアント(`Runtime`、`Dag` の実行系、`InvalidConfig`、`Internal`)は、
+/// モデルのパスや ONNX Runtime の内部情報を含みうるため、HTTP レスポンスには汎用文言のみを返す。
+/// 詳細は `tracing::error!` でサーバーログへ記録する。
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
     /// 不正なリクエスト構文またはパラメータ。
@@ -143,7 +163,7 @@ impl IntoResponse for ServerError {
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "internal_server_error",
                     "inference_engine_error",
-                    format!("推論エンジンでエラーが発生しました: {runtime_err}"),
+                    MESSAGE_INFERENCE_ENGINE.to_string(),
                 )
             }
             ServerError::Dag(dag_err) => {
@@ -179,7 +199,7 @@ impl IntoResponse for ServerError {
                             StatusCode::INTERNAL_SERVER_ERROR,
                             "internal_server_error",
                             "inference_engine_error",
-                            format!("DAG 推論エンジンでエラーが発生しました: {r}"),
+                            MESSAGE_DAG_INFERENCE_ENGINE.to_string(),
                         )
                     }
                     DagError::ExecutionFailed(msg) => {
@@ -188,7 +208,7 @@ impl IntoResponse for ServerError {
                             StatusCode::INTERNAL_SERVER_ERROR,
                             "internal_server_error",
                             "dag_execution_failed",
-                            msg,
+                            MESSAGE_DAG_EXECUTION_FAILED.to_string(),
                         )
                     }
                 }
@@ -214,7 +234,7 @@ impl IntoResponse for ServerError {
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "internal_server_error",
                     "invalid_server_config",
-                    msg,
+                    MESSAGE_INVALID_CONFIG.to_string(),
                 )
             }
             ServerError::Internal(msg) => {
@@ -223,12 +243,91 @@ impl IntoResponse for ServerError {
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "internal_server_error",
                     "internal_server_error",
-                    msg,
+                    MESSAGE_INTERNAL.to_string(),
                 )
             }
         };
 
         let body = ErrorResponse::new(message, error_type, code);
         (status, axum::Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sokuto_runtime::dag::DagError;
+
+    /// エラーを `IntoResponse` に通し、ステータスコードと `ErrorResponse` を取り出す。
+    async fn render(error: ServerError) -> (StatusCode, ErrorResponse) {
+        let response = error.into_response();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("本文の読み出しに失敗。");
+        let body = serde_json::from_slice(&bytes).expect("ErrorResponse の解釈に失敗。");
+        (status, body)
+    }
+
+    /// 内部情報として漏れてはならない秘匿文字列。
+    const SECRET: &str = "/secret/models/internal-path.onnx";
+
+    #[tokio::test]
+    async fn runtime_error_hides_internal_detail() {
+        let (status, body) = render(ServerError::Runtime(RuntimeError::OrtConfig(
+            SECRET.to_string(),
+        )))
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body.error.code, "inference_engine_error");
+        assert_eq!(body.error.message, MESSAGE_INFERENCE_ENGINE);
+        assert!(!body.error.message.contains(SECRET));
+    }
+
+    #[tokio::test]
+    async fn dag_runtime_error_hides_internal_detail() {
+        let runtime_err = RuntimeError::OrtConfig(SECRET.to_string());
+        let (status, body) = render(ServerError::Dag(DagError::Runtime(runtime_err))).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body.error.code, "inference_engine_error");
+        assert_eq!(body.error.message, MESSAGE_DAG_INFERENCE_ENGINE);
+        assert!(!body.error.message.contains(SECRET));
+    }
+
+    #[tokio::test]
+    async fn dag_execution_failed_hides_internal_detail() {
+        let (status, body) = render(ServerError::Dag(DagError::ExecutionFailed(
+            SECRET.to_string(),
+        )))
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body.error.code, "dag_execution_failed");
+        assert_eq!(body.error.message, MESSAGE_DAG_EXECUTION_FAILED);
+        assert!(!body.error.message.contains(SECRET));
+    }
+
+    #[tokio::test]
+    async fn invalid_config_hides_internal_detail() {
+        let (status, body) = render(ServerError::InvalidConfig(SECRET.to_string())).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body.error.code, "invalid_server_config");
+        assert_eq!(body.error.message, MESSAGE_INVALID_CONFIG);
+        assert!(!body.error.message.contains(SECRET));
+    }
+
+    #[tokio::test]
+    async fn internal_error_hides_internal_detail() {
+        let (status, body) = render(ServerError::Internal(SECRET.to_string())).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body.error.code, "internal_server_error");
+        assert_eq!(body.error.message, MESSAGE_INTERNAL);
+        assert!(!body.error.message.contains(SECRET));
+    }
+
+    #[tokio::test]
+    async fn client_errors_keep_detail() {
+        let (status, body) = render(ServerError::BadRequest("詳細メッセージ。".to_string())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body.error.message, "詳細メッセージ。");
     }
 }

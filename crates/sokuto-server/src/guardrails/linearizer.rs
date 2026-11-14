@@ -4,6 +4,8 @@
 
 use serde_json::Value;
 
+use crate::state_text::StateValueExt;
+
 /// JSON 線形化の設定構造体。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinearizerConfig {
@@ -24,6 +26,9 @@ impl Default for LinearizerConfig {
 
 /// 構造化 JSON (`Object` / `Array` または JSON 文字列) を階層パス付き行形式へ決定論的に線形化する。
 ///
+/// JSON 文字列はこの関数内でパースする。算術集計などと同じパース結果を共有したい場合は、
+/// `StateValueExt::as_structured_state` で 1 回だけパースして `linearize_structured_value` を用いる。
+///
 /// # 引数
 /// - `val`: 対象となる JSON 値参照。
 /// - `config`: 線形化設定。
@@ -34,23 +39,22 @@ pub fn linearize_state_value(val: &Value, config: &LinearizerConfig) -> Option<S
     if !config.enabled {
         return None;
     }
+    let target = val.as_structured_state()?;
+    linearize_structured_value(&target, config)
+}
 
-    let parsed_owned: Value;
-    let target = match val {
-        Value::Object(_) | Value::Array(_) => val,
-        Value::String(s) => {
-            let trimmed = s.trim();
-            if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
-                return None;
-            }
-            parsed_owned = serde_json::from_str(trimmed).ok()?;
-            if !(parsed_owned.is_object() || parsed_owned.is_array()) {
-                return None;
-            }
-            &parsed_owned
-        }
-        _ => return None,
-    };
+/// パース済みの構造化 JSON (`Object` / `Array`) を階層パス付き行形式へ決定論的に線形化する。
+///
+/// # 引数
+/// - `target`: `StateValueExt::as_structured_state` 等で得たオブジェクトまたは配列。
+/// - `config`: 線形化設定。
+///
+/// # 戻り値
+/// 線形化された行テキスト (無効設定時や出力行が無い場合は `None`)。
+pub fn linearize_structured_value(target: &Value, config: &LinearizerConfig) -> Option<String> {
+    if !config.enabled {
+        return None;
+    }
 
     let mut lines = Vec::new();
     flatten_json(target, "", 0, config.max_depth, &mut lines);

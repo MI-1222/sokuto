@@ -3,9 +3,9 @@
 //! 小規模エンコーダーモデルが原理的に苦手とする厳密な四則演算 (金額合算など) や
 //! 配列要素のカウントを前処理で決定論的に代行し、State 末尾に集計メタデータを透過付加する。
 
-use std::borrow::Cow;
-
 use serde_json::Value;
+
+use crate::state_text::StateValueExt;
 
 /// 算術事前集計設定構造体。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +142,9 @@ fn inspect_and_aggregate(val: &Value, target_keys: &[String]) -> Option<DerivedS
 
 /// State 文字列および JSON Value を検査し、事前集計サマリーブロックを生成する。
 ///
+/// JSON 文字列はこの関数内でパースする。線形化などと同じパース結果を共有したい場合は、
+/// `StateValueExt::as_structured_state` で 1 回だけパースして `compute_arithmetic_summary_for_structured` を用いる。
+///
 /// # 引数
 /// - `state_val`: リクエストの State (`serde_json::Value`)。
 /// - `config`: 算術設定。
@@ -152,14 +155,27 @@ pub fn compute_arithmetic_summary(state_val: &Value, config: &ArithmeticConfig) 
     if !config.enable_aggregation {
         return None;
     }
+    let target = state_val.as_structured_state()?;
+    compute_arithmetic_summary_for_structured(&target, config)
+}
 
-    // 文字列の場合のみ JSON パースを試行し、構造化 State は複製せず借用する。
-    let target_val: Cow<'_, Value> = match state_val {
-        Value::String(s) => Cow::Owned(serde_json::from_str(s).ok()?),
-        other => Cow::Borrowed(other),
-    };
+/// パース済みの構造化 JSON (`Object` / `Array`) から事前集計サマリーブロックを生成する。
+///
+/// # 引数
+/// - `target_val`: `StateValueExt::as_structured_state` 等で得たオブジェクトまたは配列。
+/// - `config`: 算術設定。
+///
+/// # 戻り値
+/// 集計可能な項目が存在した場合は `[Derived Stats: ...]` の注記文字列を返却する。
+pub fn compute_arithmetic_summary_for_structured(
+    target_val: &Value,
+    config: &ArithmeticConfig,
+) -> Option<String> {
+    if !config.enable_aggregation {
+        return None;
+    }
 
-    let summary = inspect_and_aggregate(&target_val, &config.target_numeric_keys)?;
+    let summary = inspect_and_aggregate(target_val, &config.target_numeric_keys)?;
 
     let mut parts = Vec::new();
 

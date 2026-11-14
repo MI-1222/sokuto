@@ -35,7 +35,7 @@ use sokuto_core::schema::{Answer, Criteria, Question, QuestionType, SystemOneReq
 use sokuto_runtime::dag::schema::{DagDefinition, DagNode};
 
 use crate::error::ServerError;
-use crate::guardrails::arithmetic::{ArithmeticConfig, compute_arithmetic_summary};
+use crate::guardrails::arithmetic::{ArithmeticConfig, compute_arithmetic_summary_for_structured};
 pub use crate::guardrails::attention::{
     ATTN_MASK_ALLOW, ATTN_MASK_BLOCK, AttentionIsolationConfig, SegmentType,
     build_flat_attention_mask, build_segment_isolated_attention_mask,
@@ -46,7 +46,9 @@ pub use crate::guardrails::fast_fail::{
     FastFailConfig, FastFailScanner, GuardrailAction, GuardrailViolation,
 };
 use crate::guardrails::limits::{LimitsConfig, validate_limits, validate_limits_core};
-pub use crate::guardrails::linearizer::{LinearizerConfig, linearize_state_value};
+pub use crate::guardrails::linearizer::{
+    LinearizerConfig, linearize_state_value, linearize_structured_value,
+};
 pub use crate::guardrails::multitask::{
     MARKER_INJECTION, MARKER_PII, MARKER_TOXICITY, MultiTaskScanResult, MultiTaskScannerConfig,
     build_multitask_prompt, compute_free_energy, evaluate_multitask_logits, sigmoid,
@@ -359,17 +361,29 @@ impl GuardrailPipeline {
             return Ok(());
         }
 
+        // 構造化 JSON は線形化と算術集計で共有するため、パースを 1 回に集約する。
+        let structured =
+            if self.config.linearizer.enabled || self.config.arithmetic.enable_aggregation {
+                state.as_structured_state()
+            } else {
+                None
+            };
+
         // 算術集計サマリーの事前計算 (元の Value から集計)
-        let arithmetic_summary = compute_arithmetic_summary(state, &self.config.arithmetic);
+        let arithmetic_summary = structured.as_deref().and_then(|target| {
+            compute_arithmetic_summary_for_structured(target, &self.config.arithmetic)
+        });
 
         // 正規化後に確定する本文。`None` は `state` の文字列を無変更で再利用することを表す。
         let normalized: Option<String> = {
             // 構造化 JSON の線形化 (または通常文字列展開)
-            let raw_state: Cow<'_, str> =
-                match linearize_state_value(state, &self.config.linearizer) {
-                    Some(linearized) => Cow::Owned(linearized),
-                    None => state.as_state_text(),
-                };
+            let linearized = structured
+                .as_deref()
+                .and_then(|target| linearize_structured_value(target, &self.config.linearizer));
+            let raw_state: Cow<'_, str> = match linearized {
+                Some(linearized) => Cow::Owned(linearized),
+                None => state.as_state_text(),
+            };
 
             // 展開後の全文を走査する (構造化 State のキー・値の双方が対象)。
             if let Err(violation) = self.fast_fail_scanner.scan(&raw_state) {
@@ -1397,5 +1411,39 @@ mod tests {
                 ("c", "そのまま2")
             ]
         );
+    }
+
+    #[test]
+    fn test_pipeline_json_string_state_is_linearized_and_aggregated() {
+        let mut config = GuardrailConfig::default();
+        config.temporal.attach_reference_time = false;
+        let pipeline = GuardrailPipeline::new(config);
+
+        let mut req = SystemOneRequest::new(
+            json!(r#"{"items": [{"amount": 1}, {"amount": 2}]}"#),
+            IndexMap::new(),
+        );
+        let report = pipeline.process(&mut req, None).unwrap();
+
+        let state = req.state.as_str().unwrap();
+        assert!(state.contains("- items[0].amount: 1"));
+        assert!(state.contains("total_amount=3"));
+        assert!(report.added_arithmetic_summary);
+    }
+
+    #[test]
+    fn test_pipeline_json_string_state_without_linearizer_still_aggregates() {
+        let mut config = GuardrailConfig::default();
+        config.temporal.attach_reference_time = false;
+        config.linearizer.enabled = false;
+        let pipeline = GuardrailPipeline::new(config);
+
+        let raw = r#"{"items":[{"amount":5}]}"#;
+        let mut req = SystemOneRequest::new(json!(raw), IndexMap::new());
+        pipeline.process(&mut req, None).unwrap();
+
+        let state = req.state.as_str().unwrap();
+        assert!(state.starts_with(raw));
+        assert!(state.contains("total_amount=5"));
     }
 }

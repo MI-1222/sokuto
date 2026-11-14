@@ -40,6 +40,13 @@ pub trait StateValueExt {
     /// 構造化 JSON も文字列を生成せず、シリアライズ結果を数えるだけでヒープ確保を行わない。
     /// 長さの検証や見積もりのみが目的で、本文を必要としない場面で用いる。
     fn state_text_len(&self) -> (usize, usize);
+
+    /// State を構造化 JSON (`Object` / `Array`) として取り出す。
+    ///
+    /// `Object` / `Array` は借用する。JSON 文字列は先頭(空白除去後)が `{` か `[` の場合のみパースし、
+    /// オブジェクトまたは配列として解釈できたときに限り所有値で返す。
+    /// 線形化と算術集計が同一のパース結果を共有できるよう、パースはここに集約する。
+    fn as_structured_state(&self) -> Option<Cow<'_, Value>>;
 }
 
 impl StateValueExt for Value {
@@ -64,6 +71,21 @@ impl StateValueExt for Value {
             Value::Null => true,
             Value::String(s) => s.trim().is_empty(),
             _ => false,
+        }
+    }
+
+    fn as_structured_state(&self) -> Option<Cow<'_, Value>> {
+        match self {
+            Value::Object(_) | Value::Array(_) => Some(Cow::Borrowed(self)),
+            Value::String(s) => {
+                let trimmed = s.trim();
+                if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
+                    return None;
+                }
+                let parsed: Value = serde_json::from_str(trimmed).ok()?;
+                (parsed.is_object() || parsed.is_array()).then_some(Cow::Owned(parsed))
+            }
+            _ => None,
         }
     }
 
@@ -190,6 +212,27 @@ mod tests {
                 "文字数とバイト数の算出が文字列化結果と不一致: {value}"
             );
         }
+    }
+
+    #[test]
+    fn test_as_structured_state() {
+        let object = json!({"a": 1});
+        assert!(matches!(
+            object.as_structured_state(),
+            Some(Cow::Borrowed(_))
+        ));
+
+        let from_string = json!("  {\"a\": [1, 2]}  ");
+        let parsed = from_string.as_structured_state().unwrap();
+        assert!(matches!(parsed, Cow::Owned(_)));
+        assert_eq!(*parsed, json!({"a": [1, 2]}));
+
+        assert!(json!("[1, 2]").as_structured_state().is_some());
+        assert!(json!("通常の文章。").as_structured_state().is_none());
+        assert!(json!("{壊れた JSON").as_structured_state().is_none());
+        assert!(json!("123").as_structured_state().is_none());
+        assert!(json!(123).as_structured_state().is_none());
+        assert!(Value::Null.as_structured_state().is_none());
     }
 
     #[test]

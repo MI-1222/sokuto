@@ -50,26 +50,66 @@ impl fmt::Display for QuestionType {
 pub enum Criteria {
     /// Choice 型向け: 候補識別子(キー)と説明文(値)の順序付きマップ。
     ///
-    /// 説明文は省略できる。`null` は空文字として保持し、説明が無い候補は識別子だけで解釈される。
+    /// 説明文には、文字列、オブジェクト、配列、`null` を指定できる。
+    /// オブジェクトと配列は、キーを辞書順に整列した JSON 文字列に直して保持する。
+    /// `null` は空文字として保持し、説明が無い候補は識別子だけで解釈される。
     #[serde(deserialize_with = "deserialize_choice_map")]
-    #[cfg_attr(feature = "openapi", schema(value_type = std::collections::HashMap<String, Option<String>>))]
+    #[cfg_attr(feature = "openapi", schema(value_type = std::collections::HashMap<String, Object>))]
     Map(IndexMap<String, String>),
     /// Score 型向け: 順序付けられた評価段階基準の配列(2〜10段階)。
     List(Vec<String>),
 }
 
-/// Choice 型の候補マップを読み込む。説明文の `null` は空文字へ置き換える。
+/// 自然言語の入力として受け付ける JSON 値を、プロンプトに埋め込む文字列へ直す。
+///
+/// 文字列はそのまま返し、オブジェクトと配列は JSON 文字列に直す。
+/// `null` は空文字とする。数値と真偽値は受け付けない。
+fn text_from_value(value: serde_json::Value) -> std::result::Result<String, String> {
+    match value {
+        serde_json::Value::String(text) => Ok(text),
+        serde_json::Value::Null => Ok(String::new()),
+        other @ (serde_json::Value::Object(_) | serde_json::Value::Array(_)) => {
+            Ok(other.to_string())
+        }
+        other => Err(format!(
+            "文字列、オブジェクト、配列のいずれかが必要ですが、{other} が指定されました。"
+        )),
+    }
+}
+
+/// `Question::instructions` を読み込む。オブジェクトと配列は JSON 文字列に直す。
+///
+/// `null` は指示文の欠落であるため受け付けない。
+fn deserialize_instructions<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom(
+            "instructions に null は指定できません。",
+        ));
+    }
+    text_from_value(value).map_err(serde::de::Error::custom)
+}
+
+/// Choice 型の候補マップを読み込む。
+///
+/// 説明文のオブジェクトと配列は JSON 文字列に直し、`null` は空文字に直す。
 fn deserialize_choice_map<'de, D>(
     deserializer: D,
 ) -> std::result::Result<IndexMap<String, String>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let raw = IndexMap::<String, Option<String>>::deserialize(deserializer)?;
-    Ok(raw
-        .into_iter()
-        .map(|(key, description)| (key, description.unwrap_or_default()))
-        .collect())
+    let raw = IndexMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    raw.into_iter()
+        .map(|(key, value)| {
+            text_from_value(value)
+                .map(|text| (key, text))
+                .map_err(serde::de::Error::custom)
+        })
+        .collect()
 }
 
 /// Choice 型の候補を、モデルへ渡す説明として解決する。
@@ -255,6 +295,12 @@ pub struct Question {
     pub question_type: QuestionType,
 
     /// 評価内容に関する自然言語の指示文。
+    ///
+    /// 文字列のほか、質問と参照データを別々のフィールドに持つオブジェクトや配列を指定できる。
+    /// オブジェクトと配列は JSON 文字列に直して保持する。オブジェクトのキーは辞書順に整列され、
+    /// 再シリアライズでは文字列で出力される。
+    #[serde(deserialize_with = "deserialize_instructions")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
     pub instructions: String,
 
     /// 型依存の評価基準(Choice 時は Map、Score 時は List、Noul 時は省略可能)。
@@ -1238,6 +1284,53 @@ mod tests {
         assert_eq!(map["a"], "");
         assert_eq!(map["b"], "説明B");
         assert_eq!(map["c"], "");
+    }
+
+    #[test]
+    fn test_criteria_map_の説明文がオブジェクトと配列の場合はjson文字列として読み込みに成功() {
+        let criteria: Criteria =
+            serde_json::from_str(r#"{"a": {"対象": "解約"}, "b": ["x", 1], "c": "説明C"}"#)
+                .unwrap();
+        let map = criteria.validate_choice_map(None).unwrap();
+        assert_eq!(map["a"], r#"{"対象":"解約"}"#);
+        assert_eq!(map["b"], r#"["x",1]"#);
+        assert_eq!(map["c"], "説明C");
+    }
+
+    #[test]
+    fn test_criteria_map_の説明文が数値と真偽値の場合は読み込みに失敗() {
+        assert!(serde_json::from_str::<Criteria>(r#"{"a": 1, "b": "説明B"}"#).is_err());
+        assert!(serde_json::from_str::<Criteria>(r#"{"a": true, "b": "説明B"}"#).is_err());
+    }
+
+    #[test]
+    fn test_question_instructions_の読み込み() {
+        let text: Question =
+            serde_json::from_str(r#"{"type": "noul", "instructions": "解約するか。"}"#).unwrap();
+        assert_eq!(text.instructions, "解約するか。");
+
+        let object: Question = serde_json::from_str(
+            r#"{"type": "noul", "instructions": {"question": "解約するか。", "plan": "A"}}"#,
+        )
+        .unwrap();
+        // オブジェクトのキーは辞書順に整列される。
+        assert_eq!(
+            object.instructions,
+            r#"{"plan":"A","question":"解約するか。"}"#
+        );
+
+        let array: Question =
+            serde_json::from_str(r#"{"type": "noul", "instructions": ["解約するか。", 1]}"#)
+                .unwrap();
+        assert_eq!(array.instructions, r#"["解約するか。",1]"#);
+
+        for invalid in ["null", "1", "true"] {
+            let json = format!(r#"{{"type": "noul", "instructions": {invalid}}}"#);
+            assert!(
+                serde_json::from_str::<Question>(&json).is_err(),
+                "instructions: {invalid}"
+            );
+        }
     }
 
     #[test]

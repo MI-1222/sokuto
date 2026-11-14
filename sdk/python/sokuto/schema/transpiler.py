@@ -78,6 +78,7 @@ class SchemaTranspiler:
         self.prefix = prefix if prefix is not None else model_cls.__name__
         self._field_meta_types: dict[str, bool] = {}  # field_name -> is_uncertain
         self._field_base_types: dict[str, Any] = {}  # field_name -> base_type
+        self._score_offsets: dict[str, int] = {}  # field_name -> Score 型の下限値 (ge)
         self._compiled_questions: dict[str, dict[str, Any]] = self._compile_questions()
 
     @property
@@ -318,6 +319,9 @@ class SchemaTranspiler:
         if not criteria:
             criteria = [f"Grade {step}" for step in range(ge, le + 1)]
 
+        # サーバーの score は 0 起点の期待値のため、復元時に下限値 ge を加えて元の範囲へ戻す。
+        self._score_offsets[name] = ge
+
         return {
             "type": "score",
             "instructions": instructions,
@@ -389,7 +393,8 @@ class SchemaTranspiler:
                         with contextlib.suppress(ValueError):
                             val = base_type(val)
             elif ans.get("score") is not None:
-                val = round(ans["score"])
+                # score は段階の添字 (0 起点) で返るため、フィールドの下限値を加えて元の範囲へ戻す。
+                val = round(ans["score"]) + self._score_offsets.get(field_name, 0)
             elif ans.get("noul") is not None:
                 val = bool(ans["noul"] >= 0.5)
             else:

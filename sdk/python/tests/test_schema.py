@@ -265,7 +265,7 @@ def test_dag_synthesizer_deserialize_dag_response() -> None:
             },
             "node_approved": {
                 "node_id": "node_approved",
-                "answer": {"type": "score", "score": 4.0, "confidence": 0.90},
+                "answer": {"type": "score", "score": 3.0, "confidence": 0.90},
             },
         },
     }
@@ -343,7 +343,7 @@ def test_deserialize_simple_decision() -> None:
             },
             "test.risk_level": {
                 "type": "score",
-                "score": 4.12,
+                "score": 3.12,  # 0 起点の期待値。ge=1 のため round(3.12) + 1 = 4
                 "confidence": 0.85,
             },
             "test.action": {
@@ -360,6 +360,37 @@ def test_deserialize_simple_decision() -> None:
     assert result.priority == PriorityEnum.HIGH
     assert result.risk_level == 4
     assert result.action == "approve"
+
+
+def test_deserialize_score_adds_lower_bound_to_zero_based_score() -> None:
+    """サーバーの 0 起点の score に、フィールドの下限値 ge を加えて元の範囲へ戻すことを検証する。"""
+
+    class ScoreRanges(BaseModel):
+        from_zero: Annotated[int, Field(ge=0, le=3, description="0 起点の評価。")]
+        from_one: Annotated[int, Field(ge=1, le=5, description="1 起点の評価。")]
+        from_ten: Annotated[int, Field(ge=10, le=12, description="10 起点の評価。")]
+
+    template = compile_schema(ScoreRanges, prefix="r")
+
+    def deserialize(scores: tuple[float, float, float]) -> ScoreRanges:
+        return template.deserialize(
+            {
+                "answers": {
+                    f"r.{name}": {"type": "score", "score": score, "confidence": 0.9}
+                    for name, score in zip(
+                        ("from_zero", "from_one", "from_ten"), scores, strict=True
+                    )
+                }
+            }
+        )
+
+    # 最小の段階 (添字 0) は、各フィールドの下限値になる。
+    lowest = deserialize((0.0, 0.0, 0.0))
+    assert (lowest.from_zero, lowest.from_one, lowest.from_ten) == (0, 1, 10)
+
+    # 最大の段階 (添字 = 段階数 - 1) は、各フィールドの上限値になる。
+    highest = deserialize((3.0, 4.0, 2.0))
+    assert (highest.from_zero, highest.from_one, highest.from_ten) == (3, 5, 12)
 
 
 def test_deserialize_score_probabilities_restores_labels_from_legend() -> None:
@@ -433,7 +464,7 @@ def test_deserialize_uncertain_decision() -> None:
             },
             "unc.severity": {
                 "type": "score",
-                "score": 3.0,
+                "score": 2.0,  # 0 起点の期待値。ge=1 のため 2 + 1 = 3
                 "confidence": 0.82,
                 "gating": {"energy": -1.2},
             },
@@ -539,7 +570,7 @@ def test_imperative_validators_client_boundary() -> None:
     mock_invalid_score = {
         "answers": {
             "val.is_urgent": {"type": "noul", "noul": 0.1},
-            "val.score": {"type": "score", "score": 3.0},
+            "val.score": {"type": "score", "score": 2.0},  # 0 起点の 2 + ge=1 = 3
         }
     }
     with pytest.raises(ValueError) as exc_info:
@@ -550,7 +581,7 @@ def test_imperative_validators_client_boundary() -> None:
     mock_inconsistent = {
         "answers": {
             "val.is_urgent": {"type": "noul", "noul": 0.9},
-            "val.score": {"type": "score", "score": 2.0},
+            "val.score": {"type": "score", "score": 1.0},  # 0 起点の 1 + ge=1 = 2
         }
     }
     with pytest.raises(ValueError) as exc_info:
@@ -561,7 +592,7 @@ def test_imperative_validators_client_boundary() -> None:
     mock_valid = {
         "answers": {
             "val.is_urgent": {"type": "noul", "noul": 0.9},
-            "val.score": {"type": "score", "score": 4.8},  # round -> 5
+            "val.score": {"type": "score", "score": 3.8},  # round -> 4、ge=1 を加えて 5
         }
     }
     instance = template.deserialize(mock_valid)
@@ -655,7 +686,7 @@ def test_sokuto_client_execute_dag_with_synthesizer() -> None:
                 },
                 "node_approved": {
                     "node_id": "node_approved",
-                    "answer": {"type": "score", "score": 5.0, "confidence": 0.95},
+                    "answer": {"type": "score", "score": 4.0, "confidence": 0.95},
                 },
             },
             "usage": {"input_tokens": 50, "output_tokens": 0},

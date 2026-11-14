@@ -42,7 +42,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 use sokuto_core::gating::EscalationContext;
 use sokuto_core::schema::{Answer, Criteria, Question, QuestionType, SystemOneRequest};
-use sokuto_runtime::dag::schema::{DagDefinition, DagNode};
+use sokuto_runtime::dag::schema::{DagDefinition, DagExecutionResult, DagNode};
 
 use crate::error::ServerError;
 use crate::guardrails::arithmetic::{ArithmeticConfig, compute_arithmetic_summary_for_structured};
@@ -726,50 +726,149 @@ impl GuardrailPipeline {
         // 2. Score 型レスポンスキーの復元
         if self.config.sanitizer.sanitize_score_prefixes {
             for (qid, answer) in answers.iter_mut() {
-                let Some(orig_q) = original_questions.get(qid) else {
-                    continue;
-                };
-
-                if orig_q.question_type != QuestionType::Score {
-                    continue;
-                }
-
-                let Some(Criteria::List(orig_list)) = &orig_q.criteria else {
-                    continue;
-                };
-
-                let Some(probs) = answer.probabilities_mut() else {
-                    continue;
-                };
-
-                // 段階数が一致している場合、元のラベルキーでマップを再構築する
-                if probs.len() == orig_list.len() {
-                    // 位置対応でサニタイズ後ラベル -> 元ラベルの対応表を作る (キー復元前に取得する)。
-                    let label_map: HashMap<String, String> = probs
-                        .keys()
-                        .zip(orig_list.iter())
-                        .filter(|(sanitized, orig)| sanitized.as_str() != orig.as_str())
-                        .map(|(sanitized, orig)| (sanitized.clone(), orig.clone()))
-                        .collect();
-
-                    let mut restored_probs = IndexMap::with_capacity(orig_list.len());
-                    for (k, orig_label) in orig_list.iter().enumerate() {
-                        if let Some((_, &p)) = probs.get_index(k) {
-                            restored_probs.insert(orig_label.clone(), p);
-                        }
-                    }
-                    *probs = restored_probs;
-
-                    if let Some(escalation) = answer
-                        .gating
-                        .as_mut()
-                        .and_then(|gating| gating.escalation.as_mut())
-                    {
-                        restore_escalation_labels(escalation, &label_map);
-                    }
+                if let Some(orig_q) = original_questions.get(qid) {
+                    restore_score_labels(answer, orig_q);
                 }
             }
         }
+    }
+
+    /// 前処理で Score 型 Criteria のプレフィックスが剥離されうる質問を、前処理の前に退避する。
+    ///
+    /// `process_dag` はノードの質問をインプレースで書き換えるため、実行後のラベル復元
+    /// (`restore_dag_score_labels`) に必要な元の質問を、`process_dag` の呼び出し前に取得する。
+    /// ガードレールまたは Score プレフィックスのサニタイズが無効な場合は、復元が不要なため空を返す。
+    /// 復元の対象は `Criteria::List` を持つ Score 型の `Inference` ノードに限り、それ以外は複製しない。
+    ///
+    /// # 戻り値
+    /// ノード ID から元の質問への対応表。
+    pub fn snapshot_score_questions(&self, dag: &DagDefinition) -> IndexMap<String, Question> {
+        if !self.config.enabled || !self.config.sanitizer.sanitize_score_prefixes {
+            return IndexMap::new();
+        }
+
+        dag.nodes
+            .iter()
+            .filter_map(|(node_id, node)| {
+                let question = node.question()?;
+                let is_restorable = question.question_type == QuestionType::Score
+                    && matches!(question.criteria, Some(Criteria::List(_)));
+                is_restorable.then(|| (node_id.clone(), question.clone()))
+            })
+            .collect()
+    }
+
+    /// DAG の実行結果に含まれる Score 型の選択肢ラベルを、クライアントが送信した元のラベルへ復元する。
+    ///
+    /// 復元の対象は、各ステップの回答、最終決定 (`final_answer`)、エスカレーションの診断情報である。
+    /// `post_process` と異なり、二峰性検出によるゲーティングの降格は行わない。
+    /// 降格は DAG の遷移判定の後に走るため、実行結果と矛盾するレスポンスになるからである。
+    ///
+    /// # 引数
+    /// - `result`: 復元対象の DAG 実行結果。
+    /// - `original_questions`: `snapshot_score_questions` が返した、前処理前の質問。
+    pub fn restore_dag_score_labels(
+        &self,
+        result: &mut DagExecutionResult,
+        original_questions: &IndexMap<String, Question>,
+    ) {
+        if original_questions.is_empty() {
+            return;
+        }
+
+        // 復元前のテンプレートを控える。実行器は、ゲーティングのテンプレートをそのまま
+        // `escalation_prompt` に採用することがあり、その場合は同じ復元を適用するために使う。
+        let original_template = result
+            .final_answer
+            .as_ref()
+            .and_then(|answer| answer.gating.as_ref())
+            .and_then(|gating| gating.escalation.as_ref())
+            .and_then(|escalation| escalation.prompt_template.clone());
+
+        for (node_id, step) in result.steps.iter_mut() {
+            if let (Some(answer), Some(orig_q)) =
+                (step.answer.as_mut(), original_questions.get(node_id))
+            {
+                restore_score_labels(answer, orig_q);
+            }
+        }
+
+        // `final_answer` は最後に実行された推論ノードの回答の複製である。
+        // DAG は非巡回で各ノードは 1 回だけ実行されるため、`steps` の挿入順が実行順と等しく、
+        // 回答を持つ最後のステップが該当する。
+        let Some(restored_final) = result
+            .steps
+            .values()
+            .rev()
+            .find_map(|step| step.answer.clone())
+        else {
+            return;
+        };
+        if result.final_answer.is_none() {
+            return;
+        }
+
+        // エスカレーションの診断情報は、最終回答のゲーティングの複製から作られる。
+        if result.escalation_gating.is_some() {
+            result.escalation_gating = restored_final.gating.clone();
+        }
+        // 実行器が別途組み立てたプロンプトは、ゲーティングのテンプレートと一致しないため変更しない。
+        if result.escalation_prompt.is_some() && result.escalation_prompt == original_template {
+            result.escalation_prompt = restored_final
+                .gating
+                .as_ref()
+                .and_then(|gating| gating.escalation.as_ref())
+                .and_then(|escalation| escalation.prompt_template.clone());
+        }
+        result.final_answer = Some(restored_final);
+    }
+}
+
+/// 単一の Score 型回答について、サニタイズ後のラベルを元のラベルへ復元する。
+///
+/// `probabilities` のキーに加え、`gating.escalation` の候補ラベルとプロンプトも復元する。
+/// Score 型以外の質問、`Criteria::List` を持たない質問、および段階数が元のラベル数と
+/// 一致しない回答は変更しない。
+fn restore_score_labels(answer: &mut Answer, orig_q: &Question) {
+    if orig_q.question_type != QuestionType::Score {
+        return;
+    }
+
+    let Some(Criteria::List(orig_list)) = &orig_q.criteria else {
+        return;
+    };
+
+    let Some(probs) = answer.probabilities_mut() else {
+        return;
+    };
+
+    // 段階数が一致している場合、元のラベルキーでマップを再構築する
+    if probs.len() != orig_list.len() {
+        return;
+    }
+
+    // 位置対応でサニタイズ後ラベル -> 元ラベルの対応表を作る (キー復元前に取得する)。
+    let label_map: HashMap<String, String> = probs
+        .keys()
+        .zip(orig_list.iter())
+        .filter(|(sanitized, orig)| sanitized.as_str() != orig.as_str())
+        .map(|(sanitized, orig)| (sanitized.clone(), orig.clone()))
+        .collect();
+
+    let mut restored_probs = IndexMap::with_capacity(orig_list.len());
+    for (k, orig_label) in orig_list.iter().enumerate() {
+        if let Some((_, &p)) = probs.get_index(k) {
+            restored_probs.insert(orig_label.clone(), p);
+        }
+    }
+    *probs = restored_probs;
+
+    if let Some(escalation) = answer
+        .gating
+        .as_mut()
+        .and_then(|gating| gating.escalation.as_mut())
+    {
+        restore_escalation_labels(escalation, &label_map);
     }
 }
 
@@ -1846,6 +1945,222 @@ mod tests {
             pipeline.process_dag(&mut state, &mut dag, None),
             Err(ServerError::GuardrailViolation(_))
         ));
+    }
+
+    /// Score 型の推論ノード 1 つと Escalate ノードからなる DAG を生成する。
+    fn build_score_dag(labels: &[&str]) -> DagDefinition {
+        DagDefinition {
+            dag_id: "score_dag".to_string(),
+            timeout_ms: 500,
+            entry_node: "severity".to_string(),
+            nodes: IndexMap::from([
+                (
+                    "severity".to_string(),
+                    DagNode::Inference {
+                        question: Question::new_score(
+                            "重大度を判定せよ。".to_string(),
+                            labels.iter().map(|label| label.to_string()).collect(),
+                        ),
+                        conditions: Vec::new(),
+                        reason: None,
+                    },
+                ),
+                ("escalate".to_string(), DagNode::Escalate { reason: None }),
+            ]),
+        }
+    }
+
+    /// サニタイズ後ラベルを持つ Score 型回答と、そのエスカレーション情報を生成する。
+    fn build_sanitized_score_answer(prompt: &str) -> Answer {
+        use sokuto_core::gating::{
+            CandidateProbability, DecisionRoute, EscalationContext, GatingMetadata,
+        };
+
+        let probs = IndexMap::from([
+            ("軽微".to_string(), 0.40),
+            ("中度".to_string(), 0.45),
+            ("重大".to_string(), 0.15),
+        ]);
+        let mut answer = Answer::score(1.75, probs, 0.5);
+        answer.gating = Some(GatingMetadata {
+            route: DecisionRoute::ConfirmOrEscalate,
+            confidence: 0.5,
+            entropy: None,
+            margin: Some(0.05),
+            energy: None,
+            is_ood: false,
+            reason: "中確信度".to_string(),
+            escalation: Some(EscalationContext {
+                top_candidates: vec![CandidateProbability {
+                    candidate: "中度".to_string(),
+                    probability: 0.45,
+                }],
+                margin: Some(0.05),
+                uncertainty_reason: "中確信度".to_string(),
+                prompt_template: Some(prompt.to_string()),
+            }),
+        });
+        answer
+    }
+
+    /// 単一の推論ステップと Escalate ステップからなる DAG 実行結果を生成する。
+    fn build_dag_result(answer: Answer, escalation_prompt: Option<String>) -> DagExecutionResult {
+        use sokuto_runtime::dag::schema::{DagNodeType, StepExecutionResult};
+
+        DagExecutionResult {
+            dag_id: "score_dag".to_string(),
+            execution_path: vec!["severity".to_string(), "escalate".to_string()],
+            steps: IndexMap::from([
+                (
+                    "severity".to_string(),
+                    StepExecutionResult {
+                        node_id: "severity".to_string(),
+                        node_type: DagNodeType::Inference,
+                        answer: Some(answer.clone()),
+                        duration_ms: 1.0,
+                        next_node: Some("escalate".to_string()),
+                        reason: None,
+                    },
+                ),
+                (
+                    "escalate".to_string(),
+                    StepExecutionResult {
+                        node_id: "escalate".to_string(),
+                        node_type: DagNodeType::Escalate,
+                        answer: None,
+                        duration_ms: 0.1,
+                        next_node: None,
+                        reason: None,
+                    },
+                ),
+            ]),
+            total_duration_ms: 1.1,
+            escalated: true,
+            escalation_reason: None,
+            escalation_node_id: Some("severity".to_string()),
+            escalation_prompt,
+            escalation_gating: answer.gating.clone(),
+            final_answer: Some(answer),
+        }
+    }
+
+    #[test]
+    fn test_pipeline_dag_score_labels_restored_in_result() {
+        let pipeline = GuardrailPipeline::default();
+        let mut dag = build_score_dag(&["1: 軽微", "2. 中度", "(3) 重大"]);
+
+        // 前処理でラベルが剥離される前の質問を退避する。
+        let originals = pipeline.snapshot_score_questions(&dag);
+        assert_eq!(originals.keys().collect::<Vec<_>>(), ["severity"]);
+
+        let mut state = json!("本文。");
+        pipeline.process_dag(&mut state, &mut dag, None).unwrap();
+        let sanitized = dag.nodes["severity"].question().unwrap();
+        assert_eq!(
+            sanitized.criteria,
+            Some(Criteria::List(vec![
+                "軽微".to_string(),
+                "中度".to_string(),
+                "重大".to_string(),
+            ]))
+        );
+
+        let prompt = "候補「中度」(確信度 45.0%) で迷いが生じています。";
+        let mut result = build_dag_result(
+            build_sanitized_score_answer(prompt),
+            Some(prompt.to_string()),
+        );
+        pipeline.restore_dag_score_labels(&mut result, &originals);
+
+        let expected_prompt = "候補「2. 中度」(確信度 45.0%) で迷いが生じています。";
+        let step_answer = result.steps["severity"].answer.as_ref().unwrap();
+        let final_answer = result.final_answer.as_ref().unwrap();
+        for answer in [step_answer, final_answer] {
+            let keys: Vec<_> = answer.probabilities().unwrap().keys().cloned().collect();
+            assert_eq!(keys, ["1: 軽微", "2. 中度", "(3) 重大"]);
+            let esc = answer.gating.as_ref().unwrap().escalation.as_ref().unwrap();
+            assert_eq!(esc.top_candidates[0].candidate, "2. 中度");
+            assert_eq!(esc.prompt_template.as_deref(), Some(expected_prompt));
+        }
+
+        // エスカレーションの診断情報も最終回答と同じ内容に復元される。
+        let esc = result
+            .escalation_gating
+            .as_ref()
+            .and_then(|gating| gating.escalation.as_ref())
+            .unwrap();
+        assert_eq!(esc.top_candidates[0].candidate, "2. 中度");
+        assert_eq!(result.escalation_prompt.as_deref(), Some(expected_prompt));
+    }
+
+    #[test]
+    fn test_pipeline_dag_restore_keeps_executor_built_escalation_prompt() {
+        let pipeline = GuardrailPipeline::default();
+        let dag = build_score_dag(&["1: 軽微", "2. 中度", "(3) 重大"]);
+        let originals = pipeline.snapshot_score_questions(&dag);
+
+        // 実行器がゲーティングのテンプレートを使わずに組み立てたプロンプトは変更しない。
+        let built_prompt = "実行器が組み立てたプロンプト「中度」。".to_string();
+        let mut result = build_dag_result(
+            build_sanitized_score_answer("候補「中度」。"),
+            Some(built_prompt.clone()),
+        );
+        pipeline.restore_dag_score_labels(&mut result, &originals);
+
+        assert_eq!(result.escalation_prompt, Some(built_prompt));
+    }
+
+    #[test]
+    fn test_pipeline_dag_snapshot_skips_unrestorable_questions() {
+        let pipeline = GuardrailPipeline::default();
+
+        // Score 型以外と、Criteria::List を持たない質問は退避しない。
+        let mut dag = build_score_dag(&["1: 軽微", "2. 中度"]);
+        dag.nodes.insert(
+            "intent".to_string(),
+            DagNode::Inference {
+                question: Question::new_noul("初期不良か？".to_string()),
+                conditions: Vec::new(),
+                reason: None,
+            },
+        );
+        let originals = pipeline.snapshot_score_questions(&dag);
+        assert_eq!(originals.keys().collect::<Vec<_>>(), ["severity"]);
+
+        // プレフィックスのサニタイズ無効時は復元が不要なため、退避しない。
+        let mut config = GuardrailConfig::default();
+        config.sanitizer.sanitize_score_prefixes = false;
+        assert!(
+            GuardrailPipeline::new(config)
+                .snapshot_score_questions(&dag)
+                .is_empty()
+        );
+
+        // ガードレール無効時も退避しない。
+        let config = GuardrailConfig {
+            enabled: false,
+            ..GuardrailConfig::default()
+        };
+        assert!(
+            GuardrailPipeline::new(config)
+                .snapshot_score_questions(&dag)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn test_pipeline_dag_restore_leaves_unprefixed_labels_unchanged() {
+        let pipeline = GuardrailPipeline::default();
+        let dag = build_score_dag(&["軽微", "中度", "重大"]);
+        let originals = pipeline.snapshot_score_questions(&dag);
+
+        let prompt = "候補「中度」で迷いが生じています。";
+        let answer = build_sanitized_score_answer(prompt);
+        let mut result = build_dag_result(answer.clone(), Some(prompt.to_string()));
+        pipeline.restore_dag_score_labels(&mut result, &originals);
+
+        assert_eq!(result.final_answer, Some(answer));
+        assert_eq!(result.escalation_prompt.as_deref(), Some(prompt));
     }
 
     #[test]

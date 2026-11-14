@@ -114,6 +114,76 @@ async fn test_dag_endpoint_completed_execution() {
 }
 
 #[tokio::test]
+async fn test_dag_endpoint_restores_score_labels_with_prefixes() {
+    let state = match common::init_benchmark_app_state(32, 2) {
+        Some(s) => s,
+        None => {
+            eprintln!("モデルファイルが存在しないためスキップします。");
+            return;
+        }
+    };
+
+    let app = create_router(state, None);
+
+    let labels = ["1: 軽微", "2. 中度", "(3) 重大"];
+    let mut nodes = IndexMap::new();
+    nodes.insert(
+        "severity".to_string(),
+        DagNodeDto::Inference {
+            question: Question::new_score(
+                "不具合の重大度を評価してください。",
+                labels.iter().map(|label| label.to_string()).collect(),
+            ),
+            conditions: Vec::new(),
+            reason: None,
+        },
+    );
+
+    let dag_req = DagRequest {
+        state: serde_json::json!(
+            "ノートパソコンのバッテリーが過熱して煙が出ています。早急に交換してください。"
+        ),
+        dag: DagDefinitionDto {
+            dag_id: "score_label_dag".to_string(),
+            timeout_ms: 500,
+            entry_node: "severity".to_string(),
+            nodes,
+        },
+        timeout_ms: None,
+    };
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/systemone/dag")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&dag_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let body_bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let dag_res: DagResponse =
+        serde_json::from_slice(&body_bytes).expect("有効な DagResponse であること。");
+
+    // 最終決定と各ステップの回答で、確率のキーがクライアント送信時のラベルと一致すること。
+    let step_answer = dag_res.steps["severity"].answer.as_ref().unwrap();
+    let final_answer = dag_res.final_decision.as_ref().unwrap();
+    for answer in [step_answer, final_answer] {
+        let keys: Vec<&str> = answer
+            .probabilities()
+            .expect("Score 型は確率分布を持つこと。")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, labels);
+    }
+}
+
+#[tokio::test]
 async fn test_dag_endpoint_escalated_execution() {
     let state = match common::init_benchmark_app_state(32, 2) {
         Some(s) => s,

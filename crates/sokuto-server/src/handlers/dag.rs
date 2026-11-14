@@ -53,6 +53,8 @@ pub async fn dag_handler(
     dag_def.timeout_ms = requested_timeout.min(MAX_DAG_TIMEOUT_MS);
 
     // 2. ガードレールパイプラインの適用 (OOM 防壁、禁止語 Fast-Fail、特殊トークン無害化、State 線形化)
+    //    前処理はノードの質問を書き換えるため、Score 型のラベル復元に必要な元の質問を先に退避する。
+    let original_questions = state.guardrail_pipeline.snapshot_score_questions(&dag_def);
     state
         .guardrail_pipeline
         .process_dag(&mut req.state, &mut dag_def, None)?;
@@ -64,11 +66,16 @@ pub async fn dag_handler(
     let dag_id = dag_def.dag_id.clone();
 
     // 4. インプロセス DAG 実行器の呼び出し
-    let result = state
+    let mut result = state
         .dag_executor
         .execute(&state_text, &dag_def)
         .await
         .map_err(ServerError::Dag)?;
+
+    // 前処理で剥離された Score 型の選択肢ラベルを、クライアントが送信した元のラベルへ復元する。
+    state
+        .guardrail_pipeline
+        .restore_dag_score_labels(&mut result, &original_questions);
 
     // 5. DAG 固有メトリクス記録 (HTTP メトリクスは `http_metrics_middleware` が計装)
     let status = DagExecutionStatus::from_escalated(result.escalated);

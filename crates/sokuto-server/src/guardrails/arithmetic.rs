@@ -49,6 +49,37 @@ fn matches_target_key(key: &str, target_keys: &[String]) -> bool {
     })
 }
 
+/// オブジェクト配列から、ターゲットキーごとの数値合計を `total_{key}` 名で追記する。
+///
+/// 各要素のうち、オブジェクトかつ当該キーが数値であるものだけを合算対象とする。
+/// 合算対象が 1 件もないキーは追記しない。
+///
+/// # 引数
+/// - `arr`: 走査対象の配列。
+/// - `target_keys`: 集計対象とするキー名のリスト。
+/// - `numeric_sums`: 合計の追記先。
+fn push_object_array_totals(
+    arr: &[Value],
+    target_keys: &[String],
+    numeric_sums: &mut Vec<(String, f64)>,
+) {
+    for key in target_keys {
+        let mut sum = 0.0;
+        let mut match_count = 0;
+        for item in arr {
+            if let Some(obj) = item.as_object()
+                && let Some(val_num) = obj.get(key).and_then(|v| v.as_f64())
+            {
+                sum += val_num;
+                match_count += 1;
+            }
+        }
+        if match_count > 0 {
+            numeric_sums.push((format!("total_{key}"), sum));
+        }
+    }
+}
+
 /// JSON 値から統計サマリーを再帰的または表層走査で集計する。
 fn inspect_and_aggregate(val: &Value, target_keys: &[String]) -> Option<DerivedSummary> {
     let mut summary = DerivedSummary::default();
@@ -73,21 +104,7 @@ fn inspect_and_aggregate(val: &Value, target_keys: &[String]) -> Option<DerivedS
             }
 
             // オブジェクト配列の場合の指定キー合計
-            for key in target_keys {
-                let mut sum = 0.0;
-                let mut match_count = 0;
-                for item in arr {
-                    if let Some(obj) = item.as_object()
-                        && let Some(val_num) = obj.get(key).and_then(|v| v.as_f64())
-                    {
-                        sum += val_num;
-                        match_count += 1;
-                    }
-                }
-                if match_count > 0 {
-                    summary.numeric_sums.push((format!("total_{key}"), sum));
-                }
-            }
+            push_object_array_totals(arr, target_keys, &mut summary.numeric_sums);
         }
         Value::Object(obj) => {
             summary.key_count = Some(obj.len());
@@ -100,21 +117,7 @@ fn inspect_and_aggregate(val: &Value, target_keys: &[String]) -> Option<DerivedS
                         .push((format!("{k}_count"), arr.len() as f64));
 
                     // 配列内のオブジェクトの数値キー合計
-                    for key in target_keys {
-                        let mut sum = 0.0;
-                        let mut match_count = 0;
-                        for item in arr {
-                            if let Some(item_obj) = item.as_object()
-                                && let Some(val_num) = item_obj.get(key).and_then(|v| v.as_f64())
-                            {
-                                sum += val_num;
-                                match_count += 1;
-                            }
-                        }
-                        if match_count > 0 {
-                            summary.numeric_sums.push((format!("total_{key}"), sum));
-                        }
-                    }
+                    push_object_array_totals(arr, target_keys, &mut summary.numeric_sums);
                 }
 
                 // 特定数値フィールド

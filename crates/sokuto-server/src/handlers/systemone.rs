@@ -12,6 +12,7 @@ use sokuto_core::schema::{SystemOneRequest, SystemOneResponse};
 
 use super::common::validate_and_infer;
 use crate::error::{ErrorResponse, ServerError};
+use crate::extract::ApiJson;
 use crate::state::AppState;
 
 /// TypeSafe AI Jev 互換の非自己回帰型判断推論エンドポイント。
@@ -27,13 +28,15 @@ use crate::state::AppState;
         (status = 200, description = "推論および決定解決成功", body = SystemOneResponse),
         (status = 400, description = "スキーマまたはパラメータ検証違反", body = ErrorResponse),
         (status = 413, description = "質問数またはペイロード上限超過", body = ErrorResponse),
+        (status = 415, description = "`Content-Type` が `application/json` ではない", body = ErrorResponse),
+        (status = 422, description = "リクエストボディの型不整合 (必須フィールドの欠落、型の不一致)", body = ErrorResponse),
         (status = 500, description = "推論エンジンまたはサーバー内部障害", body = ErrorResponse)
     )
 )]
 pub async fn system_one_handler(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    axum::Json(req): axum::Json<SystemOneRequest>,
+    ApiJson(req): ApiJson<SystemOneRequest>,
 ) -> Result<impl IntoResponse, ServerError> {
     let (resp_headers, output) = validate_and_infer(state, &headers, req).await?;
 

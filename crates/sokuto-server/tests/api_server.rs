@@ -413,6 +413,85 @@ async fn test_systemone_validation_errors() {
     assert_eq!(err_resp.error.code, "invalid_choice_count");
 }
 
+/// JSON 不正なリクエストが、推論系 2 エンドポイントでも API 共通のエラー契約で返ることを検証する。
+#[tokio::test]
+async fn test_inference_endpoints_invalid_json_returns_api_error_contract() {
+    let state = match init_test_app_state(128) {
+        Some(s) => s,
+        None => return,
+    };
+    let app = create_router(state, None);
+
+    // (URI, ボディ, Content-Type, 期待ステータス, 期待エラーコード)
+    let cases = [
+        (
+            "/v1/systemone",
+            r#"{"state": "#,
+            "application/json",
+            StatusCode::BAD_REQUEST,
+            "invalid_json_syntax",
+        ),
+        (
+            "/v1/systemone",
+            r#"{"state": "テスト"}"#,
+            "application/json",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_json_schema",
+        ),
+        (
+            "/v1/systemone",
+            r#"{}"#,
+            "text/plain",
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "missing_json_content_type",
+        ),
+        (
+            "/v1/systemone/state-batch",
+            r#"{"state": "#,
+            "application/json",
+            StatusCode::BAD_REQUEST,
+            "invalid_json_syntax",
+        ),
+        (
+            "/v1/systemone/state-batch",
+            r#"{"state": "テスト"}"#,
+            "application/json",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_json_schema",
+        ),
+        (
+            "/v1/systemone/state-batch",
+            r#"{}"#,
+            "text/plain",
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "missing_json_content_type",
+        ),
+    ];
+
+    for (uri, body, content_type, expected_status, expected_code) in cases {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .method("POST")
+                    .header("content-type", content_type)
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(res.status(), expected_status, "uri: {uri}, body: {body}");
+        let body_bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let err_resp: ErrorResponse = serde_json::from_slice(&body_bytes).unwrap_or_else(|e| {
+            panic!("エラー応答が ErrorResponse として解釈できません。uri: {uri}, error: {e}")
+        });
+        assert_eq!(err_resp.error.error_type, "invalid_request_error");
+        assert_eq!(err_resp.error.code, expected_code, "uri: {uri}");
+    }
+}
+
 #[tokio::test]
 async fn test_systemone_max_questions_payload_too_large() {
     // 最大質問数を 2 に制限した AppState

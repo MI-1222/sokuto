@@ -51,6 +51,9 @@ pub fn version() -> &'static str {
 /// リクエストボディ上限は `state.guardrail_pipeline` の `LimitsConfig::max_body_bytes`
 /// (デフォルト 10MB) を `DefaultBodyLimit` として全ルートに適用する。
 ///
+/// HTTP メトリクス (`sokuto_requests_total`, `sokuto_http_duration_seconds`) は
+/// `metrics::http_metrics_middleware` が全ルートのレスポンスを一括計装する。
+///
 /// `inline_guardrail_middleware` は本ルーターに組み込まない。
 /// 入力の Fast-Fail 走査とリソース上限検証は `InferenceService` 内の `GuardrailPipeline` が担うため、
 /// 二重走査とボディの二重バッファリングを避ける目的である。
@@ -77,6 +80,8 @@ pub fn create_router(state: Arc<AppState>, prometheus_handle: Option<PrometheusH
 
     let router = Router::new()
         .merge(api_routes)
+        // 全レスポンス(ボディ上限超過 413 や未定義パス 404 を含む)の HTTP メトリクスを一括計装
+        .layer(axum::middleware::from_fn(metrics::http_metrics_middleware))
         // 巨大リクエストによる OOM を防止するボディ制限(`LimitsConfig::max_body_bytes`)
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(CorsLayer::permissive())

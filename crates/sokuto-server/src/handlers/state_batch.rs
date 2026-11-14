@@ -4,7 +4,6 @@
 //! `State` エンコードを 1 度きりに抑えてミリ秒級で並列判定結果を返却する。
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -12,7 +11,6 @@ use axum::response::IntoResponse;
 use sokuto_core::schema::{StateBatchRequest, StateBatchResponse};
 
 use crate::error::{ErrorResponse, ServerError};
-use crate::metrics::{record_http_duration, record_http_request};
 use crate::service::InferenceService;
 use crate::state::AppState;
 
@@ -37,8 +35,6 @@ pub async fn state_batch_handler(
     headers: HeaderMap,
     axum::Json(req): axum::Json<StateBatchRequest>,
 ) -> Result<impl IntoResponse, ServerError> {
-    let start_time = Instant::now();
-
     req.validate()?;
 
     let client_hash_str = headers
@@ -61,10 +57,6 @@ pub async fn state_batch_handler(
     if let Some(ref hex_key) = hex_key_opt {
         response = response.with_state_hash(hex_key);
     }
-
-    let total_duration = start_time.elapsed().as_secs_f64();
-    record_http_duration("/v1/systemone/state-batch", total_duration);
-    record_http_request("/v1/systemone/state-batch", 200);
 
     Ok((resp_headers, axum::Json(response)))
 }

@@ -1,8 +1,14 @@
 //! # Prometheus 監視メトリクスモジュール
 //!
 //! リクエスト数、レイテンシ、バッチサイズ、質問タイプ、および確信度分布の
-//! メトリクス計測と Prometheus エクスポーターのセットアップを提供する。
+//! メトリクス計測と Prometheus エクスポーターのセットアップ、
+//! および HTTP メトリクスを全レスポンスへ一括計装するミドルウェアを提供する。
 
+use std::time::Instant;
+
+use axum::extract::{MatchedPath, Request};
+use axum::middleware::Next;
+use axum::response::Response;
 use metrics::{counter, describe_counter, describe_histogram, histogram};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 
@@ -41,6 +47,11 @@ pub const METRIC_HIERARCHICAL_SOFT_BEAM_TOTAL: &str = "sokuto_hierarchical_soft_
 
 /// 粗密ルーティング大分類 Early-Exit 回数メトリクス名。
 pub const METRIC_HIERARCHICAL_EARLY_EXIT_TOTAL: &str = "sokuto_hierarchical_early_exit_total";
+
+/// ルート未マッチのリクエストに用いる `endpoint` ラベル値。
+///
+/// 存在しないパスをそのままラベルにすると時系列数が際限なく増えるため、固定値へ集約する。
+pub const ENDPOINT_LABEL_UNMATCHED: &str = "unmatched";
 
 /// Prometheus メトリクスレコーダーを初期化し、テキストレンダリング用ハンドルを取得する。
 pub fn setup_metrics_recorder() -> Result<PrometheusHandle, Box<dyn std::error::Error + Send + Sync>>
@@ -130,22 +141,47 @@ fn register_initial_metrics() {
 }
 
 /// HTTP リクエスト完了カウンターを記録する。
-pub fn record_http_request(endpoint: &'static str, status: u16) {
+pub fn record_http_request(endpoint: &str, status: u16) {
     counter!(
         METRIC_REQUESTS_TOTAL,
-        "endpoint" => endpoint,
+        "endpoint" => endpoint.to_string(),
         "status" => status.to_string(),
     )
     .increment(1);
 }
 
 /// HTTP レスポンス全体の所要時間(秒)を記録する。
-pub fn record_http_duration(endpoint: &'static str, duration_secs: f64) {
+pub fn record_http_duration(endpoint: &str, duration_secs: f64) {
     histogram!(
         METRIC_HTTP_DURATION_SECONDS,
-        "endpoint" => endpoint,
+        "endpoint" => endpoint.to_string(),
     )
     .record(duration_secs);
+}
+
+/// 全レスポンスの HTTP メトリクス (`sokuto_requests_total`, `sokuto_http_duration_seconds`) を記録するミドルウェア。
+///
+/// `axum::middleware::from_fn` で `Router` に組み込む。ハンドラ到達前の拒否
+/// (ボディ上限超過 413、JSON 不正 400/415/422、未定義パス 404 等)やハンドラ内の早期 return も、
+/// 最終的なレスポンスのステータスコードから漏れなく計上できる。
+///
+/// - `endpoint` ラベルは `MatchedPath` (ルート定義のパターン) を用いる。
+///   未マッチは `ENDPOINT_LABEL_UNMATCHED` に集約し、時系列数を有界に保つ。
+/// - 所要時間は、本ミドルウェアより内側のレイヤーとハンドラの処理を含む。
+///   ストリーミングボディの送出完了までは含まない。
+pub async fn http_metrics_middleware(request: Request, next: Next) -> Response {
+    let start_time = Instant::now();
+    let endpoint = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|path| path.as_str().to_string())
+        .unwrap_or_else(|| ENDPOINT_LABEL_UNMATCHED.to_string());
+
+    let response = next.run(request).await;
+
+    record_http_request(&endpoint, response.status().as_u16());
+    record_http_duration(&endpoint, start_time.elapsed().as_secs_f64());
+    response
 }
 
 /// 推論エンジンの所要時間(秒)およびバッチサイズを記録する。

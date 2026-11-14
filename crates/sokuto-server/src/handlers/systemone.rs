@@ -4,7 +4,6 @@
 //! および型付き判定結果のシリアライズを提供する。
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -12,7 +11,6 @@ use axum::response::IntoResponse;
 use sokuto_core::schema::{SystemOneRequest, SystemOneResponse};
 
 use crate::error::{ErrorResponse, ServerError};
-use crate::metrics::{record_http_duration, record_http_request};
 use crate::service::InferenceService;
 use crate::state::AppState;
 
@@ -37,8 +35,6 @@ pub async fn system_one_handler(
     headers: HeaderMap,
     axum::Json(req): axum::Json<SystemOneRequest>,
 ) -> Result<impl IntoResponse, ServerError> {
-    let start_time = Instant::now();
-
     req.validate()?;
 
     let client_hash_str = headers
@@ -56,10 +52,6 @@ pub async fn system_one_handler(
     if let Some(summary) = output.routing_summary {
         response = response.with_routing(summary);
     }
-
-    let total_duration = start_time.elapsed().as_secs_f64();
-    record_http_duration("/v1/systemone", total_duration);
-    record_http_request("/v1/systemone", 200);
 
     Ok((resp_headers, axum::Json(response)))
 }

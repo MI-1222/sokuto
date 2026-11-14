@@ -231,6 +231,30 @@ impl JevTokenizer {
         self.encode_with_pretokenized_state(&state_ids, question, max_length)
     }
 
+    /// State 本文のトークン数から、モデルへ入力される State 系列の長さを算出する。
+    ///
+    /// 先頭・末尾特殊トークンと固定 Prefix (`"State: "`) を加算し、最大系列長で打ち切る。
+    /// `encode_state_tensor_from_ids` が生成する `input_ids` の長さと一致する。
+    /// トークン使用量 (`Usage`) の算出のために、再トークナイズなしで State の実長を得る用途を想定する。
+    pub fn state_sequence_len(&self, state_token_count: usize) -> usize {
+        let fixed_len = self.leading_special_tokens.len()
+            + self.state_prefix_tokens.len()
+            + self.trailing_special_tokens.len();
+        (fixed_len + state_token_count).min(self.max_sequence_length)
+    }
+
+    /// 質問定義 (Instructions + Criteria) 部分のトークン数を返す。
+    ///
+    /// State を含まず、特殊トークンも加算しない。State 部分は `state_sequence_len` で別途算出し、
+    /// 両者を合算することで State を 1 回だけ数えたプロンプト総トークン数を得る。
+    ///
+    /// # エラー
+    /// プロンプト整形またはトークナイズに失敗した場合にエラーを返す。
+    pub fn count_question_tokens(&self, question: &Question) -> Result<usize> {
+        let formatted = format_prompt(question)?;
+        Ok(self.encode_text(&formatted.suffix)?.len())
+    }
+
     /// 事前エンコード済み State トークン列を用いてエンコードする (State 優先トランケーション適用)。
     ///
     /// # State 優先トランケーションの不変条件
@@ -395,6 +419,21 @@ impl JevTokenizer {
         max_length: usize,
     ) -> Result<(Vec<i64>, Vec<i64>)> {
         let text_tokens = self.encode_state(state)?;
+        self.encode_state_tensor_from_ids(&text_tokens, max_length)
+    }
+
+    /// 事前エンコード済み State トークン ID 列から `StateEncoder` 入力用トークン列を生成する。
+    ///
+    /// 呼び出し側で `encode_state` の結果を他の用途 (トークン使用量の算出、他の推論経路など) と
+    /// 共有する場合に、State の再トークナイズを避けるために用いる。
+    ///
+    /// # エラー
+    /// 固定部 (先頭・末尾特殊トークン + Prefix) が `max_length` 以上の場合は `PromptExceedsMaxLength` を返す。
+    pub fn encode_state_tensor_from_ids(
+        &self,
+        text_tokens: &[u32],
+        max_length: usize,
+    ) -> Result<(Vec<i64>, Vec<i64>)> {
         let fixed_len = self.leading_special_tokens.len()
             + self.state_prefix_tokens.len()
             + self.trailing_special_tokens.len();
@@ -410,7 +449,7 @@ impl JevTokenizer {
         let truncated_text_tokens = if text_tokens.len() > allowed_text_len {
             &text_tokens[..allowed_text_len]
         } else {
-            &text_tokens[..]
+            text_tokens
         };
 
         let total_len = fixed_len + truncated_text_tokens.len();
@@ -591,6 +630,44 @@ mod tests {
             res,
             Err(RuntimeError::PromptExceedsMaxLength { .. })
         ));
+    }
+
+    #[test]
+    fn test_state_sequence_len_matches_state_tensor_with_dummy_tokenizer() {
+        let tokenizer = JevTokenizer::empty_for_test();
+
+        // 固定部が空のため、トークン数がそのまま系列長となること。
+        let ids = [1u32, 2, 3];
+        let (input_ids, _) = tokenizer
+            .encode_state_tensor_from_ids(&ids, tokenizer.max_sequence_length())
+            .unwrap();
+        assert_eq!(input_ids.len(), tokenizer.state_sequence_len(ids.len()));
+
+        // 最大系列長で打ち切られること。
+        assert_eq!(
+            tokenizer.state_sequence_len(tokenizer.max_sequence_length() + 10),
+            tokenizer.max_sequence_length()
+        );
+    }
+
+    #[test]
+    fn test_state_sequence_len_matches_state_tensor_with_default_tokenizer() {
+        let Some(path) = default_tokenizer_path() else {
+            return;
+        };
+        let tokenizer = JevTokenizer::from_file(&path).unwrap();
+
+        // 特殊トークンと Prefix を含む実長と、再トークナイズなしの算出値が一致すること。
+        let state = "在庫が不足している。追加発注の判断が必要。";
+        let ids = tokenizer.encode_state(state).unwrap();
+        let (input_ids, _) = tokenizer.encode_state_tensor(state).unwrap();
+        assert_eq!(input_ids.len(), tokenizer.state_sequence_len(ids.len()));
+
+        // 事前エンコード済み ID からの生成結果が、文字列からの生成結果と一致すること。
+        let (from_ids, _) = tokenizer
+            .encode_state_tensor_from_ids(&ids, tokenizer.max_sequence_length())
+            .unwrap();
+        assert_eq!(from_ids, input_ids);
     }
 
     #[test]

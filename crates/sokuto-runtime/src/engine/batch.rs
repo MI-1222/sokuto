@@ -78,6 +78,8 @@ pub struct BatchInferenceOptions<'a> {
     pub coarse_config: Option<&'a CoarseToFineConfig>,
     /// 粗密 2 段階探索で使用する類似度スコアラー (任意、未設定時は `LexicalCoarseScorer` を使用)。
     pub coarse_scorer: Option<&'a dyn CoarseScorer>,
+    /// 事前エンコード済み State トークン ID 列 (任意、指定時は State の再トークナイズを省略)。
+    pub pretokenized_state: Option<&'a [u32]>,
 }
 
 impl<'a> BatchInferenceOptions<'a> {
@@ -113,6 +115,14 @@ impl<'a> BatchInferenceOptions<'a> {
     /// 粗密 2 段階探索で用いる類似度スコアラーを指定する。
     pub fn with_coarse_scorer(mut self, scorer: &'a dyn CoarseScorer) -> Self {
         self.coarse_scorer = Some(scorer);
+        self
+    }
+
+    /// 事前エンコード済み State トークン ID 列を指定し、推論内部での State 再トークナイズを省略する。
+    ///
+    /// `ids` は `state` 引数と同一テキストを `JevTokenizer::encode_state` でエンコードした結果であること。
+    pub fn with_pretokenized_state(mut self, ids: &'a [u32]) -> Self {
+        self.pretokenized_state = Some(ids);
         self
     }
 }
@@ -221,6 +231,7 @@ impl InferenceEngine {
             chunk_size,
             coarse_config,
             coarse_scorer,
+            pretokenized_state,
         } = options;
 
         if let Some(coarse_cfg) = coarse_config {
@@ -270,13 +281,20 @@ impl InferenceEngine {
             gating_config,
         };
 
-        let state_ids = tokenizer.encode_state(state)?;
+        let owned_state_ids;
+        let state_ids: &[u32] = match pretokenized_state {
+            Some(ids) => ids,
+            None => {
+                owned_state_ids = tokenizer.encode_state(state)?;
+                &owned_state_ids
+            }
+        };
         let effective_chunk_size = effective_single_model_chunk_size(chunk_size, state_ids.len());
 
         if let Some(chunk_limit) = effective_chunk_size.filter(|&c| effective_questions.len() > c) {
             for sub_questions in iter_map_chunks(effective_questions, chunk_limit) {
                 let batch = tokenizer.encode_batch_with_pretokenized_state(
-                    &state_ids,
+                    state_ids,
                     &sub_questions,
                     tokenizer.max_sequence_length(),
                 )?;
@@ -292,7 +310,7 @@ impl InferenceEngine {
             }
         } else {
             let batch = tokenizer.encode_batch_with_pretokenized_state(
-                &state_ids,
+                state_ids,
                 effective_questions,
                 tokenizer.max_sequence_length(),
             )?;

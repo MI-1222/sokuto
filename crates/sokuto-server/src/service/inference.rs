@@ -14,7 +14,7 @@ use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::gating::{GatingConfig, SystemRoutingSummary, evaluate_response_routing};
 use sokuto_core::schema::{Answer, Question, QuestionType, SystemOneRequest, Usage};
 use sokuto_runtime::engine::{
-    CachedStateFeatures, DualSessionEngine, StateCacheManager, StateHash,
+    BatchInferenceOptions, CachedStateFeatures, DualSessionEngine, StateCacheManager, StateHash,
 };
 use sokuto_runtime::hierarchical::mapping::HierarchicalMapping;
 use sokuto_runtime::hierarchical::{CoarseToFineRouter, HierarchicalRouterConfig};
@@ -236,33 +236,6 @@ impl InferenceService {
         // 4. ブロッキング推論タスクの隔離実行
         let (answers, prompt_tokens, routing_summary, route_records, cache_hit, cache_status_str) =
             tokio::task::spawn_blocking(move || {
-                let state_tokens = match &resolved_state {
-                    ResolvedStateInput::Inline { text, .. } => tokenizer
-                        .encode_state(text)
-                        .map(|toks| toks.len())
-                        .unwrap_or(0),
-                    ResolvedStateInput::Offloaded { .. } => 0,
-                };
-                let questions_tokens: usize = questions
-                    .values()
-                    .map(|q| {
-                        sokuto_runtime::tokenizer::prompt::format_prompt(q)
-                            .and_then(|f| {
-                                tokenizer
-                                    .inner()
-                                    .encode(f.suffix.as_str(), false)
-                                    .map_err(|e| {
-                                        sokuto_runtime::error::RuntimeError::TokenizerEncodeError(
-                                            e.to_string(),
-                                        )
-                                    })
-                            })
-                            .map(|toks| toks.len())
-                            .unwrap_or(0)
-                    })
-                    .sum();
-                let total_prompt_tokens = state_tokens + questions_tokens;
-
                 // 透過的粗密ルーティング対象質問の有無を判定 (マッピング適合性および候補数閾値ガード)
                 let has_hierarchical_target = if let Some(ref mapping) = hierarchical_mapping {
                     questions.values().any(|q| {
@@ -282,7 +255,7 @@ impl InferenceService {
                     false
                 };
 
-                let (mut answers, cache_hit, status_str) = match resolved_state {
+                let (mut answers, cache_hit, status_str, state_tokens) = match resolved_state {
                     ResolvedStateInput::Offloaded { cached, .. } => {
                         let de = dual_engine.as_ref().expect(
                             "Offloaded 選択時に dual_engine が存在することは検証済みであること。",
@@ -301,7 +274,7 @@ impl InferenceService {
                             hierarchical_config,
                             auto_hierarchical,
                         )?;
-                        (ans, true, "HIT")
+                        (ans, true, "HIT", cached.seq_len())
                     }
                     ResolvedStateInput::Inline { text, key } => {
                         if let (Some(de), Some(cm), Some(key)) = (&dual_engine, &cache_manager, key)
@@ -309,7 +282,11 @@ impl InferenceService {
                             let (cached_state, hit, status) = if let Some(cached) = cm.get(key) {
                                 (cached, true, "HIT")
                             } else {
-                                let (s_ids, s_mask) = tokenizer.encode_state_tensor(&text)?;
+                                let state_ids = tokenizer.encode_state(&text)?;
+                                let (s_ids, s_mask) = tokenizer.encode_state_tensor_from_ids(
+                                    &state_ids,
+                                    tokenizer.max_sequence_length(),
+                                )?;
                                 let cached = de.encode_and_cache_state(
                                     &text,
                                     &s_ids,
@@ -318,6 +295,7 @@ impl InferenceService {
                                 )?;
                                 (cached, false, "MISS")
                             };
+                            let state_tokens = cached_state.seq_len();
 
                             let ans = execute_dual_engine(
                                 de,
@@ -333,12 +311,13 @@ impl InferenceService {
                                 hierarchical_config,
                                 auto_hierarchical,
                             )?;
-                            (ans, hit, status)
+                            (ans, hit, status, state_tokens)
                         } else if has_hierarchical_target {
                             let mapping = hierarchical_mapping
                                 .as_ref()
                                 .expect("マッピングが存在すること。");
                             let state_ids = tokenizer.encode_state(&text)?;
+                            let state_tokens = tokenizer.state_sequence_len(state_ids.len());
                             let router = CoarseToFineRouter::new_with_pretokenized_state(
                                 &engine,
                                 &tokenizer,
@@ -392,33 +371,38 @@ impl InferenceService {
 
                             if !fallback_questions.is_empty() {
                                 let fallback_answers = engine
-                                    .evaluate_batch_questions_coarse_to_fine_chunked_with_gating(
+                                    .evaluate_batch_questions_with_options(
                                         &tokenizer,
                                         &text,
                                         &fallback_questions,
                                         &calib_config,
-                                        &coarse_config,
-                                        chunk_size,
-                                        Some(&gating_config),
+                                        BatchInferenceOptions::default()
+                                            .with_coarse_to_fine(&coarse_config)
+                                            .with_chunk_size(chunk_size)
+                                            .with_gating(Some(&gating_config))
+                                            .with_pretokenized_state(&state_ids),
                                     )?;
                                 for (qid, answer) in fallback_answers {
                                     combined_answers.insert(qid, answer);
                                 }
                             }
 
-                            (combined_answers, false, "BYPASS")
+                            (combined_answers, false, "BYPASS", state_tokens)
                         } else {
-                            let ans = engine
-                                .evaluate_batch_questions_coarse_to_fine_chunked_with_gating(
-                                    &tokenizer,
-                                    &text,
-                                    &questions,
-                                    &calib_config,
-                                    &coarse_config,
-                                    chunk_size,
-                                    Some(&gating_config),
-                                )?;
-                            (ans, false, "BYPASS")
+                            let state_ids = tokenizer.encode_state(&text)?;
+                            let state_tokens = tokenizer.state_sequence_len(state_ids.len());
+                            let ans = engine.evaluate_batch_questions_with_options(
+                                &tokenizer,
+                                &text,
+                                &questions,
+                                &calib_config,
+                                BatchInferenceOptions::default()
+                                    .with_coarse_to_fine(&coarse_config)
+                                    .with_chunk_size(chunk_size)
+                                    .with_gating(Some(&gating_config))
+                                    .with_pretokenized_state(&state_ids),
+                            )?;
+                            (ans, false, "BYPASS", state_tokens)
                         }
                     }
                 };
@@ -455,6 +439,12 @@ impl InferenceService {
                 } else {
                     (None, Vec::new())
                 };
+
+                // プロンプト総トークン数の集計 (State は各経路で確定済みの実長を 1 回のみ計上)。
+                let mut total_prompt_tokens = state_tokens;
+                for question in questions.values() {
+                    total_prompt_tokens += tokenizer.count_question_tokens(question)?;
+                }
 
                 Ok::<_, ServerError>((
                     answers,

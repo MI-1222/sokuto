@@ -254,14 +254,16 @@ fn violation_response(violation: GuardrailViolation) -> Response {
 
 /// Axum ミドルウェア: Inbound リクエストの双方向インラインガードレール判定。
 ///
-/// リクエストボディをゼロコピーで前処理し、禁止構文や脅威を検知した場合は
-/// `FastFailConfig::action` に従って処理する。
+/// リクエストボディをゼロコピーで前処理し、禁止構文や脅威を検知した場合は、
+/// 一致したルールの種類に割り当てられたアクション (`FastFailConfig::actions`) に従って処理する。
+/// 複数の種類に一致した場合は、最も重いアクションを適用する。
 ///
 /// - 走査範囲: JSON ボディは全フィールドの文字列 (キーを含む) を走査する。
 ///   JSON として解釈できないボディも、UTF-8 テキストとして走査する (不正なバイト列は置換文字へ変換して走査)。
 /// - `Block`: 即座に 400 Bad Request を返却する。
-/// - `Sanitize`: 一致箇所を [`REDACTION_PLACEHOLDER`](crate::guardrails::REDACTION_PLACEHOLDER) へ置換したボディを後続へフォワードする。
+/// - `Sanitize`: `Sanitize` のルールの一致箇所を [`REDACTION_PLACEHOLDER`](crate::guardrails::REDACTION_PLACEHOLDER) へ置換したボディを後続へフォワードする。
 ///   置換では除去できない一致 (縮約窓の連結境界のみで成立するもの) が残る場合は、フェイルクローズで 400 を返却する。
+///   置換後に `FlagOnly` のルールの一致だけが残る場合は、`FlagOnly` と同様にフラグを付けてフォワードする。
 /// - `FlagOnly`: 警告ログを出力し、違反情報をリクエスト拡張 (`GuardrailViolation`) に格納して後続へフォワードする。
 ///   レスポンスには [`GUARDRAIL_FLAG_HEADER`] ヘッダーを付与する。
 pub async fn inline_guardrail_middleware(
@@ -302,17 +304,22 @@ pub async fn inline_guardrail_middleware(
         (None, None) => Ok(()),
     };
 
+    // FlagOnly の違反を警告ログに出力し、リクエスト拡張へ格納する。
+    let flag = |parts: &mut axum::http::request::Parts, violation: GuardrailViolation| {
+        tracing::warn!(
+            rule = %violation.rule,
+            "Fast-Fail 禁止パターンを検知しましたが、FlagOnly 設定のため通過させます。"
+        );
+        parts.extensions.insert(violation);
+    };
+
     let mut flagged = false;
     let mut forwarded = bytes.clone();
     if let Err(violation) = scanned {
         match violation.action_taken {
             GuardrailAction::Block => return Err(violation_response(violation)),
             GuardrailAction::FlagOnly => {
-                tracing::warn!(
-                    rule = %violation.rule,
-                    "Fast-Fail 禁止パターンを検知しましたが、FlagOnly 設定のため通過させます。"
-                );
-                parts.extensions.insert(violation);
+                flag(&mut parts, violation);
                 flagged = true;
             }
             GuardrailAction::Sanitize => {
@@ -331,15 +338,25 @@ pub async fn inline_guardrail_middleware(
                     }
                     (None, None) => (None, Ok(())),
                 };
-                // 置換後も一致が残る、または再直列化に失敗した場合は、未検証のボディを通さず遮断する。
-                match (sanitized, rescan) {
-                    (Some(body), Ok(())) => {
-                        parts
-                            .headers
-                            .insert(CONTENT_LENGTH, HeaderValue::from(body.len()));
-                        forwarded = body;
+                // 置換後も FlagOnly 以外の一致が残る、または再直列化に失敗した場合は、未検証のボディを通さず遮断する。
+                // 再走査は重いアクションから照合するため、FlagOnly が返れば他の一致は残っていない。
+                let residual = match rescan {
+                    Ok(()) => None,
+                    Err(residual) if residual.action_taken == GuardrailAction::FlagOnly => {
+                        Some(residual)
                     }
-                    _ => return Err(violation_response(violation)),
+                    Err(_) => return Err(violation_response(violation)),
+                };
+                let Some(body) = sanitized else {
+                    return Err(violation_response(violation));
+                };
+                parts
+                    .headers
+                    .insert(CONTENT_LENGTH, HeaderValue::from(body.len()));
+                forwarded = body;
+                if let Some(residual) = residual {
+                    flag(&mut parts, residual);
+                    flagged = true;
                 }
             }
         }

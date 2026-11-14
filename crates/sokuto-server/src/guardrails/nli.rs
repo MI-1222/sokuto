@@ -13,6 +13,7 @@
 //!    $$\tau_{\text{effective}} = \tau_0 - \beta \cdot \text{SynonymCoverage}(\text{State}, \text{Claim})$$
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -22,10 +23,38 @@ use serde::{Deserialize, Serialize};
 ///
 /// `sign` は負数を表す符号 (`-`, `－`, `−`, `▲`, `△`, `▼`, `マイナス`) を捕捉する。
 /// 範囲表記 (`10-20`) の区切りとの区別は [`is_negative_sign`] が前方文脈で行う。
+///
+/// `unit` は通貨・個数・期間・重量・長さ・データ量の単位を捕捉する。単位の有無や種類の違いを
+/// 数値の同一視に使わせないため、`10g` と `10kg`、`3日` と `3年` が別単位として区別できる範囲を持たせている。
+/// 選択肢は前方一致の誤爆を避けるため、長い表記 (`時間`, `週間`, `kg`) を先に並べる。
+/// 英字単位は大文字小文字を区別せず、直後が英数字の場合 (`10 members` の `m` 等) は単位とみなさない。
 static NUMERIC_ENTITY_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?P<sign>[\-－−▲△▼]|マイナス)?(?P<val>[0-9０-９]+(?:[,\.，．][0-9０-９]+)*)\s*(?P<scale>万|億|兆)?\s*(?P<unit>円|ドル|%|％|個|本|件|人|名|倍)?")
-        .expect("数値エンティティ抽出正規表現のコンパイルに成功すること。")
+    Regex::new(concat!(
+        r"(?P<sign>[\-－−▲△▼]|マイナス)?",
+        r"(?P<val>[0-9０-９]+(?:[,\.，．][0-9０-９]+)*)",
+        r"(?:\s*(?P<scale>万|億|兆))?",
+        r"(?:\s*(?P<unit>",
+        r"円|ドル|ユーロ|ポンド|%|％|パーセント|個|本|件|人|名|倍|社|回|台|点|枚|冊|歳|才|店|位|",
+        r"年|か月|ヶ月|カ月|ケ月|月|週間|週|日|時間|時|分|秒|",
+        r"(?i-u:(?:tb|gb|mb|kb|km|kg|mg|cm|mm|ms|ml|g|m|l|s|t)(?-u:\b))",
+        r"))?",
+    ))
+    .expect("数値エンティティ抽出正規表現のコンパイルに成功すること。")
 });
+
+/// 単位の表層表記を比較用の正規形へ変換する。
+///
+/// 全角 `％`・`パーセント` は `%`、`名` は `人`、`才` は `歳`、`ヶ月`・`カ月`・`ケ月` は `か月` に統一する。
+/// 英字単位は小文字へそろえる。
+fn normalize_unit(unit: &str) -> String {
+    match unit {
+        "％" | "パーセント" => "%".to_string(),
+        "名" => "人".to_string(),
+        "才" => "歳".to_string(),
+        "ヶ月" | "カ月" | "ケ月" => "か月".to_string(),
+        other => other.to_ascii_lowercase(),
+    }
+}
 
 /// 符号文字が負数符号として扱えるかを判定する。
 ///
@@ -125,6 +154,16 @@ pub struct HallucinationVerificationResult {
 
 /// テキストから数値および日付エンティティを正規化抽出する。
 pub fn extract_normalized_entities(text: &str) -> Vec<NormalizedEntity> {
+    extract_entities_with_span(text)
+        .into_iter()
+        .map(|(entity, _)| entity)
+        .collect()
+}
+
+/// [`extract_normalized_entities`] の本体。各エンティティの `text` 内バイト範囲を併せて返す。
+///
+/// 範囲には符号・位取り・単位を含む。同義語救済が出現位置で照合できるようにするための内部関数である。
+fn extract_entities_with_span(text: &str) -> Vec<(NormalizedEntity, Range<usize>)> {
     let mut entities = Vec::new();
     let mut date_ranges = Vec::new();
 
@@ -159,11 +198,14 @@ pub fn extract_normalized_entities(text: &str) -> Vec<NormalizedEntity> {
             let date_val = (y * 10_000 + m * 100 + d) as f64;
             if let Some(whole_match) = caps.get(0) {
                 date_ranges.push(whole_match.range());
-                entities.push(NormalizedEntity {
-                    raw: whole_match.as_str().to_string(),
-                    normalized_value: date_val,
-                    unit: Some("date".to_string()),
-                });
+                entities.push((
+                    NormalizedEntity {
+                        raw: whole_match.as_str().to_string(),
+                        normalized_value: date_val,
+                        unit: Some("date".to_string()),
+                    },
+                    whole_match.range(),
+                ));
             }
         }
     }
@@ -217,48 +259,35 @@ pub fn extract_normalized_entities(text: &str) -> Vec<NormalizedEntity> {
             }
         }
 
-        // 単位の正規化 (全角% -> %, 名 -> 人)
-        let unit = caps.name("unit").map(|m| match m.as_str() {
-            "％" => "%".to_string(),
-            "名" => "人".to_string(),
-            other => other.to_string(),
-        });
+        let unit = caps.name("unit").map(|m| normalize_unit(m.as_str()));
 
         if is_negative {
             val = -val;
         }
 
-        entities.push(NormalizedEntity {
-            raw: whole_match.as_str().to_string(),
-            normalized_value: val,
-            unit,
-        });
+        entities.push((
+            NormalizedEntity {
+                raw: whole_match.as_str().to_string(),
+                normalized_value: val,
+                unit,
+            },
+            whole_range,
+        ));
     }
 
     entities
 }
 
-/// `text` 中の `term` の出現箇所のうち、エンティティ表層 `raw` を内包するものがあるかを判定する。
+/// `text` 中の `term` の出現箇所のうち、エンティティの範囲 `entity_range` を完全に内包するものがあるかを判定する。
 ///
-/// 符号付きエンティティ (`-2倍`) が符号なしの同義語 (`2倍`) に誤って救済されないよう、
-/// `raw` から符号を除いた表層で照合したうえで、`raw` 自体が符号を持つ場合は救済対象外とする。
-fn entity_within_term(text: &str, term: &str, raw: &str) -> bool {
-    let has_sign = raw
-        .chars()
-        .next()
-        .is_some_and(|c| matches!(c, '-' | '－' | '−' | '▲' | '△' | '▼'))
-        || raw.starts_with("マイナス");
-    if has_sign || raw.is_empty() {
-        return false;
-    }
+/// 表層文字列の部分一致ではなく出現位置で照合するため、無関係な数値の救済を防げる。
+/// - `2回` の `2` は、同義語 `2倍` の部分文字列であっても別の位置にあるため救済されない。
+/// - `12倍` は `2倍` の出現位置より手前から始まるため、桁が欠けた形で救済されない。
+/// - `-2倍`・`▲2倍` は符号が範囲に含まれ、符号なしの `2倍` より手前から始まるため救済されない。
+fn entity_within_term(text: &str, term: &str, entity_range: &Range<usize>) -> bool {
     text.match_indices(term).any(|(start, matched)| {
-        let span = &text[start..start + matched.len()];
-        // 符号が直前に付く出現箇所は負数表現であるため除外する
-        let negated = text[..start]
-            .chars()
-            .next_back()
-            .is_some_and(|c| matches!(c, '▲' | '△' | '▼' | '−'));
-        !negated && span.contains(raw)
+        let end = start + matched.len();
+        start <= entity_range.start && entity_range.end <= end
     })
 }
 
@@ -267,13 +296,13 @@ fn entity_within_term(text: &str, term: &str, raw: &str) -> bool {
 /// Claim 側に現れるエンティティが State 側に存在しない場合、または数値や単位が異なる場合に不整合と判定する。
 pub fn check_entity_mismatch(state: &str, claim: &str) -> bool {
     let state_entities = extract_normalized_entities(state);
-    let claim_entities = extract_normalized_entities(claim);
+    let claim_entities = extract_entities_with_span(claim);
 
     if claim_entities.is_empty() {
         return false;
     }
 
-    for claim_ent in &claim_entities {
+    for (claim_ent, claim_range) in &claim_entities {
         // 単位の一致および数値/日付の許容誤差照合
         let found = state_entities.iter().any(|se| {
             let unit_matched = se.unit == claim_ent.unit;
@@ -293,8 +322,8 @@ pub fn check_entity_mismatch(state: &str, claim: &str) -> bool {
             // 同義語表現 (例: state に「倍増」があり、claim_ent が「2倍」「100%増」の場合) を救済。
             // 救済は当該エンティティを内包する同義語の出現箇所に限定し、文全体の同義語存在では適用しない。
             let is_covered_by_synonym = SYNONYM_PAIRS.iter().any(|(s1, s2)| {
-                (state.contains(s1) && entity_within_term(claim, s2, &claim_ent.raw))
-                    || (state.contains(s2) && entity_within_term(claim, s1, &claim_ent.raw))
+                (state.contains(s1) && entity_within_term(claim, s2, claim_range))
+                    || (state.contains(s2) && entity_within_term(claim, s1, claim_range))
             });
 
             if !is_covered_by_synonym {
@@ -633,6 +662,71 @@ mod tests {
             state,
             "売上は2倍で、不具合は5件です。"
         ));
+    }
+
+    #[test]
+    fn test_unit_substitution_is_detected() {
+        // 単位のすり替えを検知: 重量・期間・通貨
+        for (state, claim) in [
+            ("投与量は 10kgです。", "投与量は 10gです。"),
+            ("投与量は 10gです。", "投与量は 10kgです。"),
+            ("保証期間は 3年です。", "保証期間は 3日です。"),
+            ("価格は 50ドルです。", "価格は 50ユーロです。"),
+            ("期間は 3週間です。", "期間は 3か月です。"),
+            ("容量は 5GBです。", "容量は 5MBです。"),
+        ] {
+            assert!(
+                check_entity_mismatch(state, claim),
+                "単位のすり替えを検知できず失敗: {state} / {claim}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_equivalent_unit_notations_match() {
+        // 表記ゆれは同一単位として扱う。
+        for (state, claim) in [
+            ("容量は 5GBです。", "容量は 5 gbです。"),
+            ("期間は 3か月です。", "期間は 3ヶ月です。"),
+            ("年齢は 20歳です。", "年齢は 20才です。"),
+            ("達成率は 50%です。", "達成率は 50パーセントです。"),
+            ("重量は 10 kgです。", "重量は 10kgです。"),
+        ] {
+            assert!(
+                !check_entity_mismatch(state, claim),
+                "同一単位の表記ゆれを不整合と判定し失敗: {state} / {claim}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_ascii_unit_requires_word_boundary() {
+        // 英単語の先頭文字を単位として誤抽出しない。
+        let entities = extract_normalized_entities("members 10 members and 5 sets");
+        assert_eq!(entities.len(), 2);
+        assert!(entities.iter().all(|e| e.unit.is_none()));
+    }
+
+    #[test]
+    fn test_synonym_rescue_rejects_unrelated_number() {
+        let state = "売上は倍増しました。";
+        // 同義語 `2倍` の部分文字列にすぎない無関係な数値は救済されない。
+        assert!(check_entity_mismatch(
+            state,
+            "売上は倍増し、2社が参加しました。"
+        ));
+        assert!(check_entity_mismatch(
+            state,
+            "売上は2倍で、2回目の発表です。"
+        ));
+        // 桁が異なる倍率、符号付きの倍率は救済されない。
+        assert!(check_entity_mismatch(state, "売上は12倍になりました。"));
+        assert!(check_entity_mismatch(state, "売上は-2倍になりました。"));
+        assert!(check_entity_mismatch(state, "売上は▲2倍になりました。"));
+        // 同義語そのものは従来どおり救済される。
+        assert!(!check_entity_mismatch(state, "売上は2倍になりました。"));
+        assert!(!check_entity_mismatch(state, "売上は100%増でした。"));
+        assert!(check_entity_mismatch(state, "売上は1100%増でした。"));
     }
 
     #[test]

@@ -322,20 +322,36 @@ pub fn normalize_for_scan(text: &str) -> Cow<'_, str> {
     base
 }
 
+impl GuardrailAction {
+    /// 違反時アクションの重さを返す。値が小さいほど重い。
+    ///
+    /// 全バリアントを明示的に列挙する。バリアントを追加すると、ここでコンパイルエラーとなり、
+    /// 重さの割り当てと [`SEVERITY_ORDER`] への追加を忘れられない。
+    const fn severity_rank(self) -> usize {
+        match self {
+            Self::Block => 0,
+            Self::Sanitize => 1,
+            Self::FlagOnly => 2,
+        }
+    }
+}
+
 /// 違反時アクションの重い順。走査はこの順に段を照合する。
+///
+/// 並びは [`GuardrailAction::severity_rank`] と一致しなければならない。不一致はコンパイル時に検出する。
 const SEVERITY_ORDER: [GuardrailAction; 3] = [
     GuardrailAction::Block,
     GuardrailAction::Sanitize,
     GuardrailAction::FlagOnly,
 ];
 
-/// 違反時アクションの重さを返す。値が小さいほど重い。
-fn severity_rank(action: GuardrailAction) -> usize {
-    SEVERITY_ORDER
-        .iter()
-        .position(|&candidate| candidate == action)
-        .unwrap_or(SEVERITY_ORDER.len())
-}
+const _: () = {
+    let mut index = 0;
+    while index < SEVERITY_ORDER.len() {
+        assert!(SEVERITY_ORDER[index].severity_rank() == index);
+        index += 1;
+    }
+};
 
 /// 走査結果を `heaviest` へ畳み込む。`Block` に達した場合は走査の打ち切りを示す `Break` を返す。
 ///
@@ -346,7 +362,7 @@ fn record_violation(
 ) -> ControlFlow<()> {
     if let Err(violation) = result {
         let heavier = heaviest.as_ref().is_none_or(|current| {
-            severity_rank(violation.action_taken) < severity_rank(current.action_taken)
+            violation.action_taken.severity_rank() < current.action_taken.severity_rank()
         });
         if heavier {
             *heaviest = Some(violation);

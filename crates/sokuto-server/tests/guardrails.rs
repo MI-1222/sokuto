@@ -3,84 +3,24 @@
 //! OOM 防壁、特殊トークン偽装無害化、コンテキスト縮約、相対日時絶対正規化、
 //! 算術集計事前ヘルパー、およびマイクロバッチチャンキングの統合挙動を包括的に検証する。
 
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
+
+use common::init_app_state_with_guardrails;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
-use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::schema::{
     Question, StateBatchRequest, StateBatchResponse, SystemOneRequest, SystemOneResponse,
 };
-use sokuto_runtime::engine::{
-    CoarseToFineConfig, InferenceEngine, SessionConfig, StateCacheManager,
-};
-use sokuto_runtime::tokenizer::JevTokenizer;
+use sokuto_runtime::engine::StateCacheManager;
 use sokuto_server::create_router;
 use sokuto_server::error::ErrorResponse;
 use sokuto_server::guardrails::GuardrailConfig;
 use sokuto_server::guardrails::limits::LimitsConfig;
-use sokuto_server::state::AppState;
 use tower::ServiceExt;
-
-/// ワークスペースのルートディレクトリを取得する。
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("ワークスペースルートの解決に失敗しました。")
-        .to_path_buf()
-}
-
-/// 配布モデルディレクトリを取得する。
-fn default_model_dir() -> PathBuf {
-    workspace_root().join("models").join("default")
-}
-
-/// テスト用 `AppState` の初期化ヘルパー。
-fn init_test_app_state_with_guardrail(
-    guardrail_config: GuardrailConfig,
-    chunk_size: usize,
-) -> Option<Arc<AppState>> {
-    let model_dir = default_model_dir();
-    let onnx_path = model_dir.join("model.onnx");
-    let tok_path = model_dir.join("tokenizer.json");
-    let calib_path = model_dir.join("calibration.json");
-
-    if !onnx_path.exists() || !tok_path.exists() {
-        return None;
-    }
-
-    let session_config = SessionConfig {
-        pool_size: 1,
-        ..Default::default()
-    };
-
-    let engine = Arc::new(InferenceEngine::new(&onnx_path, session_config).ok()?);
-    let tokenizer = Arc::new(JevTokenizer::from_file(&tok_path).ok()?);
-    let calib_config = if calib_path.exists() {
-        std::fs::read_to_string(&calib_path)
-            .ok()
-            .and_then(|s| CalibrationConfig::from_json_str(&s).ok())
-            .unwrap_or_default()
-    } else {
-        CalibrationConfig::default()
-    };
-
-    let state = AppState::with_guardrails(
-        engine,
-        tokenizer,
-        Arc::new(calib_config),
-        CoarseToFineConfig::default(),
-        chunk_size,
-        guardrail_config,
-    );
-
-    Some(Arc::new(state))
-}
 
 /// ルーターのボディ上限が `LimitsConfig::max_body_bytes` に連動することの検証。
 #[tokio::test]
@@ -93,7 +33,7 @@ async fn test_router_body_limit_follows_limits_config() {
         ..Default::default()
     };
 
-    let state = match init_test_app_state_with_guardrail(guardrail_config, 16) {
+    let state = match init_app_state_with_guardrails(guardrail_config, 16) {
         Some(s) => s,
         None => return,
     };
@@ -137,7 +77,7 @@ async fn test_guardrail_oom_limits_fast_fail() {
         ..Default::default()
     };
 
-    let state = match init_test_app_state_with_guardrail(guardrail_config, 16) {
+    let state = match init_app_state_with_guardrails(guardrail_config, 16) {
         Some(s) => s,
         None => return,
     };
@@ -203,7 +143,7 @@ async fn test_guardrail_oom_limits_fast_fail() {
 
 #[tokio::test]
 async fn test_guardrail_sanitization_and_inference_success() {
-    let state = match init_test_app_state_with_guardrail(GuardrailConfig::default(), 16) {
+    let state = match init_app_state_with_guardrails(GuardrailConfig::default(), 16) {
         Some(s) => s,
         None => return,
     };
@@ -251,7 +191,7 @@ async fn test_guardrail_temporal_and_arithmetic_enrichment() {
     let mut guardrail_config = GuardrailConfig::default();
     guardrail_config.temporal.attach_reference_time = true;
 
-    let state = match init_test_app_state_with_guardrail(guardrail_config, 16) {
+    let state = match init_app_state_with_guardrails(guardrail_config, 16) {
         Some(s) => s,
         None => return,
     };
@@ -297,7 +237,7 @@ async fn test_guardrail_temporal_and_arithmetic_enrichment() {
 #[tokio::test]
 async fn test_guardrail_chunked_batch_execution() {
     // チャンクサイズを 2 に設定し、4 つの質問をマイクロバッチ分割で処理
-    let state = match init_test_app_state_with_guardrail(GuardrailConfig::default(), 2) {
+    let state = match init_app_state_with_guardrails(GuardrailConfig::default(), 2) {
         Some(s) => s,
         None => return,
     };
@@ -363,7 +303,7 @@ async fn test_guardrail_chunked_batch_execution() {
 
 #[tokio::test]
 async fn test_guardrail_score_prefix_sanitization_and_key_restoration() {
-    let state = match init_test_app_state_with_guardrail(GuardrailConfig::default(), 16) {
+    let state = match init_app_state_with_guardrails(GuardrailConfig::default(), 16) {
         Some(s) => s,
         None => return,
     };
@@ -471,7 +411,7 @@ async fn test_guardrail_score_prefix_sanitization_and_key_restoration() {
 
 #[tokio::test]
 async fn test_guardrail_noul_instruction_normalization() {
-    let state = match init_test_app_state_with_guardrail(GuardrailConfig::default(), 16) {
+    let state = match init_app_state_with_guardrails(GuardrailConfig::default(), 16) {
         Some(s) => s,
         None => return,
     };
@@ -553,7 +493,7 @@ async fn test_guardrail_noul_instruction_normalization() {
 /// サニタイズ後の State から算出されたキャッシュハッシュキーが返却されることを検証する。
 #[tokio::test]
 async fn test_guardrail_state_batch_sanitization_and_cache_hash() {
-    let state = match init_test_app_state_with_guardrail(GuardrailConfig::default(), 16) {
+    let state = match init_app_state_with_guardrails(GuardrailConfig::default(), 16) {
         Some(s) => s,
         None => return,
     };

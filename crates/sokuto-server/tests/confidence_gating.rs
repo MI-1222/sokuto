@@ -4,78 +4,24 @@
 //! (`auto_execute`, `confirm_or_escalate`, `fallback`)、Margin ガード、
 //! レスポンスメタデータ、System 2 エスカレーションペイロード、および Prometheus 監視を包括的に検証する。
 
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
+
+use common::init_test_app_state;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use indexmap::IndexMap;
 use serde_json::Value;
-use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::gating::{DecisionRoute, GatingConfig, GatingThresholds};
 use sokuto_core::schema::{Criteria, Question, SystemOneRequest, SystemOneResponse};
-use sokuto_runtime::engine::{CoarseToFineConfig, InferenceEngine, SessionConfig};
-use sokuto_runtime::tokenizer::JevTokenizer;
 use sokuto_server::create_router;
-use sokuto_server::state::AppState;
 use tower::ServiceExt;
-
-/// ワークスペースのルートディレクトリを取得する。
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("ワークスペースルートの解決に失敗しました。")
-        .to_path_buf()
-}
-
-/// 配布モデルディレクトリを取得する。
-fn default_model_dir() -> PathBuf {
-    workspace_root().join("models").join("default")
-}
-
-/// テスト用 `AppState` の初期化ヘルパー。
-fn init_test_app_state() -> Option<Arc<AppState>> {
-    let model_dir = default_model_dir();
-    let onnx_path = model_dir.join("model.onnx");
-    let tok_path = model_dir.join("tokenizer.json");
-    let calib_path = model_dir.join("calibration.json");
-
-    if !onnx_path.exists() || !tok_path.exists() {
-        return None;
-    }
-
-    let session_config = SessionConfig {
-        pool_size: 1,
-        ..Default::default()
-    };
-
-    let engine = Arc::new(InferenceEngine::new(&onnx_path, session_config).ok()?);
-    let tokenizer = Arc::new(JevTokenizer::from_file(&tok_path).ok()?);
-    let calib_config = if calib_path.exists() {
-        std::fs::read_to_string(&calib_path)
-            .ok()
-            .and_then(|s| CalibrationConfig::from_json_str(&s).ok())
-            .unwrap_or_default()
-    } else {
-        CalibrationConfig::default()
-    };
-
-    Some(Arc::new(AppState::with_options(
-        engine,
-        tokenizer,
-        Arc::new(calib_config),
-        CoarseToFineConfig::default(),
-        128,
-        16,
-    )))
-}
 
 /// 高確信度リクエストによる `auto_execute` ルーティングの検証。
 #[tokio::test]
 async fn test_gating_auto_execute_routing() {
-    let state = match init_test_app_state() {
+    let state = match init_test_app_state(128) {
         Some(s) => s,
         None => return,
     };
@@ -152,7 +98,7 @@ async fn test_gating_auto_execute_routing() {
 /// 競合・閾値制御による `confirm_or_escalate` と System 2 エスカレーションペイロードの検証。
 #[tokio::test]
 async fn test_gating_confirm_or_escalate_with_system2_context() {
-    let state = match init_test_app_state() {
+    let state = match init_test_app_state(128) {
         Some(s) => s,
         None => return,
     };
@@ -227,7 +173,7 @@ async fn test_gating_confirm_or_escalate_with_system2_context() {
 /// 低確信度時の `fallback` ルーティングの検証。
 #[tokio::test]
 async fn test_gating_fallback_routing() {
-    let state = match init_test_app_state() {
+    let state = match init_test_app_state(128) {
         Some(s) => s,
         None => return,
     };
@@ -279,7 +225,7 @@ async fn test_gating_fallback_routing() {
 /// ゲーティング無効化オプトアウト時の検証。
 #[tokio::test]
 async fn test_gating_disabled_opt_out() {
-    let state = match init_test_app_state() {
+    let state = match init_test_app_state(128) {
         Some(s) => s,
         None => return,
     };
@@ -322,7 +268,7 @@ async fn test_gating_disabled_opt_out() {
 /// ゲーティングメトリクスが Prometheus レコーダーに記録されることを検証。
 #[tokio::test]
 async fn test_gating_metrics_recorded() {
-    let state = match init_test_app_state() {
+    let state = match init_test_app_state(128) {
         Some(s) => s,
         None => return,
     };
@@ -354,7 +300,7 @@ async fn test_gating_metrics_recorded() {
 /// および逆転閾値のパッチ指定時に HTTP 400 で拒否されることの検証。
 #[tokio::test]
 async fn test_gating_partial_patch_application_and_rejection() {
-    let state = match init_test_app_state() {
+    let state = match init_test_app_state(128) {
         Some(s) => s,
         None => return,
     };
@@ -424,7 +370,7 @@ async fn test_gating_partial_patch_application_and_rejection() {
 /// オフロード経路(キャッシュミス検証)へ直行することの検証。
 #[tokio::test]
 async fn test_empty_state_offload_bypass_guardrail() {
-    let state = match init_test_app_state() {
+    let state = match init_test_app_state(128) {
         Some(s) => s,
         None => return,
     };

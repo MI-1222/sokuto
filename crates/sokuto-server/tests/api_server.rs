@@ -4,7 +4,9 @@
 //! ヘルスチェック、Readiness、Prometheus メトリクス、Swagger UI、
 //! および `POST /v1/systemone` の推論正常系・異常系バリデーションを網羅的に検証する。
 
-use std::path::PathBuf;
+mod common;
+
+use common::init_test_app_state;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -12,69 +14,12 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use indexmap::IndexMap;
 use serde_json::Value;
-use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::schema::{Criteria, Question, SystemOneRequest, SystemOneResponse};
-use sokuto_runtime::engine::{CoarseToFineConfig, InferenceEngine, SessionConfig};
-use sokuto_runtime::tokenizer::JevTokenizer;
 use sokuto_server::CorsConfig;
 use sokuto_server::create_router;
 use sokuto_server::error::ErrorResponse;
 use sokuto_server::metrics::setup_metrics_recorder;
-use sokuto_server::state::AppState;
 use tower::ServiceExt;
-
-/// ワークスペースのルートディレクトリを取得する。
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("ワークスペースルートの解決に失敗しました。")
-        .to_path_buf()
-}
-
-/// 配布モデルディレクトリを取得する。
-fn default_model_dir() -> PathBuf {
-    workspace_root().join("models").join("default")
-}
-
-/// テスト用 `AppState` の初期化ヘルパー。
-fn init_test_app_state(max_questions: usize) -> Option<Arc<AppState>> {
-    let model_dir = default_model_dir();
-    let onnx_path = model_dir.join("model.onnx");
-    let tok_path = model_dir.join("tokenizer.json");
-    let calib_path = model_dir.join("calibration.json");
-
-    if !onnx_path.exists() || !tok_path.exists() {
-        return None;
-    }
-
-    let session_config = SessionConfig {
-        pool_size: 1,
-        ..Default::default()
-    };
-
-    let engine = Arc::new(InferenceEngine::new(&onnx_path, session_config).ok()?);
-    let tokenizer = Arc::new(JevTokenizer::from_file(&tok_path).ok()?);
-    let calib_config = if calib_path.exists() {
-        std::fs::read_to_string(&calib_path)
-            .ok()
-            .and_then(|s| CalibrationConfig::from_json_str(&s).ok())
-            .unwrap_or_default()
-    } else {
-        CalibrationConfig::default()
-    };
-
-    let state = AppState::with_options(
-        engine,
-        tokenizer,
-        Arc::new(calib_config),
-        CoarseToFineConfig::default(),
-        max_questions,
-        16,
-    );
-
-    Some(Arc::new(state))
-}
 
 #[tokio::test]
 async fn test_health_and_readiness_endpoints() {

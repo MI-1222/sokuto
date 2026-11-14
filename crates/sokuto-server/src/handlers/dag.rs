@@ -115,7 +115,13 @@ pub async fn dag_handler(
     } else {
         "completed"
     };
-    record_dag_execution(&dag_id, status_str, result.total_duration_ms / 1000.0);
+    record_dag_execution(status_str, result.total_duration_ms / 1000.0);
+    tracing::info!(
+        dag_id = %dag_id,
+        status = status_str,
+        duration_ms = result.total_duration_ms,
+        "DAG 実行が完了。"
+    );
 
     for (node_id, step) in &result.steps {
         let node_type_str = match step.node_type {
@@ -124,7 +130,14 @@ pub async fn dag_handler(
             DagNodeType::Parallel => "parallel",
             DagNodeType::Escalate => "escalate",
         };
-        record_dag_node_execution(&dag_id, node_id, node_type_str, step.duration_ms / 1000.0);
+        record_dag_node_execution(node_type_str, step.duration_ms / 1000.0);
+        tracing::debug!(
+            dag_id = %dag_id,
+            node_id = %node_id,
+            node_type = node_type_str,
+            duration_ms = step.duration_ms,
+            "DAG ノードの実行が完了。"
+        );
     }
 
     record_http_request("/v1/systemone/dag", 200);

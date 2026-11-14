@@ -103,8 +103,6 @@ fn register_initial_metrics() {
     .increment(0);
     counter!(
         METRIC_DAG_NODE_EXECUTIONS_TOTAL,
-        "dag_id" => "default",
-        "node_id" => "root",
         "node_type" => "inference"
     )
     .increment(0);
@@ -121,14 +119,11 @@ fn register_initial_metrics() {
     histogram!(METRIC_CONFIDENCE_SCORE).record(0.0);
     histogram!(
         METRIC_DAG_EXECUTION_DURATION_SECONDS,
-        "dag_id" => "default",
-        "status" => "success"
+        "status" => "completed"
     )
     .record(0.0);
     histogram!(
         METRIC_DAG_NODE_DURATION_SECONDS,
-        "dag_id" => "default",
-        "node_id" => "root",
         "node_type" => "inference"
     )
     .record(0.0);
@@ -184,30 +179,31 @@ pub fn record_gating_route(route: &str, question_type: &str) {
 }
 
 /// DAG 全体の実行所要時間(秒)を記録する。
-pub fn record_dag_execution(dag_id: &str, status: &str, duration_secs: f64) {
+///
+/// ラベルは有界な `status` のみを用いる。クライアントが指定できる `dag_id` は
+/// 時系列のカーディナリティ爆発を招くため、メトリクスには含めず `tracing` ログへ出力する。
+pub fn record_dag_execution(status: &'static str, duration_secs: f64) {
     histogram!(
         METRIC_DAG_EXECUTION_DURATION_SECONDS,
-        "dag_id" => dag_id.to_string(),
-        "status" => status.to_string(),
+        "status" => status,
     )
     .record(duration_secs);
 }
 
 /// DAG ノードごとの実行所要時間(秒)および実行数を記録する。
-pub fn record_dag_node_execution(dag_id: &str, node_id: &str, node_type: &str, duration_secs: f64) {
+///
+/// ラベルは有界な `node_type` のみを用いる。`dag_id` と `node_id` は任意文字列のため
+/// メトリクスには含めず、`tracing` ログで追跡する。
+pub fn record_dag_node_execution(node_type: &'static str, duration_secs: f64) {
     histogram!(
         METRIC_DAG_NODE_DURATION_SECONDS,
-        "dag_id" => dag_id.to_string(),
-        "node_id" => node_id.to_string(),
-        "node_type" => node_type.to_string(),
+        "node_type" => node_type,
     )
     .record(duration_secs);
 
     counter!(
         METRIC_DAG_NODE_EXECUTIONS_TOTAL,
-        "dag_id" => dag_id.to_string(),
-        "node_id" => node_id.to_string(),
-        "node_type" => node_type.to_string(),
+        "node_type" => node_type,
     )
     .increment(1);
 }

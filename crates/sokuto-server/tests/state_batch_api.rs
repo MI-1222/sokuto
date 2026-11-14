@@ -16,9 +16,7 @@ use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::schema::{
     Question, StateBatchRequest, StateBatchResponse, SystemOneRequest, SystemOneResponse,
 };
-use sokuto_runtime::engine::{
-    CacheCompressionMode, CoarseToFineConfig, InferenceEngine, SessionConfig, StateCacheManager,
-};
+use sokuto_runtime::engine::{CoarseToFineConfig, InferenceEngine, SessionConfig};
 use sokuto_runtime::hierarchical::HierarchicalMapping;
 use sokuto_runtime::tokenizer::JevTokenizer;
 use sokuto_server::create_router;
@@ -55,7 +53,7 @@ fn init_test_app_state() -> Option<Arc<AppState>> {
         ..Default::default()
     };
 
-    let engine = Arc::new(InferenceEngine::new(&onnx_path, session_config).ok()?);
+    let engine = Arc::new(InferenceEngine::new(&onnx_path, session_config.clone()).ok()?);
     let tokenizer = Arc::new(JevTokenizer::from_file(&tok_path).ok()?);
     let calib_config = if calib_path.exists() {
         std::fs::read_to_string(&calib_path)
@@ -66,12 +64,7 @@ fn init_test_app_state() -> Option<Arc<AppState>> {
         CalibrationConfig::default()
     };
 
-    let cache_manager = Arc::new(StateCacheManager::new(
-        64 * 1024 * 1024,
-        600,
-        CacheCompressionMode::Fp16,
-    ));
-
+    // デュアルセッションモデルが存在する場合のみ State キャッシュ付きバックエンドとなる。
     let mut state = AppState::with_options(
         engine,
         tokenizer,
@@ -79,8 +72,8 @@ fn init_test_app_state() -> Option<Arc<AppState>> {
         CoarseToFineConfig::default(),
         128,
         16,
-    );
-    state.cache_manager = Some(cache_manager);
+    )
+    .init_dual_engine_from_dir(&model_dir, session_config);
     state.hierarchical_mapping = Some(Arc::new(HierarchicalMapping::banking77()));
     state.auto_hierarchical = true;
 
@@ -96,6 +89,10 @@ async fn test_systemone_transparent_cache_headers() {
             return;
         }
     };
+    if state.backend.dual().is_none() {
+        eprintln!("スキップ: デュアルセッションモデルが存在しません。");
+        return;
+    }
 
     let app = create_router(state, None);
 
@@ -191,6 +188,10 @@ async fn test_state_batch_endpoint() {
             return;
         }
     };
+    if state.backend.dual().is_none() {
+        eprintln!("スキップ: デュアルセッションモデルが存在しません。");
+        return;
+    }
 
     let app = create_router(state, None);
 

@@ -175,17 +175,12 @@ impl InferenceService {
         let is_state_empty = state_text.trim().is_empty();
 
         let resolved_state = if is_state_empty {
-            // State-Offloading 経路: デュアルエンジンおよびキャッシュマネージャーが必須
-            let cm = self.state.cache_manager.as_ref().ok_or_else(|| {
+            // State-Offloading 経路: デュアルエンジン構成(キャッシュマネージャー込み)が必須
+            let (_, cm) = self.state.backend.dual().ok_or_else(|| {
                 ServerError::StateCacheMiss(
-                    "State キャッシュマネージャーが無効化されているため、State オフロード推論を実行できません。State 本文を含めて再送してください。".to_string(),
+                    "デュアルセッションエンジンおよび State キャッシュが無効化されているため、State オフロード推論を実行できません。State 本文を含めて再送してください。".to_string(),
                 )
             })?;
-            if self.state.dual_engine.is_none() {
-                return Err(ServerError::StateCacheMiss(
-                    "デュアルセッションエンジンが無効化されているため、State オフロード推論を実行できません。State 本文を含めて再送してください。".to_string(),
-                ));
-            }
 
             if let Some(ref h_str) = client_hash_str {
                 let key = h_str.parse::<StateHash>().map_err(|e| {
@@ -203,7 +198,7 @@ impl InferenceService {
                 ));
             }
         } else {
-            let key = self.state.cache_manager.as_ref().map(|_| {
+            let key = self.state.backend.cache_manager().map(|_| {
                 StateCacheManager::compute_key(cache_key_source(&state_text, state_body_len))
             });
             ResolvedStateInput::Inline {
@@ -214,9 +209,7 @@ impl InferenceService {
 
         let state_key = resolved_state.state_key();
 
-        let engine = Arc::clone(&self.state.engine);
-        let dual_engine = self.state.dual_engine.clone();
-        let cache_manager = self.state.cache_manager.clone();
+        let backend = self.state.backend.clone();
         let tokenizer = Arc::clone(&self.state.tokenizer);
         let calib_config = Arc::clone(&self.state.calib_config);
         let coarse_config = self.state.coarse_config.clone();
@@ -238,6 +231,7 @@ impl InferenceService {
         // 4. ブロッキング推論タスクの隔離実行
         let (answers, prompt_tokens, routing_summary, route_records, cache_hit, cache_status_str) =
             tokio::task::spawn_blocking(move || {
+                let engine = backend.engine();
                 // 透過的粗密ルーティング対象質問が 1 つでもある場合のみマッピングを有効化する。
                 let active_mapping = hierarchical_mapping.as_deref().filter(|mapping| {
                     questions
@@ -247,9 +241,12 @@ impl InferenceService {
 
                 let (mut answers, cache_hit, status_str, state_tokens) = match resolved_state {
                     ResolvedStateInput::Offloaded { cached, .. } => {
-                        let de = dual_engine.as_ref().expect(
-                            "Offloaded 選択時に dual_engine が存在することは検証済みであること。",
-                        );
+                        let (de, _) = backend.dual().ok_or_else(|| {
+                            ServerError::Internal(
+                                "State オフロード推論でデュアルエンジン構成が失われました。"
+                                    .to_string(),
+                            )
+                        })?;
                         let ans = execute_dual_engine(
                             de,
                             &cached,
@@ -266,8 +263,7 @@ impl InferenceService {
                         (ans, true, "HIT", cached.seq_len())
                     }
                     ResolvedStateInput::Inline { text, key } => {
-                        if let (Some(de), Some(cm), Some(key)) = (&dual_engine, &cache_manager, key)
-                        {
+                        if let (Some((de, cm)), Some(key)) = (backend.dual(), key) {
                             let (cached_state, hit, status) = if let Some(cached) = cm.get(key) {
                                 (cached, true, "HIT")
                             } else {
@@ -304,7 +300,7 @@ impl InferenceService {
                             let state_ids = tokenizer.encode_state(&text)?;
                             let state_tokens = tokenizer.state_sequence_len(state_ids.len());
                             let router = CoarseToFineRouter::new_with_pretokenized_state(
-                                &engine,
+                                engine,
                                 &tokenizer,
                                 &state_ids,
                                 mapping,

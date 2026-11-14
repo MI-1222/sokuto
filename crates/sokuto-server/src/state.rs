@@ -20,11 +20,78 @@ use crate::guardrails::{GuardrailConfig, GuardrailPipeline};
 /// デフォルトのバッチチャンクサイズ。
 pub const DEFAULT_CHUNK_SIZE: usize = 16;
 
+/// 推論バックエンドの構成。
+///
+/// 単一モデル構成と、2 セッション分割型モデル(State エンコーダー + Query 評価器)構成を区別する。
+/// デュアルエンジンと State キャッシュマネージャーは常に対で存在するため、
+/// 片方だけが有効という不正状態は型レベルで構築できない。
+#[derive(Clone)]
+pub enum InferenceBackend {
+    /// 単一モデルのみで推論する構成(State 中間特徴量キャッシュは無効)。
+    Single {
+        /// ONNX Runtime 推論エンジン(内部でセッションプールと同期制御を保持)。
+        engine: Arc<InferenceEngine>,
+    },
+    /// 2 セッション分割型の長文推論と State キャッシュを併用する構成。
+    Dual {
+        /// 単一モデル推論エンジン(DAG 実行器および Readiness 判定で併用する)。
+        engine: Arc<InferenceEngine>,
+        /// 2 セッション分割型長文推論エンジン。
+        dual_engine: Arc<DualSessionEngine>,
+        /// State 中間特徴量キャッシュマネージャー。
+        cache_manager: Arc<StateCacheManager>,
+    },
+}
+
+impl InferenceBackend {
+    /// 単一モデル推論エンジンを返す。どちらの構成でも常に存在する。
+    pub fn engine(&self) -> &Arc<InferenceEngine> {
+        match self {
+            Self::Single { engine } | Self::Dual { engine, .. } => engine,
+        }
+    }
+
+    /// デュアルエンジンと State キャッシュマネージャーの組を返す。
+    ///
+    /// 単一モデル構成の場合は `None`。
+    pub fn dual(&self) -> Option<(&Arc<DualSessionEngine>, &Arc<StateCacheManager>)> {
+        match self {
+            Self::Single { .. } => None,
+            Self::Dual {
+                dual_engine,
+                cache_manager,
+                ..
+            } => Some((dual_engine, cache_manager)),
+        }
+    }
+
+    /// State キャッシュマネージャーを返す。単一モデル構成の場合は `None`。
+    pub fn cache_manager(&self) -> Option<&Arc<StateCacheManager>> {
+        self.dual().map(|(_, cache_manager)| cache_manager)
+    }
+
+    /// デュアルエンジン構成へ切り替えた新しいバックエンドを返す。
+    ///
+    /// 既存の単一モデル推論エンジンは引き継ぐ。
+    fn into_dual(
+        self,
+        dual_engine: Arc<DualSessionEngine>,
+        cache_manager: Arc<StateCacheManager>,
+    ) -> Self {
+        let (Self::Single { engine } | Self::Dual { engine, .. }) = self;
+        Self::Dual {
+            engine,
+            dual_engine,
+            cache_manager,
+        }
+    }
+}
+
 /// サーバー全体で共有されるアプリケーション状態。
 #[derive(Clone)]
 pub struct AppState {
-    /// ONNX Runtime 推論エンジン(内部でセッションプールと同期制御を保持)。
-    pub engine: Arc<InferenceEngine>,
+    /// 推論バックエンド(単一モデル構成またはデュアルエンジン構成)。
+    pub backend: InferenceBackend,
     /// Jev 高速トークナイザー。
     pub tokenizer: Arc<JevTokenizer>,
     /// 事後較正温度設定。
@@ -45,10 +112,6 @@ pub struct AppState {
     pub hierarchical_config: HierarchicalRouterConfig,
     /// 透過的粗密ルーティングモードの有効フラグ。
     pub auto_hierarchical: bool,
-    /// 2 セッション分割型長文推論エンジン (存在する場合)。
-    pub dual_engine: Option<Arc<DualSessionEngine>>,
-    /// State 中間特徴量キャッシュマネージャー (存在する場合)。
-    pub cache_manager: Option<Arc<StateCacheManager>>,
 }
 
 impl AppState {
@@ -121,7 +184,7 @@ impl AppState {
         ));
 
         Self {
-            engine,
+            backend: InferenceBackend::Single { engine },
             tokenizer,
             calib_config,
             coarse_config,
@@ -135,19 +198,18 @@ impl AppState {
             hierarchical_mapping: None,
             hierarchical_config: HierarchicalRouterConfig::default(),
             auto_hierarchical,
-            dual_engine: None,
-            cache_manager: None,
         }
     }
 
     /// デュアルセッション推論エンジンおよびキャッシュマネージャーを設定する。
+    ///
+    /// 両者は対で登録され、バックエンドはデュアルエンジン構成へ切り替わる。
     pub fn with_dual_engine(
         mut self,
         dual_engine: Arc<DualSessionEngine>,
         cache_manager: Arc<StateCacheManager>,
     ) -> Self {
-        self.dual_engine = Some(dual_engine);
-        self.cache_manager = Some(cache_manager);
+        self.backend = self.backend.into_dual(dual_engine, cache_manager);
         self
     }
 
@@ -285,6 +347,6 @@ impl AppState {
 
     /// サーバーがリクエストを安全に処理可能(Readiness)であるかを検査する。
     pub fn is_ready(&self) -> bool {
-        self.engine.pool_size() > 0 && self.tokenizer.max_sequence_length() > 0
+        self.backend.engine().pool_size() > 0 && self.tokenizer.max_sequence_length() > 0
     }
 }

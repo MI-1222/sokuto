@@ -19,13 +19,22 @@ use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use sokuto_server::guardrails::{
     ATTN_MASK_ALLOW, ATTN_MASK_BLOCK, AttentionIsolationConfig, GuardrailAction, GuardrailEngine,
-    HallucinationVerifierConfig, MultiTaskScannerConfig, SegmentType, SpeculativeStreamInterceptor,
-    StreamingVerifierConfig, WindowConfig, build_flat_attention_mask, build_multitask_prompt,
-    build_segment_isolated_attention_mask, check_entity_mismatch, compute_free_energy,
-    compute_synonym_coverage, evaluate_multitask_logits, extract_head_tail_window,
-    inline_guardrail_middleware, intercept_sse_stream, verify_claim_nli,
+    HallucinationVerifierConfig, MultiTaskScannerConfig, NliError, NliInferer, SegmentType,
+    SpeculativeStreamInterceptor, StreamingVerifierConfig, WindowConfig, build_flat_attention_mask,
+    build_multitask_prompt, build_segment_isolated_attention_mask, check_entity_mismatch,
+    compute_free_energy, compute_synonym_coverage, evaluate_multitask_logits,
+    extract_head_tail_window, inline_guardrail_middleware, intercept_sse_stream, verify_claim_nli,
 };
 use tower::ServiceExt;
+
+/// テスト用の固定ロジット NLI 推論器。
+struct FixedLogitsInferer([f64; 3]);
+
+impl NliInferer for FixedLogitsInferer {
+    fn infer(&self, _premise: &str, _claim: &str) -> Result<[f64; 3], NliError> {
+        Ok(self.0)
+    }
+}
 
 /// ダミーのエコーハンドラ。
 async fn dummy_echo_handler(
@@ -243,7 +252,11 @@ fn test_7_1_4_hallucination_entity_mismatch_and_soft_margin() {
 async fn test_7_1_5_speculative_streaming_circuit_breaker() {
     let config = StreamingVerifierConfig::default();
     let state = "顧客の残高は 50,000円です。".to_string();
-    let interceptor = Arc::new(SpeculativeStreamInterceptor::new(config, state));
+    let interceptor = Arc::new(SpeculativeStreamInterceptor::new(
+        config,
+        state,
+        Arc::new(FixedLogitsInferer([3.0, -1.0, -3.0])),
+    ));
 
     // 正常文のあとに数値不整合文 (50,000円 -> 500万円) を流す SSE ストリーム
     let chunks = vec![

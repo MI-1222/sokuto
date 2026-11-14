@@ -342,6 +342,94 @@ pub fn compute_synonym_coverage(state: &str, claim: &str) -> f64 {
     }
 }
 
+/// NLI 推論器が返すエラー。
+#[derive(Debug, thiserror::Error)]
+pub enum NliError {
+    /// NLI 推論器が接続されていない。
+    #[error("NLI 推論器が接続されていません。")]
+    NotConfigured,
+    /// 推論の実行に失敗した (モデル読み込み失敗、ランタイム障害など)。
+    #[error("NLI 推論に失敗しました: {0}")]
+    Inference(String),
+}
+
+/// 前提文と主張文から NLI 3 クラスロジットを返す推論器のインターフェース。
+///
+/// 実モデル (ONNX 等) とテスト用の固定ロジット実装を同一の境界で差し替えるための抽象であり、
+/// [`GuardrailEngine`](crate::guardrails::GuardrailEngine) と
+/// [`SpeculativeStreamInterceptor`](crate::guardrails::SpeculativeStreamInterceptor) へ
+/// `Arc<dyn NliInferer>` として注入する。
+///
+/// SSE の文単位検証から同期的に呼ばれるため、メソッドは同期とする。
+/// 実装がブロッキング推論を行う場合、呼び出し側は `spawn_blocking` 等で隔離すること。
+pub trait NliInferer: Send + Sync {
+    /// 前提文と主張文の含意関係を推論する。
+    ///
+    /// # 引数
+    /// - `premise`: 前提文 (Context / State)。
+    /// - `claim`: 生成主張文 (Generated Claim)。
+    ///
+    /// # 戻り値
+    /// `[含意, 中立, 矛盾]` の 3 クラス未正規化ロジット。推論に失敗した場合は [`NliError`]。
+    fn infer(&self, premise: &str, claim: &str) -> Result<[f64; 3], NliError>;
+}
+
+/// 推論器未接続を表す `NliInferer` 実装 (Null Object)。
+///
+/// 常に [`NliError::NotConfigured`] を返すため、
+/// [`verify_claim_with_inferer`] 経由の検証はフェイルクローズで遮断される。
+/// 推論器が未接続のまま意味的矛盾の検証が暗黙に通過することを防ぐ。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnavailableNliInferer;
+
+impl NliInferer for UnavailableNliInferer {
+    fn infer(&self, _premise: &str, _claim: &str) -> Result<[f64; 3], NliError> {
+        Err(NliError::NotConfigured)
+    }
+}
+
+/// 確率を算出できない場合に返すフェイルクローズ判定結果を構築する。
+fn fail_closed_result(
+    config: &HallucinationVerifierConfig,
+    reason: String,
+) -> HallucinationVerificationResult {
+    HallucinationVerificationResult {
+        entailment_prob: 0.0,
+        neutral_prob: 0.0,
+        contradiction_prob: 0.0,
+        hallucination_score: 1.0,
+        effective_threshold: config.base_threshold,
+        synonym_coverage: 0.0,
+        entity_mismatch: false,
+        is_hallucination: true,
+        reason: Some(reason),
+    }
+}
+
+/// 注入された NLI 推論器でロジットを取得し、ハルシネーション検証を実行する。
+///
+/// 推論器がエラーを返した場合は、検証不能な主張を通過させないためフェイルクローズで遮断する。
+///
+/// # 引数
+/// - `inferer`: NLI 推論器。
+/// - `state`: 前提文 (Context / State)。
+/// - `claim`: 生成主張文 (Generated Claim)。
+/// - `config`: 検証設定。
+pub fn verify_claim_with_inferer(
+    inferer: &dyn NliInferer,
+    state: &str,
+    claim: &str,
+    config: &HallucinationVerifierConfig,
+) -> HallucinationVerificationResult {
+    match inferer.infer(state, claim) {
+        Ok(logits) => verify_claim_nli(state, claim, logits, config),
+        Err(err) => fail_closed_result(
+            config,
+            format!("NLI 推論器からロジットを取得できないため遮断しました: {err}"),
+        ),
+    }
+}
+
 /// NLI ロジット (含意, 中立, 矛盾) と前提・主張テキストからハルシネーション検証を実行する。
 ///
 /// # 引数
@@ -357,20 +445,10 @@ pub fn verify_claim_nli(
 ) -> HallucinationVerificationResult {
     // NaN・無限大を含むロジットは確率を計算できないためフェイルクローズで遮断する
     if nli_logits.iter().any(|l| !l.is_finite()) {
-        return HallucinationVerificationResult {
-            entailment_prob: 0.0,
-            neutral_prob: 0.0,
-            contradiction_prob: 0.0,
-            hallucination_score: 1.0,
-            effective_threshold: config.base_threshold,
-            synonym_coverage: 0.0,
-            entity_mismatch: false,
-            is_hallucination: true,
-            reason: Some(
-                "NLI ロジットに非有限値 (NaN または無限大) が含まれるため遮断しました。"
-                    .to_string(),
-            ),
-        };
+        return fail_closed_result(
+            config,
+            "NLI ロジットに非有限値 (NaN または無限大) が含まれるため遮断しました。".to_string(),
+        );
     }
 
     // Softmax 計算
@@ -426,9 +504,44 @@ pub fn verify_claim_nli(
     }
 }
 
+/// 単体テスト用の固定ロジット推論器。
+///
+/// 本番コードからは参照できないよう `cfg(test)` に閉じ込める。
+#[cfg(test)]
+pub(crate) struct FixedLogitsInferer(pub [f64; 3]);
+
+#[cfg(test)]
+impl NliInferer for FixedLogitsInferer {
+    fn infer(&self, _premise: &str, _claim: &str) -> Result<[f64; 3], NliError> {
+        Ok(self.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_verify_with_inferer_uses_injected_logits() {
+        let config = HallucinationVerifierConfig::default();
+        let entail = FixedLogitsInferer([3.0, -1.0, -3.0]);
+        let ok = verify_claim_with_inferer(&entail, "前提", "主張", &config);
+        assert!(!ok.is_hallucination);
+
+        let contradict = FixedLogitsInferer([-3.0, -1.0, 4.0]);
+        let ng = verify_claim_with_inferer(&contradict, "前提", "主張", &config);
+        assert!(ng.is_hallucination);
+        assert!(!ng.entity_mismatch);
+    }
+
+    #[test]
+    fn test_verify_with_unavailable_inferer_fails_closed() {
+        let config = HallucinationVerifierConfig::default();
+        let res = verify_claim_with_inferer(&UnavailableNliInferer, "前提", "主張", &config);
+        assert!(res.is_hallucination);
+        assert_eq!(res.hallucination_score, 1.0);
+        assert!(res.reason.is_some_and(|r| r.contains("遮断")));
+    }
 
     #[test]
     fn test_extract_normalized_entities_scales() {

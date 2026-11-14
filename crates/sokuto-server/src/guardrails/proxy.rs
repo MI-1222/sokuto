@@ -17,12 +17,16 @@ use serde_json::Value;
 use crate::guardrails::fast_fail::{FastFailConfig, FastFailScanner, GuardrailViolation};
 use crate::guardrails::multitask::{MultiTaskScannerConfig, evaluate_multitask_logits};
 use crate::guardrails::nli::{
-    HallucinationVerificationResult, HallucinationVerifierConfig, verify_claim_nli,
+    HallucinationVerificationResult, HallucinationVerifierConfig, NliInferer,
+    UnavailableNliInferer, verify_claim_with_inferer,
 };
 use crate::guardrails::streaming::{SpeculativeStreamInterceptor, StreamingVerifierConfig};
 use crate::guardrails::window::{WindowConfig, extract_head_tail_window};
 
 /// 双方向インラインガードレールエンジン。
+///
+/// NLI 推論器は [`with_nli_inferer`](Self::with_nli_inferer) で注入する。
+/// 未注入の場合は [`UnavailableNliInferer`] が使われ、ハルシネーション検証はフェイルクローズで遮断する。
 #[derive(Clone)]
 pub struct GuardrailEngine {
     fast_fail: Arc<FastFailScanner>,
@@ -30,6 +34,7 @@ pub struct GuardrailEngine {
     multitask_config: MultiTaskScannerConfig,
     hallucination_config: HallucinationVerifierConfig,
     streaming_config: StreamingVerifierConfig,
+    nli_inferer: Arc<dyn NliInferer>,
     max_body_bytes: usize,
     enabled: bool,
 }
@@ -55,6 +60,7 @@ impl GuardrailEngine {
             multitask_config,
             hallucination_config,
             streaming_config,
+            nli_inferer: Arc::new(UnavailableNliInferer),
             max_body_bytes: crate::guardrails::limits::DEFAULT_MAX_BODY_BYTES,
             enabled,
         }
@@ -103,20 +109,36 @@ impl GuardrailEngine {
         evaluate_multitask_logits(inj_logit, tox_logit, pii_logit, &self.multitask_config)
     }
 
+    /// NLI 推論器を注入する。
+    ///
+    /// 注入した推論器は [`verify_outbound`](Self::verify_outbound) と
+    /// [`create_stream_interceptor`](Self::create_stream_interceptor) が生成するインターセプターで共有される。
+    pub fn with_nli_inferer(mut self, inferer: Arc<dyn NliInferer>) -> Self {
+        self.nli_inferer = inferer;
+        self
+    }
+
     /// 事後ハルシネーション検証を実行する。
-    pub fn verify_outbound(
-        &self,
-        context: &str,
-        claim: &str,
-        mock_logits: Option<[f64; 3]>,
-    ) -> HallucinationVerificationResult {
-        let logits = mock_logits.unwrap_or([3.0, -1.0, -3.0]);
-        verify_claim_nli(context, claim, logits, &self.hallucination_config)
+    ///
+    /// 注入済みの NLI 推論器でロジットを取得して判定する。推論器が未接続または失敗した場合は遮断する。
+    pub fn verify_outbound(&self, context: &str, claim: &str) -> HallucinationVerificationResult {
+        verify_claim_with_inferer(
+            self.nli_inferer.as_ref(),
+            context,
+            claim,
+            &self.hallucination_config,
+        )
     }
 
     /// 投機的ストリーム検証インターセプターを取得する。
+    ///
+    /// エンジンに注入済みの NLI 推論器を共有する。
     pub fn create_stream_interceptor(&self, context: String) -> SpeculativeStreamInterceptor {
-        SpeculativeStreamInterceptor::new(self.streaming_config.clone(), context)
+        SpeculativeStreamInterceptor::new(
+            self.streaming_config.clone(),
+            context,
+            Arc::clone(&self.nli_inferer),
+        )
     }
 
     /// ガードレール全体の有効化フラグを取得する。
@@ -257,6 +279,7 @@ pub async fn inline_guardrail_middleware(
 mod tests {
     use super::*;
     use crate::guardrails::fast_fail::GuardrailAction;
+    use crate::guardrails::nli::FixedLogitsInferer;
 
     #[test]
     fn test_engine_clean_state() {
@@ -288,11 +311,36 @@ mod tests {
 
     #[test]
     fn test_engine_verify_outbound_hallucination() {
-        let engine = GuardrailEngine::default();
+        let engine = GuardrailEngine::default()
+            .with_nli_inferer(Arc::new(FixedLogitsInferer([3.0, -1.0, -3.0])));
         let state = "契約金は 1,000万円です。";
         let claim_bad = "契約金は 1,000億円です。";
-        let res = engine.verify_outbound(state, claim_bad, None);
+        let res = engine.verify_outbound(state, claim_bad);
         assert!(res.is_hallucination);
         assert!(res.entity_mismatch);
+    }
+
+    #[test]
+    fn test_engine_verify_outbound_semantic_contradiction_uses_injected_inferer() {
+        let engine = GuardrailEngine::default()
+            .with_nli_inferer(Arc::new(FixedLogitsInferer([-3.0, -1.0, 4.0])));
+        let res = engine.verify_outbound("本申請は承認されました。", "本申請は却下されました。");
+        assert!(res.is_hallucination);
+        assert!(!res.entity_mismatch);
+    }
+
+    #[test]
+    fn test_engine_verify_outbound_without_inferer_fails_closed() {
+        let engine = GuardrailEngine::default();
+        let res = engine.verify_outbound("本申請は承認されました。", "本申請は承認されました。");
+        assert!(res.is_hallucination);
+    }
+
+    #[test]
+    fn test_engine_stream_interceptor_shares_inferer() {
+        let engine = GuardrailEngine::default()
+            .with_nli_inferer(Arc::new(FixedLogitsInferer([-3.0, -1.0, 4.0])));
+        let interceptor = engine.create_stream_interceptor("前提文です。".to_string());
+        assert!(interceptor.verify_sentence("主張文です。").is_hallucination);
     }
 }

@@ -49,8 +49,9 @@ pub use crate::guardrails::multitask::{
     build_multitask_prompt, compute_free_energy, evaluate_multitask_logits, sigmoid,
 };
 pub use crate::guardrails::nli::{
-    HallucinationVerificationResult, HallucinationVerifierConfig, NormalizedEntity,
-    check_entity_mismatch, compute_synonym_coverage, extract_normalized_entities, verify_claim_nli,
+    HallucinationVerificationResult, HallucinationVerifierConfig, NliError, NliInferer,
+    NormalizedEntity, UnavailableNliInferer, check_entity_mismatch, compute_synonym_coverage,
+    extract_normalized_entities, verify_claim_nli, verify_claim_with_inferer,
 };
 pub use crate::guardrails::proxy::{GuardrailEngine, inline_guardrail_middleware};
 use crate::guardrails::sanitization::{

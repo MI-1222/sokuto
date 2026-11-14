@@ -13,7 +13,8 @@ use futures_util::Stream;
 use futures_util::stream::BoxStream;
 
 use crate::guardrails::nli::{
-    HallucinationVerificationResult, HallucinationVerifierConfig, verify_claim_nli,
+    HallucinationVerificationResult, HallucinationVerifierConfig, NliInferer,
+    verify_claim_with_inferer,
 };
 
 /// 文境界区切り文字。
@@ -173,29 +174,36 @@ fn drain_valid_utf8(byte_buffer: &mut Vec<u8>) -> String {
 pub struct SpeculativeStreamInterceptor {
     config: Arc<StreamingVerifierConfig>,
     state_context: Arc<String>,
+    nli_inferer: Arc<dyn NliInferer>,
 }
 
 impl SpeculativeStreamInterceptor {
     /// 新規インターセプターを構築する。
-    pub fn new(config: StreamingVerifierConfig, state_context: String) -> Self {
+    ///
+    /// # 引数
+    /// - `config`: ストリーミング検証設定。
+    /// - `state_context`: 前提コンテキスト文字列。
+    /// - `nli_inferer`: 文単位の検証に用いる NLI 推論器。
+    pub fn new(
+        config: StreamingVerifierConfig,
+        state_context: String,
+        nli_inferer: Arc<dyn NliInferer>,
+    ) -> Self {
         Self {
             config: Arc::new(config),
             state_context: Arc::new(state_context),
+            nli_inferer,
         }
     }
 
     /// 文がハルシネーションであるかを同期または投機的に検査する。
-    pub fn verify_sentence(
-        &self,
-        sentence: &str,
-        mock_nli_logits: Option<[f64; 3]>,
-    ) -> HallucinationVerificationResult {
-        // デフォルトでは高い含意確率ロジット、指定があればそれを使用
-        let logits = mock_nli_logits.unwrap_or([3.0, -1.0, -3.0]);
-        verify_claim_nli(
+    ///
+    /// 注入済みの NLI 推論器でロジットを取得して判定する。推論に失敗した場合は遮断扱いとなる。
+    pub fn verify_sentence(&self, sentence: &str) -> HallucinationVerificationResult {
+        verify_claim_with_inferer(
+            self.nli_inferer.as_ref(),
             &self.state_context,
             sentence,
-            logits,
             &self.config.verifier_config,
         )
     }
@@ -289,7 +297,7 @@ where
                 }
 
                 for sentence in sentences_to_verify {
-                    let verification = state.interceptor.verify_sentence(&sentence, None);
+                    let verification = state.interceptor.verify_sentence(&sentence);
                     if verification.is_hallucination {
                         state.terminated = true;
                         let err_reason = verification
@@ -335,7 +343,7 @@ where
                 }
 
                 for sentence in sentences_to_verify {
-                    let verification = state.interceptor.verify_sentence(&sentence, None);
+                    let verification = state.interceptor.verify_sentence(&sentence);
                     if verification.is_hallucination {
                         state.terminated = true;
                         let err_reason = verification
@@ -356,6 +364,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::guardrails::nli::FixedLogitsInferer;
+
+    /// 含意と判定する固定ロジット推論器を生成する。
+    fn entailing_inferer() -> Arc<dyn NliInferer> {
+        Arc::new(FixedLogitsInferer([3.0, -1.0, -3.0]))
+    }
 
     #[test]
     fn test_sentence_chunk_buffer_drain() {
@@ -388,7 +402,11 @@ mod tests {
     #[test]
     fn test_interceptor_error_generation() {
         let config = StreamingVerifierConfig::default();
-        let interceptor = SpeculativeStreamInterceptor::new(config, "前提コンテキスト".to_string());
+        let interceptor = SpeculativeStreamInterceptor::new(
+            config,
+            "前提コンテキスト".to_string(),
+            entailing_inferer(),
+        );
         let err_bytes = interceptor.build_error_event_bytes("テスト理由");
         let s = String::from_utf8_lossy(&err_bytes);
         assert!(s.contains("event: guardrail_violation"));
@@ -404,6 +422,7 @@ mod tests {
         let interceptor = Arc::new(SpeculativeStreamInterceptor::new(
             config,
             "前提: 契約金額は 1,000万円です。".to_string(),
+            entailing_inferer(),
         ));
 
         // 正常文のあとにハルシネーション文 (1,000億円) を流す
@@ -434,6 +453,22 @@ mod tests {
     }
 
     #[test]
+    fn test_verify_sentence_without_inferer_fails_closed() {
+        use crate::guardrails::nli::UnavailableNliInferer;
+
+        let interceptor = SpeculativeStreamInterceptor::new(
+            StreamingVerifierConfig::default(),
+            "前提コンテキスト".to_string(),
+            Arc::new(UnavailableNliInferer),
+        );
+        assert!(
+            interceptor
+                .verify_sentence("検証対象の文です。")
+                .is_hallucination
+        );
+    }
+
+    #[test]
     fn test_drain_valid_utf8_split_bytes() {
         let mut buf = Vec::new();
         // 「あ」は 3 バイト: 0xE3, 0x81, 0x82
@@ -456,6 +491,7 @@ mod tests {
         let interceptor = Arc::new(SpeculativeStreamInterceptor::new(
             config,
             "前提: 契約金額は 1,000万円です。".to_string(),
+            entailing_inferer(),
         ));
 
         // JSON メタデータ ("index": 0 等) が含まれていても誤遮断されず、ハルシネーション部分で遮断されること
@@ -497,6 +533,7 @@ mod tests {
         let interceptor = Arc::new(SpeculativeStreamInterceptor::new(
             config,
             "前提: 契約金額は 1,000万円です。".to_string(),
+            entailing_inferer(),
         ));
 
         // 末尾に句読点（「。」など）がないまま EOF に到達するストリーム

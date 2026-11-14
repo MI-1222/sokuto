@@ -1,7 +1,18 @@
 //! # 双方向インラインガードレールプロキシモジュール
 //!
-//! Axum ミドルウェア層として動作し、Inbound リクエストの脅威防御 (Tier 0 DFA -> Tier 1 縮約窓並列スキャン)
-//! と Outbound レスポンスのハルシネーション検証を 15ms 以内の SLA で完結させる。
+//! 外部 LLM へのプロキシなど、独自ルーターに組み込むための部品を提供する。
+//! Inbound リクエストの決定論的走査 (Tier 0: Aho-Corasick DFA、縮約窓の境界再走査) と、
+//! Outbound レスポンスのハルシネーション検証を担う。
+//!
+//! ## 実装状況 (未配線)
+//! `create_router` は [`inline_guardrail_middleware`] を組み込まない。
+//! 入力の走査とリソース上限検証は `InferenceService` 内の `GuardrailPipeline` が担い、本モジュールは本番経路に含まれない。
+//!
+//! - 提供する走査は決定論的な禁止語照合のみである。
+//!   マルチタスクのロジット評価 ([`GuardrailEngine::evaluate_multitask`]) はロジットを受け取るだけで、
+//!   ロジットを得るモデル推論には接続されていない。
+//! - NLI 推論器は既定で未接続 ([`UnavailableNliInferer`]) で、検証は全件遮断となる。
+//! - 遅延の上限 (15ms など) を保証する仕組みは持たない。
 
 use std::borrow::Cow;
 use std::sync::Arc;

@@ -7,6 +7,15 @@
 //! - コンテキスト縮約・ノイズ除去 (Compactor / Anti-Context Rot)
 //! - 相対日時絶対正規化 (Temporal Grounding)
 //! - 算術・数え上げ事前集計 (Arithmetic Annotation)
+//!
+//! ## 本番経路に含まれない部品
+//! 次のモジュールは単体の部品として公開しているが、`GuardrailPipeline` と `create_router` からは呼ばれない。
+//! 各モジュールの「実装状況」を参照すること。
+//!
+//! - `attention`: 構造的分離アテンションのマスク生成。どの経路からも参照されない。
+//! - `multitask`: INJ / TOX / PII のロジット後処理。
+//! - `proxy`: `GuardrailEngine` と `inline_guardrail_middleware`。
+//! - `nli`, `streaming`: `GuardrailEngine` 経由でのみ使われるハルシネーション検証。
 
 pub mod arithmetic;
 pub mod attention;
@@ -91,12 +100,20 @@ pub struct GuardrailConfig {
     /// 境界縮約窓設定。
     pub window: WindowConfig,
     /// 構造的分離アテンション設定。
+    ///
+    /// どの経路からも参照されない (未配線)。
     pub attention: AttentionIsolationConfig,
     /// マルチタスク動的マーカー並列スキャン設定。
+    ///
+    /// `GuardrailEngine` のみが参照し、`GuardrailPipeline` と推論経路では参照されない。
     pub multitask: MultiTaskScannerConfig,
     /// 出力ハルシネーション検証設定。
+    ///
+    /// `GuardrailEngine` のみが参照し、`GuardrailPipeline` では参照されない。
     pub hallucination: HallucinationVerifierConfig,
     /// 投機的ストリーミング検証設定。
+    ///
+    /// `GuardrailEngine` のみが参照し、`GuardrailPipeline` では参照されない。
     pub streaming: StreamingVerifierConfig,
     /// サニタイズ設定。
     pub sanitizer: SanitizerConfig,

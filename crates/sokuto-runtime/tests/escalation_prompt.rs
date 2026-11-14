@@ -445,7 +445,7 @@ fn test_escalation_prompt_context_tag_injection_sanitization() {
     );
 
     // インジェクション内の閉じタグが無害化されていること
-    assert!(prompt.contains("< /context >"));
+    assert!(prompt.contains("[/context]"));
     assert!(!prompt.contains("</CONTEXT>"));
 
     // 正規の閉じタグが1箇所のみ存在すること

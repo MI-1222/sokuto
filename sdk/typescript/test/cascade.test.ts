@@ -272,7 +272,7 @@ describe("SokutoCascadeClient 統合テスト", () => {
             gating: { energy: -2.3 },
           },
         },
-        model_name: "sokuto-v1",
+        model: "sokuto-v1",
       }),
     })) as any;
 
@@ -288,6 +288,7 @@ describe("SokutoCascadeClient 統合テスト", () => {
       assert.equal(result.source, "system1");
       assert.equal(result.decision, "vip");
       assert.equal(result.gating.route, "auto_execute");
+      assert.equal(result.modelName, "sokuto-v1");
       assert.equal(mockS2.callCount, 0); // System 2 は呼ばれない！
     } finally {
       globalThis.fetch = originalFetch;

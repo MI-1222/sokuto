@@ -190,7 +190,8 @@ export interface SystemRoutingSummary {
 
 /** sokuto 推論レスポンスペイロード。 */
 export interface SokutoResponse {
-  model_name?: string;
+  /** 判定に使用したモデルの名前。 */
+  model: string;
   answers: Record<string, AnswerItem>;
   usage?: TokenUsage;
   routing?: SystemRoutingSummary;

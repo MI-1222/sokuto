@@ -269,7 +269,7 @@ async def test_cascade_client_system1_auto_execute() -> None:
                 "gating": {"energy": -2.1},
             }
         },
-        "model_name": "sokuto-v1",
+        "model": "sokuto-v1",
     }
     mock_client.post.return_value = mock_resp
 
@@ -288,6 +288,7 @@ async def test_cascade_client_system1_auto_execute() -> None:
     assert result.source == CascadeSource.SYSTEM1
     assert result.decision == "credit_card"
     assert result.gating.route == DecisionRoute.AUTO_EXECUTE
+    assert result.model_name == "sokuto-v1"
     assert mock_s2.call_count == 0  # System 2 は呼ばれない！
 
 
@@ -630,7 +631,7 @@ async def test_execute_model_state_offloading_escalation_prompt_reconstitution()
                 },
             }
         },
-        "model_name": "sokuto-v1",
+        "model": "sokuto-v1",
     }
     mock_client.post.return_value = mock_resp
 

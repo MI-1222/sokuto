@@ -181,7 +181,7 @@ export class SokutoCascadeClient {
         source: "system1",
         gating,
         latencyMs: elapsedMs,
-        modelName: s1Result.model_name,
+        modelName: s1Result.model,
         rawS1Response: s1Result as unknown as Record<string, unknown>,
       };
     }
@@ -308,7 +308,7 @@ export class SokutoCascadeClient {
         source: "system1",
         gating: finalGating,
         latencyMs: elapsedMs,
-        modelName: s1Result.model_name,
+        modelName: s1Result.model,
         rawS1Response: s1Result as unknown as Record<string, unknown>,
       };
     }

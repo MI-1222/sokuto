@@ -22,6 +22,14 @@ pub const DEFAULT_MAX_QUESTION_CHARS: usize = 8_192;
 /// デフォルトの推定総トークン数上限 (約 16,384 トークン)。
 pub const DEFAULT_MAX_ESTIMATED_TOKENS: usize = 16_384;
 
+/// デフォルトの DAG 総ノード数上限。
+///
+/// 推論ノード以外 (`Branch` / `Parallel` / `Escalate`) も含む総数に適用する。
+/// `Branch` ノードは質問数にも文字数にも計上されないため、質問数上限だけでは
+/// 大量ノードの DAG を遮断できない。実用的な DAG は数ノード〜数十ノードであり、
+/// 1 つの `Parallel` ノードの子の上限 (16) と質問数上限 (128) に対して十分な余裕を持たせた値とする。
+pub const DEFAULT_MAX_DAG_NODES: usize = 256;
+
 /// デフォルトのリクエストボディ最大許容バイト数 (10MB)。
 ///
 /// ボディ上限の唯一の定義元であり、以下の双方がこの値を参照する。
@@ -43,6 +51,8 @@ pub struct LimitsConfig {
     pub max_question_chars: usize,
     /// リクエスト全体の最大推定トークン数。
     pub max_estimated_tokens: usize,
+    /// DAG リクエストで許容される総ノード数 (推論ノード以外を含む)。
+    pub max_dag_nodes: usize,
     /// リクエストボディ全体の最大許容バイト数。
     ///
     /// `create_router` がルーターの `DefaultBodyLimit` として適用する。
@@ -56,6 +66,7 @@ impl Default for LimitsConfig {
             max_state_chars: DEFAULT_MAX_STATE_CHARS,
             max_question_chars: DEFAULT_MAX_QUESTION_CHARS,
             max_estimated_tokens: DEFAULT_MAX_ESTIMATED_TOKENS,
+            max_dag_nodes: DEFAULT_MAX_DAG_NODES,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         }
     }
@@ -74,6 +85,7 @@ impl LimitsConfig {
         ensure_at_least_one("max_state_chars", self.max_state_chars)?;
         ensure_at_least_one("max_question_chars", self.max_question_chars)?;
         ensure_at_least_one("max_estimated_tokens", self.max_estimated_tokens)?;
+        ensure_at_least_one("max_dag_nodes", self.max_dag_nodes)?;
         ensure_at_least_one("max_body_bytes", self.max_body_bytes)
     }
 }
@@ -205,6 +217,31 @@ where
     Ok((total_chars, total_estimated_tokens))
 }
 
+/// DAG の総ノード数が上限以内であることを検証する。
+///
+/// DAG の静的検証 (`compile_dag`) は、ノード数 `n` に対して `n^2` のメモリ確保と
+/// ノード数に比例する深さの再帰を伴う。検証の前にノード数を制限し、
+/// 大量ノードの DAG によるメモリ枯渇やスタックオーバーフローを未然に遮断する。
+///
+/// # 引数
+/// - `node_count`: DAG の総ノード数 (推論ノード以外を含む)。
+/// - `config`: リソース制限設定。
+///
+/// # 戻り値
+/// 上限以内なら `Ok(())`、超過時は `ServerError::PayloadTooLarge` を返却する。
+pub fn validate_dag_node_count(
+    node_count: usize,
+    config: &LimitsConfig,
+) -> Result<(), ServerError> {
+    if node_count > config.max_dag_nodes {
+        return Err(ServerError::PayloadTooLarge(format!(
+            "DAG の総ノード数 ({node_count}) が許容上限 ({}) を超過しています。",
+            config.max_dag_nodes
+        )));
+    }
+    Ok(())
+}
+
 /// State-Offloading 時に、キャッシュ済み State のトークン数を加えた総トークン数を検証する。
 ///
 /// 空 State のリクエストでは `validate_limits` が State 分を 0 として数えるため、
@@ -289,6 +326,20 @@ mod tests {
 
         let res = validate_limits(&req, &config);
         assert!(matches!(res, Err(ServerError::PayloadTooLarge(_))));
+    }
+
+    #[test]
+    fn test_validate_dag_node_count_boundary() {
+        let config = LimitsConfig {
+            max_dag_nodes: 3,
+            ..Default::default()
+        };
+
+        assert!(validate_dag_node_count(3, &config).is_ok());
+        assert!(matches!(
+            validate_dag_node_count(4, &config),
+            Err(ServerError::PayloadTooLarge(_))
+        ));
     }
 
     #[test]

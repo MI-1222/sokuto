@@ -131,7 +131,7 @@ Below is a structural comparison between `sokuto` and preceding open-source impl
 | :-------------------------- | :--------------------------------------------------- | :-------------------------------------------------------- |
 | **Inference Paradigm**      | Autoregressive sequential token generation           | **Non-autoregressive single forward pass**                |
 | **Inference Latency**       | Seconds to tens of seconds (length-dependent)        | **12ms – 25ms (deterministic, complexity-invariant)**     |
-| **Generated Tokens**        | Tens to hundreds of tokens (`completion_tokens > 0`) | **0 tokens (`completion_tokens = 0`)**                    |
+| **Generated Tokens**        | Tens to hundreds of tokens (`output_tokens > 0`) | **0 tokens (`output_tokens = 0`)**                    |
 | **Schema & Type Guarantee** | Probabilistic (occasional failures in JSON Mode)     | **100% Guaranteed by structural constraint heads**        |
 | **Probability Calibration** | Uncalibrated (overconfidence / ECE 15–30%)           | **Strictly Calibrated (ECE 2.61% – 6.29%)**               |
 | **Hardware Requirements**   | Expensive high-end GPUs (A100 / H100, etc.)          | **Standard commodity CPUs / edge hardware**               |
@@ -299,8 +299,10 @@ The response contains zero generative text tokens—returning strictly typed dec
 
 ```json
 {
+  "model": "sokuto",
   "answers": {
     "intent": {
+      "type": "choice",
       "choice": "delivery_status",
       "probabilities": {
         "delivery_status": 0.6582546176775596,
@@ -311,18 +313,25 @@ The response contains zero generative text tokens—returning strictly typed dec
       "confidence": 0.14439466872871431
     },
     "urgency": {
+      "type": "score",
       "score": 2.818188185321464,
+      "legend": {
+        "0": "低 (通常営業日内に対応)",
+        "1": "中 (当日中に確認)",
+        "2": "高 (優先的な調査が必要)",
+        "3": "緊急 (即時エスカレーション要)"
+      },
       "probabilities": {
-        "低 (通常営業日内に対応)": 0.037560237431054834,
-        "中 (当日中に確認)": 0.02542925627019023,
-        "高 (優先的な調査が必要)": 0.01827258984499057,
-        "緊急 (即時エスカレーション要)": 0.9187379164537643
+        "0": 0.037560237431054834,
+        "1": 0.02542925627019023,
+        "2": 0.01827258984499057,
+        "3": 0.9187379164537643
       },
       "confidence": 0.811121681845092
     },
-    "requires_human": { "noul": 0.104548343005757 }
+    "requires_human": { "type": "noul", "noul": 0.104548343005757 }
   },
-  "usage": { "prompt_tokens": 211, "completion_tokens": 0, "total_tokens": 211 }
+  "usage": { "input_tokens": 211, "output_tokens": 0 }
 }
 ```
 

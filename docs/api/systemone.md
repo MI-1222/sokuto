@@ -145,13 +145,18 @@
 
 ```json
 {
+  "model": "string",
   "answers": {
     "<question_id>": {
+      "type": "choice | score | noul",
       "choice": "string", // Choice 型時
       "score": "number", // Score 型時
       "noul": "number", // Noul 型時
+      "legend": {
+        "<index>": "string" // Score 型のみ
+      },
       "probabilities": {
-        "<label>": "number"
+        "<label または index>": "number" // Choice 型は候補ラベル、Score 型は legend と同じ添字
       },
       "confidence": "number",
       "gating": {
@@ -177,9 +182,8 @@
     }
   },
   "usage": {
-    "prompt_tokens": "integer",
-    "completion_tokens": 0,
-    "total_tokens": "integer"
+    "input_tokens": "integer",
+    "output_tokens": 0
   },
   "routing": {
     "aggregate_route": "auto_execute | confirm_or_escalate | fallback",
@@ -195,16 +199,18 @@
 
 | フィールド名                 | 型           | 説明                                                                                                 |
 | :--------------------------- | :----------- | :--------------------------------------------------------------------------------------------------- |
+| `model`                      | 文字列       | 判定に使用したモデルの名前。起動時の `SOKUTO_MODEL_NAME` の値(未設定の場合は `sokuto`)。              |
 | `answers`                    | マップ       | 質問 ID をキーとする回答オブジェクトのマップ。                                                       |
+| `answers.<id>.type`          | 文字列       | 回答の種別(`choice`、`score`、`noul`)。質問の `type` と一致します。                                  |
 | `answers.<id>.choice`        | 文字列       | Choice 型の採択候補ラベル(最大確率のキー)。                                                          |
 | `answers.<id>.score`         | 数値         | Score 型の加重平均期待値(0 から始まる段階インデックスの加重平均値: $0.0 \le \text{score} \le M-1$)。 |
 | `answers.<id>.noul`          | 数値         | Noul 型の言明真実確率(0.0 〜 1.0)。                                                                  |
-| `answers.<id>.probabilities` | マップ       | 全候補・全段階の事後較正済み確率分布(合計 1.0)。                                                     |
+| `answers.<id>.legend`        | マップ       | Score 型のみ。評価段階の添字(`"0"`, `"1"`, ...)から、`criteria` で指定した段階の説明文への対応。    |
+| `answers.<id>.probabilities` | マップ       | 全候補・全段階の事後較正済み確率分布(合計 1.0)。キーは、Choice 型では候補ラベル、Score 型では `legend` と同じ添字。 |
 | `answers.<id>.confidence`    | 数値         | 分布の尖り度に基づく正規化確信度スコア(0.0 〜 1.0)。                                                 |
 | `answers.<id>.gating`        | オブジェクト | ゲーティング有効時の単一回答ルーティング詳細(ルート、確信度、マージン、OOD、理由など)。              |
-| `usage.prompt_tokens`        | 整数         | 入力コンテキスト(State + Questions)のトークン総数。                                                  |
-| `usage.completion_tokens`    | 整数         | **常に 0**(文章生成を行わないため)。                                                                 |
-| `usage.total_tokens`         | 整数         | `prompt_tokens` と同値。                                                                             |
+| `usage.input_tokens`         | 整数         | 入力コンテキスト(State + Questions)のトークン総数。                                                  |
+| `usage.output_tokens`        | 整数         | **常に 0**(文章生成を行わないため)。                                                                 |
 | `routing`                    | オブジェクト | リクエスト全体の集約ルーティングサマリー(ゲーティング有効時のみ返却)。                               |
 | `routing.aggregate_route`    | 文字列       | リクエスト全体の集約ルート(`auto_execute`, `confirm_or_escalate`, `fallback`)。                      |
 | `routing.auto_execute_count` | 整数         | `auto_execute` と判定された質問数。                                                                  |
@@ -265,8 +271,10 @@ curl -X POST http://localhost:3000/v1/systemone \
 
 ```json
 {
+  "model": "sokuto",
   "answers": {
     "category": {
+      "type": "choice",
       "choice": "billing",
       "probabilities": {
         "billing": 0.8425093951134971,
@@ -276,7 +284,7 @@ curl -X POST http://localhost:3000/v1/systemone \
       "confidence": 0.37928451301496874
     }
   },
-  "usage": { "prompt_tokens": 88, "completion_tokens": 0, "total_tokens": 88 }
+  "usage": { "input_tokens": 88, "output_tokens": 0 }
 }
 ```
 
@@ -325,8 +333,10 @@ curl -X POST http://localhost:3000/v1/systemone \
 
 ```json
 {
+  "model": "sokuto",
   "answers": {
     "department": {
+      "type": "choice",
       "choice": "infra",
       "probabilities": {
         "infra": 0.6260732509772025,
@@ -336,18 +346,25 @@ curl -X POST http://localhost:3000/v1/systemone \
       "confidence": 0.06874910543071916
     },
     "urgency": {
+      "type": "score",
       "score": 1.9494735099449243,
+      "legend": {
+        "0": "低(業務影響なし)",
+        "1": "中(一部機能の軽微な遅延)",
+        "2": "高(主要機能の一部が利用不可)",
+        "3": "最重要(クリティカルな全機能停止または決済不能)"
+      },
       "probabilities": {
-        "低(業務影響なし)": 0.22693520256035923,
-        "中(一部機能の軽微な遅延)": 0.12791272427756212,
-        "高(主要機能の一部が利用不可)": 0.11389543381887367,
-        "最重要(クリティカルな全機能停止または決済不能)": 0.531256639343205
+        "0": 0.22693520256035923,
+        "1": 0.12791272427756212,
+        "2": 0.11389543381887367,
+        "3": 0.531256639343205
       },
       "confidence": 0.3047301121489252
     },
-    "is_incident": { "noul": 0.27038719371797926 }
+    "is_incident": { "type": "noul", "noul": 0.27038719371797926 }
   },
-  "usage": { "prompt_tokens": 211, "completion_tokens": 0, "total_tokens": 211 }
+  "usage": { "input_tokens": 211, "output_tokens": 0 }
 }
 ```
 
@@ -385,8 +402,10 @@ curl -X POST http://localhost:3000/v1/systemone \
 
 ````json
 {
+  "model": "sokuto",
   "answers": {
     "inquiry_type": {
+      "type": "choice",
       "choice": "login_failure",
       "probabilities": {
         "refund": 0.267831258625312,
@@ -413,7 +432,7 @@ curl -X POST http://localhost:3000/v1/systemone \
       }
     }
   },
-  "usage": { "prompt_tokens": 59, "completion_tokens": 0, "total_tokens": 59 },
+  "usage": { "input_tokens": 59, "output_tokens": 0 },
   "routing": {
     "aggregate_route": "fallback",
     "auto_execute_count": 0,

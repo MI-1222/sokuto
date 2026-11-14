@@ -213,6 +213,17 @@ services:
           memory: 512M
 ```
 
+#### 応答のモデル名の設定
+
+推論の応答(`POST /v1/systemone` と `POST /v1/systemone/state-batch`)の `model` には、環境変数 `SOKUTO_MODEL_NAME` の値が入ります。
+未設定、または空白のみの場合は、固定の文字列 `sokuto` を返します。モデルディレクトリのパスは使いません。
+CLI では `sokuto serve --model-name <名前>` でも指定できます。
+
+```yaml
+environment:
+  - SOKUTO_MODEL_NAME=sokuto-ja-310m-int8
+```
+
 #### CORS (ブラウザからの呼び出し) の設定
 
 サーバーは認証機構を持たないため、既定では CORS ヘッダを付与せず、同一オリジンからのアクセスのみを許可します。

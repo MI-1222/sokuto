@@ -25,7 +25,7 @@ sequenceDiagram
   Engine-->>Docker: テンソル出力 ＆ 幾何デシジョン解決
 
   Docker-->>User: 3. 型安全な JSON 判定結果返却 (latency: ~23ms)
-  Note over User: completion_tokens: 業務分岐
+  Note over User: output_tokens: 業務分岐
 ```
 
 ---
@@ -164,8 +164,10 @@ curl -X POST http://localhost:3000/v1/systemone \
 
 ```json
 {
+  "model": "sokuto",
   "answers": {
     "department": {
+      "type": "choice",
       "choice": "tech_support",
       "probabilities": {
         "tech_support": 0.877199756943916,
@@ -175,24 +177,32 @@ curl -X POST http://localhost:3000/v1/systemone \
       "confidence": 0.4740983076686208
     },
     "urgency": {
+      "type": "score",
       "score": 2.579892660288369,
+      "legend": {
+        "0": "影響なし・軽微な質問",
+        "1": "一部機能の制限・回避策あり",
+        "2": "通常業務に支障が出ている",
+        "3": "主要業務が停止・期限が迫っている",
+        "4": "全社停止・事業継続に関わる致命的障害"
+      },
       "probabilities": {
-        "影響なし・軽微な質問": 0.10112104079347421,
-        "一部機能の制限・回避策あり": 0.1413368942418665,
-        "通常業務に支障が出ている": 0.18880248848102213,
-        "主要業務が停止・期限が迫っている": 0.21400751685009053,
-        "全社停止・事業継続に関わる致命的障害": 0.35473205963354665
+        "0": 0.10112104079347421,
+        "1": 0.1413368942418665,
+        "2": 0.18880248848102213,
+        "3": 0.21400751685009053,
+        "4": 0.35473205963354665
       },
       "confidence": 0.5393796711640704
     },
     "churn_risk": {
+      "type": "noul",
       "noul": 0.44588148413442097
     }
   },
   "usage": {
-    "prompt_tokens": 244,
-    "completion_tokens": 0,
-    "total_tokens": 244
+    "input_tokens": 244,
+    "output_tokens": 0
   }
 }
 ```
@@ -201,10 +211,10 @@ curl -X POST http://localhost:3000/v1/systemone \
 
 - **型の一致**:
   - `department`: `choice` フィールドに決定された文字列キー `tech_support`(89.3%)が格納されます。
-  - `urgency`: `score` フィールドに加重平均値 `2.579892660288369`(「通常業務に支障が出ている」と「全社停止・致命的障害」に確率が集中)として算出され、`probabilities` には各評価基準のラベル文字列をキーとした確率分布が返却されます。
+  - `urgency`: `score` フィールドに加重平均値 `2.579892660288369`(「通常業務に支障が出ている」と「全社停止・致命的障害」に確率が集中)として算出され、`legend` に評価段階の添字(`"0"`, `"1"`, ...)から各評価基準の説明文への対応が、`probabilities` に同じ添字をキーとした確率分布が返却されます。
   - `churn_risk`: `noul` フィールドに言明が真である確率 `0.44588148413442097`が直接返却されます。
-- **ゼロ生成トークン(`completion_tokens: 0`)**:
-  入力トークン数 `prompt_tokens: 244` に対し、テキスト生成を行わないため `completion_tokens` は 0 であり、構文エラーや Markdown の混入は物理的に発生しません。
+- **ゼロ生成トークン(`output_tokens: 0`)**:
+  入力トークン数 `input_tokens: 244` に対し、テキスト生成を行わないため `output_tokens` は 0 であり、構文エラーや Markdown の混入は物理的に発生しません。
 - **確定レイテンシ**:
   3 つの質問を同時に評価しているにもかかわらず、CPU 上で約 20ms 前後の確定低遅延で完了します。
 

@@ -482,12 +482,9 @@ impl GuardrailPipeline {
         // 重複発生時は自動的に元リストへロールバックされる。
         if question.question_type == QuestionType::Score
             && self.config.sanitizer.sanitize_score_prefixes
-            && let Some(criteria @ Criteria::List(_)) = &mut question.criteria
+            && let Some(criteria) = &mut question.criteria
         {
-            let (sanitized_criteria, changed) = sanitize_score_criteria(criteria);
-            if changed {
-                *criteria = sanitized_criteria;
-            }
+            sanitize_score_criteria(criteria);
         }
     }
 

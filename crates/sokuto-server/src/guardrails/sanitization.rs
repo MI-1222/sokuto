@@ -209,38 +209,51 @@ pub fn sanitize_score_criteria_text<'a>(text: &'a str) -> Cow<'a, str> {
     Cow::Borrowed(text)
 }
 
-/// Score 型の Criteria 全体に対し、記号プレフィックスサニタイズを適用する。
+/// Score 型の Criteria 全体に対し、記号プレフィックスサニタイズをインプレースで適用する。
+///
+/// 変更が不要な場合は何も確保せず、変更が必要な場合のみ新しいラベル群を確保して置き換える。
+/// プレフィックス剥離後に重複が生じる場合は、サニタイズ全体をロールバックして元のまま維持する。
+/// `Criteria::List` 以外は対象外で変更しない。
 ///
 /// # 戻り値
-/// `(サニタイズ後 Criteria, 実際に変更があったか)` のタプルを返却する。
-pub fn sanitize_score_criteria(criteria: &Criteria) -> (Criteria, bool) {
-    match criteria {
-        Criteria::List(list) => {
-            let mut changed = false;
-            let mut new_list = Vec::with_capacity(list.len());
-            for item in list {
-                let sanitized = sanitize_score_criteria_text(item);
-                if matches!(sanitized, Cow::Owned(_)) || sanitized.as_ref() != item.as_str() {
-                    changed = true;
-                }
-                new_list.push(sanitized.into_owned());
-            }
+/// 実際に書き換えた場合は `true`。
+pub fn sanitize_score_criteria(criteria: &mut Criteria) -> bool {
+    let Criteria::List(list) = criteria else {
+        return false;
+    };
 
-            // プレフィックス剥離後に重複が生じた場合は、任意の重複発生時にサニタイズをロールバックする。
-            let has_duplicate = new_list.iter().enumerate().any(|(i, label)| {
-                let trimmed = label.trim();
-                new_list[i + 1..]
-                    .iter()
-                    .any(|other| other.trim() == trimmed)
-            });
-            if has_duplicate {
-                return (criteria.clone(), false);
-            }
-
-            (Criteria::List(new_list), changed)
-        }
-        _ => (criteria.clone(), false),
+    // 変更の有無は借用のまま判定する。
+    let changed = list
+        .iter()
+        .any(|item| sanitize_score_criteria_text(item).as_ref() != item.as_str());
+    if !changed {
+        return false;
     }
+
+    // 剥離後のラベルは元の文字列の部分スライスのため、重複判定までは複製しない。
+    let sanitized: Vec<&str> = list
+        .iter()
+        .map(|item| match sanitize_score_criteria_text(item) {
+            Cow::Borrowed(label) => label,
+            // 現状の実装は常に借用を返すが、所有が返る場合は元ラベルを維持する。
+            Cow::Owned(_) => item.as_str(),
+        })
+        .collect();
+
+    // プレフィックス剥離後に重複が生じた場合は、任意の重複発生時にサニタイズをロールバックする。
+    let has_duplicate = sanitized.iter().enumerate().any(|(i, label)| {
+        let trimmed = label.trim();
+        sanitized[i + 1..]
+            .iter()
+            .any(|other| other.trim() == trimmed)
+    });
+    if has_duplicate {
+        return false;
+    }
+
+    let new_list: Vec<String> = sanitized.into_iter().map(str::to_string).collect();
+    *list = new_list;
+    true
 }
 
 /// Noul 型の簡潔な言明 Instructions を、SFT/RLCD 学習時の正準プロンプトテンプレートへ自動補正する。
@@ -529,16 +542,15 @@ mod tests {
 
     #[test]
     fn test_sanitize_score_criteria() {
-        let criteria = Criteria::List(vec![
+        let mut criteria = Criteria::List(vec![
             "1: 軽微".to_string(),
             "2. 中度".to_string(),
             "(3) 重大".to_string(),
             "4 - 致命的".to_string(),
         ]);
 
-        let (sanitized, changed) = sanitize_score_criteria(&criteria);
-        assert!(changed);
-        match sanitized {
+        assert!(sanitize_score_criteria(&mut criteria));
+        match criteria {
             Criteria::List(list) => {
                 assert_eq!(list, vec!["軽微", "中度", "重大", "致命的"]);
             }
@@ -551,8 +563,8 @@ mod tests {
             "2: 軽微".to_string(),
             "3: 重大".to_string(),
         ]);
-        let (rolled_back, changed) = sanitize_score_criteria(&duplicate_criteria);
-        assert!(!changed);
+        let mut rolled_back = duplicate_criteria.clone();
+        assert!(!sanitize_score_criteria(&mut rolled_back));
         assert_eq!(rolled_back, duplicate_criteria);
 
         // トリム後に重複する場合も同様にロールバックされること。
@@ -561,9 +573,21 @@ mod tests {
             "2:  軽微 ".to_string(),
             "3: 重大".to_string(),
         ]);
-        let (rolled_back, changed) = sanitize_score_criteria(&whitespace_duplicate);
-        assert!(!changed);
+        let mut rolled_back = whitespace_duplicate.clone();
+        assert!(!sanitize_score_criteria(&mut rolled_back));
         assert_eq!(rolled_back, whitespace_duplicate);
+
+        // 変更不要なラベルおよび Map 型は無変更で、文字列バッファも維持されること。
+        let mut unchanged = Criteria::List(vec!["軽微".to_string(), "重大".to_string()]);
+        let ptr = unchanged.as_list().unwrap()[0].as_ptr();
+        assert!(!sanitize_score_criteria(&mut unchanged));
+        assert_eq!(unchanged.as_list().unwrap()[0].as_ptr(), ptr);
+
+        let mut map = Criteria::Map(indexmap::IndexMap::from([(
+            "1".to_string(),
+            "軽微".to_string(),
+        )]));
+        assert!(!sanitize_score_criteria(&mut map));
     }
 
     #[test]

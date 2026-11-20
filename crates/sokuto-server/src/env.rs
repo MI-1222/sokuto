@@ -53,14 +53,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_env_value_未設定と不正値はnone() {
+    fn test_parse_env_value_unset_and_invalid_return_none() {
         assert_eq!(parse_env_value::<u16>("SOKUTO_PORT", None), None);
         assert_eq!(parse_env_value::<u16>("SOKUTO_PORT", Some("abc")), None);
         assert_eq!(parse_env_value::<u16>("SOKUTO_PORT", Some("70000")), None);
     }
 
     #[test]
-    fn test_parse_env_value_正常値の解釈に成功() {
+    fn test_parse_env_value_parses_valid_values() {
         assert_eq!(
             parse_env_value::<u16>("SOKUTO_PORT", Some("8080")),
             Some(8080)
@@ -68,7 +68,7 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_env_bool_真偽値の解釈に成功() {
+    fn test_parse_env_bool_parses_boolean_values() {
         for raw in ["1", "true", "TRUE", "Yes", "on"] {
             assert_eq!(parse_env_bool("X", Some(raw)), Some(true), "{raw}");
         }
@@ -78,7 +78,7 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_env_bool_未設定と不正値はnone() {
+    fn test_parse_env_bool_unset_and_invalid_return_none() {
         assert_eq!(parse_env_bool("X", None), None);
         assert_eq!(parse_env_bool("X", Some("maybe")), None);
         assert_eq!(parse_env_bool("X", Some("")), None);

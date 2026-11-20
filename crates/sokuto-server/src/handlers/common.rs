@@ -97,7 +97,7 @@ mod tests {
     use indexmap::IndexMap;
 
     #[test]
-    fn test_is_symbolic_identifier_の判定に成功() {
+    fn test_is_symbolic_identifier_classifies_identifiers() {
         for symbolic in ["A", "b", "q1", "1", "10", "123", "-", " A "] {
             assert!(is_symbolic_identifier(symbolic), "{symbolic}");
         }
@@ -114,7 +114,7 @@ mod tests {
     }
 
     #[test]
-    fn test_count_uninterpretable_choices_の件数に成功() {
+    fn test_count_uninterpretable_choices_counts_matching_candidates() {
         let criteria = IndexMap::from([
             ("A".to_string(), String::new()),
             ("B".to_string(), "  ".to_string()),

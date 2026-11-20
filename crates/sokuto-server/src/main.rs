@@ -1,6 +1,6 @@
 //! # sokuto-server スタンドアロン実行バイナリ
 //!
-//! Jev 互換 HTTP API サーバーを起動するためのエントリーポイント。
+//! Jev を参考にした形式の HTTP API サーバーを起動するためのエントリーポイント。
 //! 設定は環境変数から読み取り、起動処理は [`sokuto_server::bootstrap`] に委ねる。
 
 use sokuto_server::bootstrap::{ServerBootstrapConfig, serve};

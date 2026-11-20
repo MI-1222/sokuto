@@ -23,7 +23,7 @@ use crate::schema::dag::{
     DagRequest, DagResponse, DagStepResultDto, DagUsageDto, NodeConditionDto, NodeConditionOpDto,
 };
 
-/// Jev 互換 HTTP API サーバーの OpenAPI 仕様定義。
+/// Jev を参考にした形式の HTTP API サーバーの OpenAPI 仕様定義。
 #[derive(OpenApi)]
 #[openapi(
     paths(
@@ -73,13 +73,13 @@ use crate::schema::dag::{
         )
     ),
     tags(
-        (name = "Inference", description = "TypeSafe AI Jev 互換の非自己回帰型判断推論 API"),
+        (name = "Inference", description = "TypeSafe AI の Jev を参考にした形式の、非自己回帰型判断推論 API"),
         (name = "Operations", description = "ヘルスチェックおよび Prometheus 監視運用 API")
     ),
     info(
         title = "Sokuto HTTP API",
         version = "0.0.0",
-        description = "TypeSafe AI Jev 互換の非自己回帰型判断特化モデル向け超低遅延 REST API 仕様書。"
+        description = "TypeSafe AI の Jev を参考にした形式の、非自己回帰型判断特化モデル向け超低遅延 REST API 仕様書。"
     )
 )]
 pub struct ApiDoc;

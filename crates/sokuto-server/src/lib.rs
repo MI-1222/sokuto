@@ -1,6 +1,6 @@
 //! # sokuto-server
 //!
-//! Axum をベースとした TypeSafe AI Jev 互換 HTTP API サーバーを提供するクレート。
+//! Axum をベースとした、TypeSafe AI の Jev を参考にした形式の HTTP API サーバーを提供するクレート。
 //!
 //! ## 概要
 //! - `POST /v1/systemone` 推論エンドポイントの実装。

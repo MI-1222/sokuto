@@ -20,7 +20,7 @@ use std::path::PathBuf;
 #[command(
     name = "sokuto",
     version,
-    about = "TypeSafe AI Jev 互換の非自己回帰型判断特化モデル CLI ツール。"
+    about = "TypeSafe AI の Jev を参考にした、非自己回帰型判断特化モデルの CLI ツール。"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -37,7 +37,7 @@ pub enum Commands {
         output: Option<PathBuf>,
     },
 
-    /// Jev 互換 HTTP API サーバーを起動する。
+    /// Jev を参考にした形式の HTTP API サーバーを起動する。
     Serve(ServeArgs),
 
     /// サーバーエンドポイントの死活監視・準備状態確認を実行する。

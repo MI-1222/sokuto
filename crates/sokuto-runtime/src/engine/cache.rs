@@ -1814,7 +1814,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_cache_compression_mode_from_str_受理値と大文字小文字() {
+    fn test_cache_compression_mode_from_str_accepts_values_case_insensitively() {
         for (raw, expected) in [
             ("none", CacheCompressionMode::None),
             ("fp32", CacheCompressionMode::None),
@@ -1826,7 +1826,7 @@ mod tests {
     }
 
     #[test]
-    fn test_cache_compression_mode_from_str_不正値はエラー() {
+    fn test_cache_compression_mode_from_str_rejects_invalid() {
         assert_eq!(
             "fp61".parse::<CacheCompressionMode>(),
             Err(UnknownCacheCompressionModeError("fp61".to_string()))

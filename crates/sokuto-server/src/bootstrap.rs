@@ -496,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn test_from_lookup_未設定は既定値() {
+    fn test_from_lookup_unset_uses_defaults() {
         let config = ServerBootstrapConfig::from_lookup(lookup_from(&[])).unwrap();
         assert_eq!(config.model_dir, PathBuf::from(DEFAULT_MODEL_DIR));
         assert_eq!(config.model_name, DEFAULT_MODEL_NAME);
@@ -513,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn test_from_lookup_モデル名の反映と空白のみの値の既定値への補正に成功() {
+    fn test_from_lookup_applies_model_name_and_defaults_blank() {
         let named = ServerBootstrapConfig::from_lookup(lookup_from(&[
             ("SOKUTO_MODEL_DIR", "/models/x"),
             ("SOKUTO_MODEL_NAME", " sokuto-ja-310m-int8 "),
@@ -529,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn test_from_lookup_モデルの説明文と公開日の反映に成功() {
+    fn test_from_lookup_applies_model_description_and_release_date() {
         let config = ServerBootstrapConfig::from_lookup(lookup_from(&[
             ("SOKUTO_MODEL_DESCRIPTION", " 社内向けの判定モデル。 "),
             ("SOKUTO_MODEL_RELEASE_DATE", " 2026-09-15 "),
@@ -544,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_model_release_date_不正な形式はnone() {
+    fn test_resolve_model_release_date_invalid_format_returns_none() {
         assert_eq!(resolve_model_release_date(None), None);
         assert_eq!(resolve_model_release_date(Some("   ")), None);
         // 実在しない日付。
@@ -560,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn test_from_lookup_指定値の反映に成功() {
+    fn test_from_lookup_applies_specified_values() {
         let config = ServerBootstrapConfig::from_lookup(lookup_from(&[
             ("SOKUTO_MODEL_DIR", "/models/x"),
             ("SOKUTO_HOST", "localhost"),
@@ -590,14 +590,14 @@ mod tests {
     }
 
     #[test]
-    fn test_from_lookup_プール数ゼロは1に補正() {
+    fn test_from_lookup_corrects_zero_pool_size_to_one() {
         let config =
             ServerBootstrapConfig::from_lookup(lookup_from(&[("SOKUTO_POOL_SIZE", "0")])).unwrap();
         assert_eq!(config.session_config.pool_size, 1);
     }
 
     #[test]
-    fn test_from_lookup_不正値は既定値に戻る() {
+    fn test_from_lookup_invalid_values_fall_back_to_defaults() {
         let config = ServerBootstrapConfig::from_lookup(lookup_from(&[
             ("SOKUTO_PORT", "70000"),
             ("SOKUTO_POOL_SIZE", "-1"),
@@ -618,7 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn test_from_lookup_不正なcors指定は失敗() {
+    fn test_from_lookup_invalid_cors_fails() {
         let result = ServerBootstrapConfig::from_lookup(lookup_from(&[(
             "SOKUTO_CORS_ALLOWED_ORIGINS",
             "https://a.example/",
@@ -627,7 +627,7 @@ mod tests {
     }
 
     #[test]
-    fn test_state_cache_config_指定値と不正値の解釈に成功() {
+    fn test_state_cache_config_parses_specified_and_invalid_values() {
         let config = StateCacheConfig::from_lookup(lookup_from(&[
             ("SOKUTO_STATE_CACHE_MAX_BYTES", "1024"),
             ("SOKUTO_STATE_CACHE_TTL_SECS", "abc"),
@@ -639,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn test_preferred_providers_for_指定ごとの優先順位に成功() {
+    fn test_preferred_providers_for_orders_per_selection() {
         assert_eq!(
             preferred_providers_for(ExecutionProvider::Auto),
             SessionConfig::default().preferred_providers
@@ -655,7 +655,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resolve_bind_addr_ホスト名とipv6の解決に成功() {
+    async fn test_resolve_bind_addr_resolves_hostname_and_ipv6() {
         let mut config = ServerBootstrapConfig::new(DEFAULT_MODEL_DIR);
         config.port = 8080;
 
@@ -678,14 +678,14 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_model_files_ディレクトリ欠落の検知に成功() {
+    fn test_validate_model_files_detects_missing_directory() {
         let dir = std::env::temp_dir().join("sokuto_bootstrap_test_missing_dir_xyz");
         let err = validate_model_files(&dir).unwrap_err().to_string();
         assert!(err.contains("モデルディレクトリが存在しません"), "{err}");
     }
 
     #[test]
-    fn test_validate_model_files_必須ファイル欠落の検知と充足時の通過に成功() {
+    fn test_validate_model_files_detects_missing_files_and_passes_when_complete() {
         let dir = std::env::temp_dir().join(format!(
             "sokuto_bootstrap_test_files_{}",
             std::process::id()

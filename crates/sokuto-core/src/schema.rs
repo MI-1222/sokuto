@@ -1,7 +1,8 @@
-//! # Jev 互換 API スキーマおよび型定義モジュール
+//! # API スキーマおよび型定義モジュール
 //!
-//! TypeSafe AI の `POST /v1/systemone` リクエストおよびレスポンスと
-//! 完全な互換性を持つデータ構造を定義する。
+//! TypeSafe AI の `POST /v1/systemone` リクエストおよびレスポンスを参考にしたデータ構造を定義する。
+//! 主要なフィールドは Jev と揃えているが、完全な互換ではない
+//! (`box` と `assets` は未対応で、`gating` など sokuto 独自のフィールドを持つ)。
 
 use std::fmt;
 
@@ -432,7 +433,7 @@ pub trait DecisionRequest {
     }
 }
 
-/// Jev 互換 `POST /v1/systemone` リクエストペイロード。
+/// `POST /v1/systemone` リクエストペイロード(Jev を参考にした形式)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SystemOneRequest {
@@ -648,7 +649,7 @@ impl AnswerPayload {
 
 /// 単一の質問に対する判定結果。
 ///
-/// Jev 公式互換のフラット JSON 表現(`type`, `choice`, `score`, `noul`, `legend`, `probabilities`,
+/// Jev と揃えたフラット JSON 表現(`type`, `choice`, `score`, `noul`, `legend`, `probabilities`,
 /// `confidence`, `gating`)と型安全な直和型表現(`AnswerPayload`)を透過的に相互変換する。
 ///
 /// # 備考
@@ -666,7 +667,7 @@ pub struct Answer {
 
 /// OpenAPI 仕様書向け `Answer` フラットスキーマ定義ヘルパー。
 ///
-/// Jev 公式互換のフラット JSON レスポンス表現(`type`, `choice`, `score`, `noul`, `legend`, `probabilities`,
+/// Jev と揃えたフラット JSON レスポンス表現(`type`, `choice`, `score`, `noul`, `legend`, `probabilities`,
 /// `confidence`, `gating`)を OpenAPI ドキュメントへ正確に反映するための内部スキーマ構造体である。
 #[cfg(feature = "openapi")]
 #[derive(utoipa::ToSchema)]
@@ -1051,7 +1052,7 @@ impl Usage {
     }
 }
 
-/// Jev 互換 `POST /v1/systemone` レスポンスペイロード。
+/// `POST /v1/systemone` レスポンスペイロード(Jev を参考にした形式)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SystemOneResponse {
@@ -1277,7 +1278,7 @@ mod tests {
     }
 
     #[test]
-    fn test_criteria_map_の説明文がnullの場合は空文字として読み込みに成功() {
+    fn test_criteria_map_reads_null_description_as_empty_string() {
         let criteria: Criteria =
             serde_json::from_str(r#"{"a": null, "b": "説明B", "c": ""}"#).unwrap();
         let map = criteria.validate_choice_map(None).unwrap();
@@ -1287,7 +1288,7 @@ mod tests {
     }
 
     #[test]
-    fn test_criteria_map_の説明文がオブジェクトと配列の場合はjson文字列として読み込みに成功() {
+    fn test_criteria_map_reads_object_and_array_descriptions_as_json_string() {
         let criteria: Criteria =
             serde_json::from_str(r#"{"a": {"対象": "解約"}, "b": ["x", 1], "c": "説明C"}"#)
                 .unwrap();
@@ -1298,13 +1299,13 @@ mod tests {
     }
 
     #[test]
-    fn test_criteria_map_の説明文が数値と真偽値の場合は読み込みに失敗() {
+    fn test_criteria_map_rejects_number_and_bool_descriptions() {
         assert!(serde_json::from_str::<Criteria>(r#"{"a": 1, "b": "説明B"}"#).is_err());
         assert!(serde_json::from_str::<Criteria>(r#"{"a": true, "b": "説明B"}"#).is_err());
     }
 
     #[test]
-    fn test_question_instructions_の読み込み() {
+    fn test_question_instructions_deserialization() {
         let text: Question =
             serde_json::from_str(r#"{"type": "noul", "instructions": "解約するか。"}"#).unwrap();
         assert_eq!(text.instructions, "解約するか。");
@@ -1334,14 +1335,14 @@ mod tests {
     }
 
     #[test]
-    fn test_choice_description_の説明文が空の場合は候補識別子を返却に成功() {
+    fn test_choice_description_falls_back_to_key_when_empty() {
         assert_eq!(choice_description("key", "説明"), "説明");
         assert_eq!(choice_description("key", ""), "key");
         assert_eq!(choice_description("key", "  \t"), "key");
     }
 
     #[test]
-    fn test_answer_score_json_の添字キーとラベルの相互変換に成功() {
+    fn test_answer_score_json_converts_between_index_keys_and_labels() {
         let probs = IndexMap::from([
             ("低".to_string(), 0.1),
             ("中".to_string(), 0.3),
@@ -1367,7 +1368,7 @@ mod tests {
     }
 
     #[test]
-    fn test_answer_type_と_legend_を持たない_json_の読み込みに成功() {
+    fn test_answer_deserializes_json_without_type_and_legend() {
         let score: Answer = serde_json::from_value(serde_json::json!({
             "score": 0.8,
             "probabilities": {"低": 0.2, "高": 0.8},
@@ -1387,7 +1388,7 @@ mod tests {
     }
 
     #[test]
-    fn test_answer_type_の不一致と_legend_に無いキーの拒否に成功() {
+    fn test_answer_rejects_type_mismatch_and_key_missing_from_legend() {
         let mismatched = serde_json::from_value::<Answer>(serde_json::json!({
             "type": "choice",
             "noul": 0.9,

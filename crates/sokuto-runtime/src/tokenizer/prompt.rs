@@ -1,6 +1,6 @@
 //! # プロンプト書式化モジュール
 //!
-//! Jev 互換の質問仕様 (`Question`) から、Python 学習パイプラインと
+//! Jev を参考にした形式の質問仕様 (`Question`) から、Python 学習パイプラインと
 //! 完全一致するプロンプトパーツおよび候補キー列を構築する。
 
 use sokuto_core::contract::model_spec::{
@@ -167,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn test_format_prompt_choice_説明文が空の候補は識別子を用いて構築に成功() {
+    fn test_format_prompt_choice_uses_key_for_empty_description() {
         let mut criteria = IndexMap::new();
         criteria.insert("activate".to_string(), "カードの有効化".to_string());
         criteria.insert("status".to_string(), String::new());

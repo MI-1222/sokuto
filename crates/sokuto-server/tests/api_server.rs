@@ -67,7 +67,7 @@ async fn test_health_and_readiness_endpoints() {
 }
 
 #[tokio::test]
-async fn test_models_配信中のモデル1件の一覧の取得に成功() {
+async fn test_models_returns_list_of_served_model() {
     let state = match init_test_app_state(128) {
         Some(s) => s,
         None => return,
@@ -145,7 +145,7 @@ async fn health_preflight_allow_origin(app: axum::Router, origin: &str) -> Optio
 }
 
 #[tokio::test]
-async fn test_cors_既定は同一オリジンのみで許可オリジン指定時のみヘッダを付与() {
+async fn test_cors_headers_only_when_allowed_origin_configured() {
     let state = match init_test_app_state(128) {
         Some(s) => s,
         None => return,

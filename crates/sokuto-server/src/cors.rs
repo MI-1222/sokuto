@@ -201,13 +201,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_既定設定ではcorsヘッダを付与しない() {
+    async fn test_default_config_adds_no_cors_headers() {
         let allow = preflight_allow_origin(&CorsConfig::default(), "https://evil.example").await;
         assert_eq!(allow, None);
     }
 
     #[tokio::test]
-    async fn test_許可オリジンのみcorsヘッダを付与() {
+    async fn test_allowed_origin_only_gets_cors_headers() {
         let config = CorsConfig::from_csv("https://app.example").unwrap();
         assert_eq!(
             preflight_allow_origin(&config, "https://app.example").await,
@@ -220,7 +220,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_ワイルドカード指定では任意オリジンを許可() {
+    async fn test_wildcard_allows_any_origin() {
         let config = CorsConfig::from_csv("*").unwrap();
         assert_eq!(
             preflight_allow_origin(&config, "https://any.example").await,
@@ -229,7 +229,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_許可オリジンからの実リクエストに成功() {
+    async fn test_actual_request_from_allowed_origin_succeeds() {
         let config = CorsConfig::from_csv("https://app.example").unwrap();
         let res = router_with(&config)
             .oneshot(
@@ -250,14 +250,14 @@ mod tests {
     }
 
     #[test]
-    fn test_既定設定は同一オリジンのみでレイヤーなし() {
+    fn test_default_config_is_same_origin_without_layer() {
         let config = CorsConfig::default();
         assert!(!config.is_enabled());
         assert!(config.build_layer().is_none());
     }
 
     #[test]
-    fn test_csv解釈で空白と空要素と重複を除去() {
+    fn test_csv_parsing_removes_whitespace_empty_and_duplicates() {
         let config =
             CorsConfig::from_csv(" https://a.example , ,https://a.example,http://localhost:5173")
                 .unwrap();
@@ -269,20 +269,20 @@ mod tests {
     }
 
     #[test]
-    fn test_空文字列は無効設定として解釈に成功() {
+    fn test_empty_string_is_parsed_as_disabled() {
         let config = CorsConfig::from_csv("").unwrap();
         assert!(!config.is_enabled());
     }
 
     #[test]
-    fn test_ワイルドカードは全オリジン許可() {
+    fn test_wildcard_is_parsed_as_allow_all() {
         let config = CorsConfig::from_csv("*").unwrap();
         assert!(config.allows_any_origin());
         assert!(config.build_layer().is_some());
     }
 
     #[test]
-    fn test_不正なオリジンは拒否() {
+    fn test_invalid_origin_is_rejected() {
         for raw in [
             "example.com",
             "https://",

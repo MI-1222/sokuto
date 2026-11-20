@@ -1,6 +1,6 @@
 //! # HTTP API サーバー起動コマンド
 //!
-//! TypeSafe AI Jev 互換 HTTP API サーバーを初期化し、
+//! TypeSafe AI の Jev を参考にした形式の HTTP API サーバーを初期化し、
 //! 指定されたモデルと Execution Provider でエンドポイントを提供する。
 
 use std::path::PathBuf;
@@ -166,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn test_build_bootstrap_config_モデル名の反映と空白のみの値の既定値への補正に成功() {
+    fn test_build_bootstrap_config_applies_model_name_and_defaults_blank() {
         let args = ServeArgs {
             host: "127.0.0.1".to_string(),
             port: 3000,
@@ -196,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn test_build_bootstrap_config_モデルの説明文と公開日の反映と補正に成功() {
+    fn test_build_bootstrap_config_applies_model_description_and_release_date() {
         let args = ServeArgs {
             host: "127.0.0.1".to_string(),
             port: 3000,

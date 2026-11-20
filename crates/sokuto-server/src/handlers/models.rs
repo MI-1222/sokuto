@@ -69,7 +69,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_公開日ありの一覧のシリアライズに成功() {
+    fn test_list_with_release_date_serializes() {
         let list = ModelMetadataList {
             models: vec![ModelMetadata {
                 name: "sokuto-ja-310m-int8".to_string(),
@@ -91,7 +91,7 @@ mod tests {
     }
 
     #[test]
-    fn test_公開日なしの場合にrelease_dateを省略() {
+    fn test_release_date_is_omitted_when_absent() {
         let list = ModelMetadataList {
             models: vec![ModelMetadata {
                 name: "sokuto".to_string(),

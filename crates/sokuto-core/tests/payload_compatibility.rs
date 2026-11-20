@@ -1,7 +1,7 @@
-//! # Jev 公式互換ペイロードのシリアライズ/デシリアライズ双方向結合テスト
+//! # Jev 形式のペイロードのシリアライズ/デシリアライズ双方向結合テスト
 //!
-//! TypeSafe AI の `POST /v1/systemone` リクエスト・レスポンススキーマとの
-//! 完全な互換性を検証する。
+//! TypeSafe AI の `POST /v1/systemone` リクエスト・レスポンススキーマのうち、
+//! sokuto が揃えている主要なフィールドの形を検証する。
 
 use indexmap::IndexMap;
 use serde_json::json;
@@ -128,7 +128,7 @@ fn test_structured_state_deserialization() {
     assert!(request.state.is_object());
 }
 
-/// Jev 互換レスポンスのシリアライズおよびデシリアライズ双方向(Round-trip)テスト。
+/// Jev 形式のレスポンスのシリアライズおよびデシリアライズ双方向(Round-trip)テスト。
 #[test]
 fn test_response_round_trip() {
     let mut answers = IndexMap::new();

@@ -9,6 +9,12 @@
 import type { DecisionRoute, GatingConfig, GatingDecision } from "./types.js";
 
 /**
+ * サーバーの OOD 判定も `GatingConfig.energyThreshold` の指定も無い場合に使う自由エネルギー上限。
+ * sokuto-core の既定値と同じ。
+ */
+export const DEFAULT_ENERGY_THRESHOLD = -1.0;
+
+/**
  * 確率分布からシャノンエントロピーおよび正規化エントロピーを算出する。
  *
  * @param probabilities 各候補の確率値列または確率マップ。
@@ -175,6 +181,10 @@ export function calculateScoreMetrics(
 /**
  * 3軸 Pareto 最適ゲーティング評価を実行し、意思決定ルートを判定する。
  *
+ * Choice の OOD 判定は、サーバーの `is_ood` が真か、`config.energyThreshold` を超える場合に OOD とする。
+ * `energyThreshold` が未指定のときは、`is_ood` が偽の判定を SDK の閾値で覆さない。
+ * `is_ood` も無い場合のみ、既定値 {@link DEFAULT_ENERGY_THRESHOLD} で判定する。
+ *
  * @param params 評価パラメータ。
  * @returns GatingDecision 判定結果。
  */
@@ -198,7 +208,6 @@ export function evaluateGating(params: {
 }): GatingDecision {
   const marginThreshold = params.config?.marginThreshold ?? 0.15;
   const entropyThreshold = params.config?.entropyThreshold ?? 0.65;
-  const energyThreshold = params.config?.energyThreshold ?? -1.0;
   const scoreVarThreshold = params.config?.scoreVarThreshold ?? 0.5;
   const bimodalityThreshold = params.config?.bimodalityThreshold ?? 0.555;
 
@@ -382,39 +391,37 @@ export function evaluateGating(params: {
   const topCandidates: Array<[string, number]> = sortedCandidates.slice(0, 3);
   const topConf = topCandidates.length > 0 ? topCandidates[0][1] : 0.0;
 
-  // OOD 評価。サーバーの判定があればそれに従い、無い場合のみ SDK の閾値で判定する
-  if (serverIsOod !== undefined) {
-    if (serverIsOod) {
+  // OOD 評価。サーバーの判定と SDK の閾値のどちらかが OOD を示せば OOD とする
+  let sdkThreshold = params.config?.energyThreshold;
+  if (sdkThreshold === undefined && serverIsOod === undefined) {
+    // 閾値の指定もサーバーの判定も無い場合のみ、既定の閾値で判定する
+    sdkThreshold = DEFAULT_ENERGY_THRESHOLD;
+  }
+  const sdkIsOod =
+    resolvedFreeEnergy !== undefined &&
+    resolvedFreeEnergy !== null &&
+    sdkThreshold !== undefined &&
+    resolvedFreeEnergy > sdkThreshold;
+  if (serverIsOod === true || sdkIsOod) {
+    let reason: string;
+    if (serverIsOod === true) {
       const energyNote =
         resolvedFreeEnergy !== undefined && resolvedFreeEnergy !== null
           ? ` (F=${resolvedFreeEnergy.toFixed(3)})`
           : "";
-      return {
-        route: "fallback",
-        escalate: true,
-        confidence: topConf,
-        topMargin: margin,
-        normalizedEntropy: hNorm,
-        freeEnergy: resolvedFreeEnergy ?? undefined,
-        isOod: true,
-        reason: `サーバーの OOD 判定を検知${energyNote}。`,
-        topCandidates,
-      };
+      reason = `サーバーの OOD 判定を検知${energyNote}。`;
+    } else {
+      reason = `自由エネルギー超過による OOD 検知 (F=${(resolvedFreeEnergy as number).toFixed(3)} > ${sdkThreshold})。`;
     }
-  } else if (
-    resolvedFreeEnergy !== undefined &&
-    resolvedFreeEnergy !== null &&
-    resolvedFreeEnergy > energyThreshold
-  ) {
     return {
       route: "fallback",
       escalate: true,
       confidence: topConf,
       topMargin: margin,
       normalizedEntropy: hNorm,
-      freeEnergy: resolvedFreeEnergy,
+      freeEnergy: resolvedFreeEnergy ?? undefined,
       isOod: true,
-      reason: `自由エネルギー超過による OOD 検知 (F=${resolvedFreeEnergy.toFixed(3)} > ${energyThreshold})。`,
+      reason,
       topCandidates,
     };
   }

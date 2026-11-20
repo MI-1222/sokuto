@@ -13,6 +13,9 @@ from typing import Any
 
 from .types import DecisionRoute, GatingConfig, GatingDecision
 
+DEFAULT_ENERGY_THRESHOLD: float = -1.0
+"""サーバーの OOD 判定も `GatingConfig.energy_threshold` の指定も無い場合に使う自由エネルギー上限。sokuto-core の既定値と同じ。"""
+
 
 def calculate_entropy(
     probabilities: list[float] | dict[str, float],
@@ -190,9 +193,10 @@ def evaluate_gating(
         labels (list[str] | None): 候補ラベル名列。
         noul_probability (float | None): Noul 型の P(true) 確率。
         server_gating (dict[str, Any] | None): sokuto-server から返却された既存ゲーティングメタデータ。
-            Choice の OOD 判定は、`is_ood` が真偽値で含まれる場合にその値を採用する。
-            サーバーはモデルの較正値(2 段階の閾値を含む)で判定しているため、
-            SDK の `GatingConfig.energy_threshold` は適用しない。
+            Choice の OOD 判定は、`is_ood` が真なら OOD とする。サーバーはモデルの較正値
+            (2 段階の閾値を含む)で判定しているため、`GatingConfig.energy_threshold` が
+            未指定のときは、`is_ood` が偽の判定を SDK の閾値で覆さない。
+            `energy_threshold` を明示した場合は、サーバーの判定に加えて常に適用する。
 
     Returns:
         GatingDecision: ルーティング判定結果および診断詳細。
@@ -353,22 +357,20 @@ def evaluate_gating(
     top_candidates = sorted_candidates[:3]
     top_conf = sorted_candidates[0][1] if sorted_candidates else 0.0
 
-    # OOD 検査。サーバーの判定があればそれに従い、無い場合のみ SDK の閾値で判定する
-    if server_is_ood is not None:
+    # OOD 検査。サーバーの判定と SDK の閾値のどちらかが OOD を示せば OOD とする
+    sdk_threshold = cfg.energy_threshold
+    if sdk_threshold is None and server_is_ood is None:
+        # 閾値の指定もサーバーの判定も無い場合のみ、既定の閾値で判定する
+        sdk_threshold = DEFAULT_ENERGY_THRESHOLD
+    sdk_is_ood = (
+        free_energy is not None and sdk_threshold is not None and free_energy > sdk_threshold
+    )
+    if server_is_ood or sdk_is_ood:
         if server_is_ood:
             energy_note = f" (F={free_energy:.3f})" if free_energy is not None else ""
-            return GatingDecision(
-                route=DecisionRoute.FALLBACK,
-                escalate=True,
-                confidence=top_conf,
-                top_margin=margin,
-                normalized_entropy=h_norm,
-                free_energy=free_energy,
-                is_ood=True,
-                reason=f"サーバーの OOD 判定を検知{energy_note}。",
-                top_candidates=top_candidates,
-            )
-    elif free_energy is not None and free_energy > cfg.energy_threshold:
+            reason = f"サーバーの OOD 判定を検知{energy_note}。"
+        else:
+            reason = f"自由エネルギー超過による OOD 検知 (F={free_energy:.3f} > {sdk_threshold})。"
         return GatingDecision(
             route=DecisionRoute.FALLBACK,
             escalate=True,
@@ -377,7 +379,7 @@ def evaluate_gating(
             normalized_entropy=h_norm,
             free_energy=free_energy,
             is_ood=True,
-            reason=f"自由エネルギー超過による OOD 検知 (F={free_energy:.3f} > {cfg.energy_threshold})。",
+            reason=reason,
             top_candidates=top_candidates,
         )
 

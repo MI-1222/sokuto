@@ -224,6 +224,25 @@ environment:
   - SOKUTO_MODEL_NAME=sokuto-ja-310m-int8
 ```
 
+#### モデル一覧の設定
+
+`GET /v1/models` は、配信中のモデル 1 件を `{"models": [{"name", "description", "release_date"}]}` の形で返します。
+
+| 項目 | 環境変数 | CLI | 未設定の場合 |
+| :-- | :-- | :-- | :-- |
+| `name` | `SOKUTO_MODEL_NAME` | `--model-name` | 固定の文字列 `sokuto` (推論の応答の `model` と同じ値) |
+| `description` | `SOKUTO_MODEL_DESCRIPTION` | `--model-description` | 固定の説明文 |
+| `release_date` | `SOKUTO_MODEL_RELEASE_DATE` | `--model-release-date` | 応答から省略する |
+
+- `release_date` は `YYYY-MM-DD` 形式の実在する日付で指定します。解釈できない値は、警告ログを出して省略します。
+- Jev は `release_date` を必須としていますが、sokuto にはモデルの公開日を知る手段がないため、指定がなければ偽の日付を入れず省略します。
+
+```yaml
+environment:
+  - SOKUTO_MODEL_NAME=sokuto-ja-310m-int8
+  - SOKUTO_MODEL_RELEASE_DATE=2026-09-15
+```
+
 #### CORS (ブラウザからの呼び出し) の設定
 
 サーバーは認証機構を持たないため、既定では CORS ヘッダを付与せず、同一オリジンからのアクセスのみを許可します。

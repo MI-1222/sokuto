@@ -66,6 +66,65 @@ async fn test_health_and_readiness_endpoints() {
     assert_eq!(json["status"], "ready");
 }
 
+#[tokio::test]
+async fn test_models_配信中のモデル1件の一覧の取得に成功() {
+    let state = match init_test_app_state(128) {
+        Some(s) => s,
+        None => return,
+    };
+
+    // 既定: 名前と固定の説明文を返し、公開日は省略する
+    let app = create_router(Arc::clone(&state), None);
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/models")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body_bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&body_bytes).unwrap();
+    let models = json["models"].as_array().unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0]["name"], state.model_name.as_str());
+    assert_eq!(models[0]["description"], state.model_description.as_str());
+    assert!(models[0].get("release_date").is_none());
+
+    // 指定時: 名前、説明文、公開日がそのまま載る
+    let named_state = Arc::new(
+        (*state)
+            .clone()
+            .with_model_name("sokuto-ja-310m-int8")
+            .with_model_metadata("社内向けの判定モデル。", Some("2026-09-15".to_string())),
+    );
+    let app = create_router(named_state, None);
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/models")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body_bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(
+        json["models"][0],
+        serde_json::json!({
+            "name": "sokuto-ja-310m-int8",
+            "description": "社内向けの判定モデル。",
+            "release_date": "2026-09-15"
+        })
+    );
+}
+
 /// 指定オリジンから `/health` へ送ったプリフライトの `Access-Control-Allow-Origin` を返す。
 async fn health_preflight_allow_origin(app: axum::Router, origin: &str) -> Option<String> {
     let res = app

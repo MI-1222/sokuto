@@ -16,6 +16,7 @@ use sokuto_core::schema::{
 use utoipa::OpenApi;
 
 use crate::error::{ErrorDetail, ErrorResponse};
+use crate::handlers::models::{ModelMetadata, ModelMetadataList};
 use crate::handlers::ops::HealthStatusResponse;
 use crate::schema::dag::{
     DagDefinitionDto, DagEscalationDetailDto, DagExecutionStatus, DagNodeDto, DagNodeTypeDto,
@@ -29,6 +30,7 @@ use crate::schema::dag::{
         crate::handlers::systemone::system_one_handler,
         crate::handlers::state_batch::state_batch_handler,
         crate::handlers::dag::dag_handler,
+        crate::handlers::models::models_handler,
         crate::handlers::ops::health_handler,
         crate::handlers::ops::ready_handler,
         crate::handlers::ops::metrics_handler,
@@ -55,6 +57,8 @@ use crate::schema::dag::{
             ErrorResponse,
             ErrorDetail,
             HealthStatusResponse,
+            ModelMetadata,
+            ModelMetadataList,
             DagRequest,
             DagResponse,
             DagExecutionStatus,

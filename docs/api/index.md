@@ -50,7 +50,7 @@
 | 認証                           | `Authorization: Bearer` が必須               | なし(ヘッダーは無視される)                                                                                |
 | `TypeSafe-Danger-Zone-*` 等    | ヘッダーと `multipart/form-data` がある      | 未対応(ヘッダーは無視される)                                                                              |
 | エラーレスポンスの形式         | `{"detail": ...}`                            | `{"error": {"message", "type", "code"}}`(詳細は「5. エラーレスポンス構造」)                               |
-| `GET /v1/models`               | あり                                         | なし                                                                                                      |
+| `GET /v1/models`               | あり                                         | あり。配信中の 1 件を返す。`release_date` は `SOKUTO_MODEL_RELEASE_DATE` を指定した場合のみ返す          |
 
 `gating`、`routing` などのレスポンスのフィールドと、`/v1/systemone/dag` は sokuto 独自の拡張であり、Jev にはありません。
 
@@ -65,6 +65,7 @@ Web UI 上で全エンドポイントの仕様確認やテストリクエスト�
 | メソッド | パス                     | 機能分類   | 概要                                                        |
 | :------- | :----------------------- | :--------- | :---------------------------------------------------------- |
 | `POST`   | `/v1/systemone`          | 推論       | 非自己回帰型の判断推論を実行する(Jev を参考にした形式)。    |
+| `GET`    | `/v1/models`             | 推論       | 配信中のモデルの名前、説明文、公開日を 1 件の一覧で返す。   |
 | `GET`    | `/health`                | 運用監視   | サーバープロセスの死活監視(Liveness Probe)。                |
 | `GET`    | `/ready`                 | 運用監視   | モデルロード・推論準備状態の確認(Readiness Probe)。         |
 | `GET`    | `/metrics`               | 運用監視   | Prometheus 形式のパフォーマンス・運用メトリクスを出力する。 |

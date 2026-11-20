@@ -8,11 +8,12 @@ use std::path::PathBuf;
 use crate::commands::session_config::SessionArgs;
 use crate::error::CliError;
 use sokuto_server::bootstrap::{
-    ServerBootstrapConfig, StateCacheConfig, resolve_model_name, serve,
+    ServerBootstrapConfig, StateCacheConfig, resolve_model_description, resolve_model_name,
+    resolve_model_release_date, serve,
 };
 use sokuto_server::cors::CorsConfig;
 use sokuto_server::env::parse_env_bool;
-use sokuto_server::state::DEFAULT_MODEL_NAME;
+use sokuto_server::state::{DEFAULT_MODEL_DESCRIPTION, DEFAULT_MODEL_NAME};
 
 /// サーバー起動オプション構造体。
 #[derive(Debug, Clone, clap::Args, PartialEq, Eq)]
@@ -39,6 +40,18 @@ pub struct ServeArgs {
     /// モデルディレクトリのパスとは独立に指定する。空白のみの場合は既定値を使う。
     #[arg(long, env = "SOKUTO_MODEL_NAME", default_value = DEFAULT_MODEL_NAME)]
     pub model_name: String,
+
+    /// `GET /v1/models` の `description` に返す説明文。
+    ///
+    /// 空白のみの場合は既定の説明文を使う。
+    #[arg(long, env = "SOKUTO_MODEL_DESCRIPTION", default_value = DEFAULT_MODEL_DESCRIPTION)]
+    pub model_description: String,
+
+    /// `GET /v1/models` の `release_date` に返す公開日(`YYYY-MM-DD`)。
+    ///
+    /// 未指定の場合、または日付として解釈できない場合は、応答から省略する。
+    #[arg(long, env = "SOKUTO_MODEL_RELEASE_DATE")]
+    pub model_release_date: Option<String>,
 
     /// CORS で許可するオリジン(カンマ区切りまたは複数回指定、`*` で全許可)。
     ///
@@ -70,6 +83,8 @@ fn build_bootstrap_config(args: &ServeArgs) -> Result<ServerBootstrapConfig, Cli
 
     let mut config = ServerBootstrapConfig::new(&args.model_dir);
     config.model_name = resolve_model_name(Some(&args.model_name));
+    config.model_description = resolve_model_description(Some(&args.model_description));
+    config.model_release_date = resolve_model_release_date(args.model_release_date.as_deref());
     config.host = args.host.clone();
     config.port = args.port;
     config.session_config = args.session.build_config();
@@ -115,6 +130,8 @@ mod tests {
             port: 3000,
             model_dir: PathBuf::from("models/default"),
             model_name: DEFAULT_MODEL_NAME.to_string(),
+            model_description: DEFAULT_MODEL_DESCRIPTION.to_string(),
+            model_release_date: None,
             cors_allowed_origins: Vec::new(),
             session: SessionArgs {
                 pool_size: 1,
@@ -155,6 +172,8 @@ mod tests {
             port: 3000,
             model_dir: PathBuf::from("models/custom"),
             model_name: " sokuto-ja-310m-int8 ".to_string(),
+            model_description: " 社内向けの判定モデル。 ".to_string(),
+            model_release_date: Some(" 2026-09-15 ".to_string()),
             cors_allowed_origins: Vec::new(),
             session: SessionArgs {
                 pool_size: 1,
@@ -174,5 +193,37 @@ mod tests {
         };
         let config = build_bootstrap_config(&blank).unwrap();
         assert_eq!(config.model_name, DEFAULT_MODEL_NAME);
+    }
+
+    #[test]
+    fn test_build_bootstrap_config_モデルの説明文と公開日の反映と補正に成功() {
+        let args = ServeArgs {
+            host: "127.0.0.1".to_string(),
+            port: 3000,
+            model_dir: PathBuf::from("models/custom"),
+            model_name: DEFAULT_MODEL_NAME.to_string(),
+            model_description: " 社内向けの判定モデル。 ".to_string(),
+            model_release_date: Some(" 2026-09-15 ".to_string()),
+            cors_allowed_origins: Vec::new(),
+            session: SessionArgs {
+                pool_size: 1,
+                provider: None,
+                intra_threads: None,
+                inter_threads: None,
+                no_mem_arena: false,
+            },
+        };
+        let config = build_bootstrap_config(&args).unwrap();
+        assert_eq!(config.model_description, "社内向けの判定モデル。");
+        assert_eq!(config.model_release_date.as_deref(), Some("2026-09-15"));
+
+        let fallback = ServeArgs {
+            model_description: "  ".to_string(),
+            model_release_date: Some("2026-02-30".to_string()),
+            ..args
+        };
+        let config = build_bootstrap_config(&fallback).unwrap();
+        assert_eq!(config.model_description, DEFAULT_MODEL_DESCRIPTION);
+        assert_eq!(config.model_release_date, None);
     }
 }

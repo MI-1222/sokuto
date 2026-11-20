@@ -92,6 +92,10 @@ impl InferenceBackend {
 /// 応答の `model` に返すモデル名の既定値。
 pub const DEFAULT_MODEL_NAME: &str = "sokuto";
 
+/// `GET /v1/models` の `description` に返す説明文の既定値。
+pub const DEFAULT_MODEL_DESCRIPTION: &str =
+    "日本語特化の非自己回帰型判断モデル。文章を生成せず、型付きの確率的判定を返す。";
+
 /// サーバー全体で共有されるアプリケーション状態。
 #[derive(Clone)]
 pub struct AppState {
@@ -121,6 +125,10 @@ pub struct AppState {
     pub cors_config: CorsConfig,
     /// 応答の `model` に返すモデル名。
     pub model_name: String,
+    /// `GET /v1/models` の `description` に返す説明文。
+    pub model_description: String,
+    /// `GET /v1/models` の `release_date` に返す公開日(`YYYY-MM-DD`)。未指定の場合は省略する。
+    pub model_release_date: Option<String>,
 }
 
 impl AppState {
@@ -235,6 +243,8 @@ impl AppState {
             auto_hierarchical: false,
             cors_config: CorsConfig::default(),
             model_name: DEFAULT_MODEL_NAME.to_string(),
+            model_description: DEFAULT_MODEL_DESCRIPTION.to_string(),
+            model_release_date: None,
         }
     }
 
@@ -243,6 +253,23 @@ impl AppState {
     /// 既定(未指定)では [`DEFAULT_MODEL_NAME`] を返す。
     pub fn with_model_name(mut self, model_name: impl Into<String>) -> Self {
         self.model_name = model_name.into();
+        self
+    }
+
+    /// `GET /v1/models` に返す説明文と公開日を指定する。
+    ///
+    /// 既定(未指定)では説明文に [`DEFAULT_MODEL_DESCRIPTION`] を返し、公開日は省略する。
+    ///
+    /// # 引数
+    /// - `description`: モデルの説明文。
+    /// - `release_date`: 公開日(`YYYY-MM-DD`)。形式の検証は呼び出し側で行う。
+    pub fn with_model_metadata(
+        mut self,
+        description: impl Into<String>,
+        release_date: Option<String>,
+    ) -> Self {
+        self.model_description = description.into();
+        self.model_release_date = release_date;
         self
     }
 

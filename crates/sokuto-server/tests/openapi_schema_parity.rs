@@ -38,6 +38,8 @@ fn test_openapi_spec_generation_and_components() {
         "ErrorResponse",
         "ErrorDetail",
         "HealthStatusResponse",
+        "ModelMetadata",
+        "ModelMetadataList",
         "DagRequest",
         "DagResponse",
         "DagExecutionStatus",
@@ -58,10 +60,12 @@ fn test_openapi_spec_generation_and_components() {
         );
     }
 
-    assert!(
-        spec.paths.paths.contains_key("/v1/systemone/dag"),
-        "エンドポイント '/v1/systemone/dag' が OpenAPI 仕様書に含まれていません。"
-    );
+    for path in ["/v1/systemone/dag", "/v1/models"] {
+        assert!(
+            spec.paths.paths.contains_key(path),
+            "エンドポイント '{path}' が OpenAPI 仕様書に含まれていません。"
+        );
+    }
 }
 
 #[test]

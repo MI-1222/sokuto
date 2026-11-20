@@ -25,7 +25,7 @@ use crate::cors::{CORS_ALLOWED_ORIGINS_ENV, CorsConfig, CorsConfigError};
 use crate::env::{parse_env_bool, parse_env_value};
 use crate::metrics::setup_metrics_recorder;
 use crate::net::{NetError, resolve_single_socket_addr};
-use crate::state::{AppState, DEFAULT_MODEL_NAME};
+use crate::state::{AppState, DEFAULT_MODEL_DESCRIPTION, DEFAULT_MODEL_NAME};
 
 /// バインド先ホストの既定値。
 pub const DEFAULT_HOST: &str = "0.0.0.0";
@@ -133,6 +133,10 @@ pub struct ServerBootstrapConfig {
     pub model_dir: PathBuf,
     /// 応答の `model` に返すモデル名。モデルディレクトリのパスとは独立に指定する。
     pub model_name: String,
+    /// `GET /v1/models` の `description` に返す説明文。
+    pub model_description: String,
+    /// `GET /v1/models` の `release_date` に返す公開日(`YYYY-MM-DD`)。未指定の場合は省略する。
+    pub model_release_date: Option<String>,
     /// バインド先ホスト。IP リテラル (角括弧付き IPv6 を含む) またはホスト名。
     pub host: String,
     /// バインド先ポート。
@@ -156,6 +160,8 @@ impl ServerBootstrapConfig {
         Self {
             model_dir: model_dir.into(),
             model_name: DEFAULT_MODEL_NAME.to_string(),
+            model_description: DEFAULT_MODEL_DESCRIPTION.to_string(),
+            model_release_date: None,
             host: DEFAULT_HOST.to_string(),
             port: DEFAULT_PORT,
             session_config: SessionConfig::default(),
@@ -173,6 +179,8 @@ impl ServerBootstrapConfig {
     /// | :-- | :-- |
     /// | `SOKUTO_MODEL_DIR` | モデルディレクトリ |
     /// | `SOKUTO_MODEL_NAME` | 応答の `model` に返すモデル名 (未設定または空白のみの場合は `sokuto`) |
+    /// | `SOKUTO_MODEL_DESCRIPTION` | `GET /v1/models` の `description` (未設定または空白のみの場合は固定の説明文) |
+    /// | `SOKUTO_MODEL_RELEASE_DATE` | `GET /v1/models` の `release_date` (`YYYY-MM-DD`。未設定または不正な場合は省略) |
     /// | `SOKUTO_HOST`, `SOKUTO_PORT` | バインド先 |
     /// | `SOKUTO_POOL_SIZE` | セッションプール数 (0 は 1 に補正) |
     /// | `SOKUTO_INTRA_THREADS`, `SOKUTO_INTER_THREADS` | ONNX Runtime のスレッド数 |
@@ -207,6 +215,12 @@ impl ServerBootstrapConfig {
         Ok(Self {
             model_dir: PathBuf::from(model_dir),
             model_name: resolve_model_name(lookup("SOKUTO_MODEL_NAME").as_deref()),
+            model_description: resolve_model_description(
+                lookup("SOKUTO_MODEL_DESCRIPTION").as_deref(),
+            ),
+            model_release_date: resolve_model_release_date(
+                lookup("SOKUTO_MODEL_RELEASE_DATE").as_deref(),
+            ),
             host: lookup("SOKUTO_HOST").unwrap_or_else(|| DEFAULT_HOST.to_string()),
             port: lookup_parsed(&lookup, "SOKUTO_PORT").unwrap_or(DEFAULT_PORT),
             session_config: session_config_from_lookup(&lookup),
@@ -255,6 +269,41 @@ pub fn resolve_model_name(raw: Option<&str>) -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or(DEFAULT_MODEL_NAME)
         .to_string()
+}
+
+/// `GET /v1/models` の `description` に返す説明文を決める。
+///
+/// 前後の空白を除いた値を返す。未指定または空白のみの場合は [`DEFAULT_MODEL_DESCRIPTION`] を返す。
+///
+/// # 引数
+/// - `raw`: 指定された説明文。未指定の場合は `None`。
+pub fn resolve_model_description(raw: Option<&str>) -> String {
+    raw.map(str::trim)
+        .filter(|description| !description.is_empty())
+        .unwrap_or(DEFAULT_MODEL_DESCRIPTION)
+        .to_string()
+}
+
+/// `GET /v1/models` の `release_date` に返す公開日を決める。
+///
+/// 前後の空白を除いた値が実在する日付の `YYYY-MM-DD` 形式であれば、その値を返す。
+/// 未指定または空白のみの場合は `None` を返す。形式が不正な場合は、警告ログを出して `None` を返す。
+///
+/// # 引数
+/// - `raw`: 指定された公開日。未指定の場合は `None`。
+pub fn resolve_model_release_date(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw.map(str::trim).filter(|date| !date.is_empty())?;
+    // `%Y-%m-%d` は `2026-9-5` のような桁数の足りない表記も受け付けるため、長さも確認する。
+    let is_valid =
+        trimmed.len() == 10 && chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_ok();
+    if is_valid {
+        Some(trimmed.to_string())
+    } else {
+        tracing::warn!(
+            "モデルの公開日 `{trimmed}` を `YYYY-MM-DD` 形式の日付として解釈できないため、応答から省略します。"
+        );
+        None
+    }
 }
 
 /// モデルディレクトリと必須成果物 (`model.onnx`, `tokenizer.json`) の存在を検証する。
@@ -342,6 +391,10 @@ impl AppState {
         Ok(AppState::new(engine, tokenizer, calib_config)
             .with_cors_config(config.cors_config.clone())
             .with_model_name(config.model_name.clone())
+            .with_model_metadata(
+                config.model_description.clone(),
+                config.model_release_date.clone(),
+            )
             .with_gating_config(gating_config)
             .with_auto_hierarchical(config.auto_hierarchical)
             .load_hierarchical_mapping_from_dir(model_dir)
@@ -473,6 +526,37 @@ mod tests {
             ServerBootstrapConfig::from_lookup(lookup_from(&[("SOKUTO_MODEL_NAME", "   ")]))
                 .unwrap();
         assert_eq!(blank.model_name, DEFAULT_MODEL_NAME);
+    }
+
+    #[test]
+    fn test_from_lookup_モデルの説明文と公開日の反映に成功() {
+        let config = ServerBootstrapConfig::from_lookup(lookup_from(&[
+            ("SOKUTO_MODEL_DESCRIPTION", " 社内向けの判定モデル。 "),
+            ("SOKUTO_MODEL_RELEASE_DATE", " 2026-09-15 "),
+        ]))
+        .unwrap();
+        assert_eq!(config.model_description, "社内向けの判定モデル。");
+        assert_eq!(config.model_release_date.as_deref(), Some("2026-09-15"));
+
+        let unset = ServerBootstrapConfig::from_lookup(lookup_from(&[])).unwrap();
+        assert_eq!(unset.model_description, DEFAULT_MODEL_DESCRIPTION);
+        assert_eq!(unset.model_release_date, None);
+    }
+
+    #[test]
+    fn test_resolve_model_release_date_不正な形式はnone() {
+        assert_eq!(resolve_model_release_date(None), None);
+        assert_eq!(resolve_model_release_date(Some("   ")), None);
+        // 実在しない日付。
+        assert_eq!(resolve_model_release_date(Some("2026-02-30")), None);
+        // 桁数の不足、区切り文字違い、日付以外。
+        assert_eq!(resolve_model_release_date(Some("2026-9-5")), None);
+        assert_eq!(resolve_model_release_date(Some("2026/09/15")), None);
+        assert_eq!(resolve_model_release_date(Some("昨日")), None);
+        assert_eq!(
+            resolve_model_release_date(Some("2024-02-29")).as_deref(),
+            Some("2024-02-29")
+        );
     }
 
     #[test]

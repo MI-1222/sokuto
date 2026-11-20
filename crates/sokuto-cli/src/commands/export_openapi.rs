@@ -1,6 +1,6 @@
 //! # OpenAPI 仕様書エクスポートコマンド
 //!
-//! TypeSafe AI Jev 互換 HTTP API の OpenAPI 3.1 仕様書を
+//! TypeSafe AI の Jev を参考にした形式の HTTP API の OpenAPI 3.1 仕様書を
 //! 静的 JSON 文字列として生成し、ファイルまたは標準出力へ出力する。
 
 use std::fs;

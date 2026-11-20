@@ -1,4 +1,4 @@
-//! # Jev 互換推論エンドポイントモジュール
+//! # 推論エンドポイントモジュール
 //!
 //! `POST /v1/systemone` に対するリクエスト検証、推論サービス呼び出し、
 //! および型付き判定結果のシリアライズを提供する。
@@ -15,7 +15,7 @@ use crate::error::{ErrorResponse, ServerError};
 use crate::extract::ApiJson;
 use crate::state::AppState;
 
-/// TypeSafe AI Jev 互換の非自己回帰型判断推論エンドポイント。
+/// TypeSafe AI の Jev を参考にした形式の、非自己回帰型判断推論エンドポイント。
 ///
 /// 共通 State と複数質問群を受け取り、単一フォワードパスおよび
 /// 決定プリミティブ数理に基づく型付き確率決定を一括返却する。

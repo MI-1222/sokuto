@@ -1,7 +1,8 @@
-//! # Jev 互換 API スキーマおよび型定義モジュール
+//! # API スキーマおよび型定義モジュール
 //!
-//! TypeSafe AI の `POST /v1/systemone` リクエストおよびレスポンスと
-//! 完全な互換性を持つデータ構造を定義する。
+//! TypeSafe AI の `POST /v1/systemone` リクエストおよびレスポンスを参考にしたデータ構造を定義する。
+//! 主要なフィールドは Jev と揃えているが、完全な互換ではない
+//! (`box` と `assets` は未対応で、`gating` など sokuto 独自のフィールドを持つ)。
 
 use std::fmt;
 
@@ -432,7 +433,7 @@ pub trait DecisionRequest {
     }
 }
 
-/// Jev 互換 `POST /v1/systemone` リクエストペイロード。
+/// `POST /v1/systemone` リクエストペイロード(Jev を参考にした形式)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SystemOneRequest {
@@ -648,7 +649,7 @@ impl AnswerPayload {
 
 /// 単一の質問に対する判定結果。
 ///
-/// Jev 公式互換のフラット JSON 表現(`type`, `choice`, `score`, `noul`, `legend`, `probabilities`,
+/// Jev と揃えたフラット JSON 表現(`type`, `choice`, `score`, `noul`, `legend`, `probabilities`,
 /// `confidence`, `gating`)と型安全な直和型表現(`AnswerPayload`)を透過的に相互変換する。
 ///
 /// # 備考
@@ -666,7 +667,7 @@ pub struct Answer {
 
 /// OpenAPI 仕様書向け `Answer` フラットスキーマ定義ヘルパー。
 ///
-/// Jev 公式互換のフラット JSON レスポンス表現(`type`, `choice`, `score`, `noul`, `legend`, `probabilities`,
+/// Jev と揃えたフラット JSON レスポンス表現(`type`, `choice`, `score`, `noul`, `legend`, `probabilities`,
 /// `confidence`, `gating`)を OpenAPI ドキュメントへ正確に反映するための内部スキーマ構造体である。
 #[cfg(feature = "openapi")]
 #[derive(utoipa::ToSchema)]
@@ -1051,7 +1052,7 @@ impl Usage {
     }
 }
 
-/// Jev 互換 `POST /v1/systemone` レスポンスペイロード。
+/// `POST /v1/systemone` レスポンスペイロード(Jev を参考にした形式)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SystemOneResponse {

@@ -1,6 +1,6 @@
 //! # HTTP API サーバー起動コマンド
 //!
-//! TypeSafe AI Jev 互換 HTTP API サーバーを初期化し、
+//! TypeSafe AI の Jev を参考にした形式の HTTP API サーバーを初期化し、
 //! 指定されたモデルと Execution Provider でエンドポイントを提供する。
 
 use std::path::PathBuf;

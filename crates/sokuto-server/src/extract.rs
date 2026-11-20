@@ -2,7 +2,7 @@
 //!
 //! axum 標準の `Json` 抽出子は、デシリアライズ失敗時に `text/plain` の拒否応答を返す。
 //! 本モジュールの [`ApiJson`] はその拒否を [`ServerError`] へ変換し、
-//! 他のエラーと同じ Jev 互換 JSON エラーペイロードで返却する。
+//! 他のエラーと同じ JSON エラーペイロード(`{"error": {...}}`)で返却する。
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Request};

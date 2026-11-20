@@ -1,6 +1,6 @@
 //! # プロンプト書式化モジュール
 //!
-//! Jev 互換の質問仕様 (`Question`) から、Python 学習パイプラインと
+//! Jev を参考にした形式の質問仕様 (`Question`) から、Python 学習パイプラインと
 //! 完全一致するプロンプトパーツおよび候補キー列を構築する。
 
 use sokuto_core::contract::model_spec::{

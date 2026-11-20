@@ -196,7 +196,7 @@ fn collect_text_values(value: &serde_json::Value, out: &mut String) -> bool {
 
 /// SSE の data ペイロードからテキスト本文を抽出する簡易ヘルパー。
 ///
-/// JSON ペイロードは [`CONTENT_KEYS`] に該当する文字列値を再帰的に収集して連結する。
+/// JSON ペイロードは `CONTENT_KEYS` に該当する文字列値を再帰的に収集して連結する。
 /// JSON でない場合は、プレーンテキスト形式の SSE とみなして本文をそのまま返す。
 /// 本文を持たない行 (`event:` 行, 空行, `[DONE]`, role や usage のみのメタデータ) は `None`。
 ///

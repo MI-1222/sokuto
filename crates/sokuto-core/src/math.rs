@@ -536,7 +536,7 @@ pub fn argmax(values: &[f64]) -> Result<usize> {
 /// 任意の確率値イテレータから加重平均スコア実数値 $\text{Score} \in [0.0, M-1.0]$ を単一パス走査で算出する。
 ///
 /// # 概要
-/// - 各段階レベル $k \in \{0, \dots, M-1\}$ に対する加重平均期待値 $\hat{s} = E[S]$ を計算する。
+/// - 各段階レベル $k \in \{0, \dots, M-1\}$ に対する加重平均期待値 $\hat{s} = E\[S\]$ を計算する。
 /// - [`score_moments_iter`] を呼び出し、単一パス走査で算出された期待値を抽出して返却する。
 ///
 /// # 引数
@@ -563,7 +563,7 @@ pub fn expected_score(probabilities: &[f64]) -> Result<f64> {
     expected_score_iter(probabilities)
 }
 
-/// 任意の確率値イテレータから、段階数 $M$、加重平均期待値 $E[S]$、事後分散 $\text{Var}[S]$ を単一パス走査で算出する。
+/// 任意の確率値イテレータから、段階数 $M$、加重平均期待値 $E\[S\]$、事後分散 $\text{Var}\[S\]$ を単一パス走査で算出する。
 ///
 /// # 数理仕様
 /// Welford の重み付きオンラインアルゴリズムに基づき、単一パス走査で桁落ちなく正確に集計する。
@@ -633,7 +633,7 @@ where
     Ok((count, mean, var))
 }
 
-/// Score 型の確率分布から、段階数 $M$、加重平均期待値 $E[S]$、事後分散 $\text{Var}[S]$ を単一パス走査で算出する。
+/// Score 型の確率分布から、段階数 $M$、加重平均期待値 $E\[S\]$、事後分散 $\text{Var}\[S\]$ を単一パス走査で算出する。
 ///
 /// # 備考
 /// - [`score_moments_iter`] を呼び出すゼロコストラッパーとして動作する。
@@ -642,7 +642,7 @@ pub fn score_moments(probabilities: &[f64]) -> Result<(usize, f64, f64)> {
     score_moments_iter(probabilities)
 }
 
-/// 任意の確率値イテレータからスコアの事後分散 $\text{Var}[S]$ を単一パス走査で算出する。
+/// 任意の確率値イテレータからスコアの事後分散 $\text{Var}\[S\]$ を単一パス走査で算出する。
 ///
 /// # 備考
 /// - [`score_moments_iter`] を呼び出し、単一パス走査で事後分散を取得する。
@@ -655,10 +655,10 @@ where
     Ok(var)
 }
 
-/// Score 型の確率分布からスコアの事後分散 $\text{Var}[S]$ を算出する。
+/// Score 型の確率分布からスコアの事後分散 $\text{Var}\[S\]$ を算出する。
 ///
-/// 段階レベル $k \in \{0, \dots, M-1\}$ に対し、加重平均期待値 $\hat{s} = E[S]$ を用いて
-/// $\text{Var}[S] = \sum_{k=0}^{M-1} (k - \hat{s})^2 p_k$ を計算する。
+/// 段階レベル $k \in \{0, \dots, M-1\}$ に対し、加重平均期待値 $\hat{s} = E\[S\]$ を用いて
+/// $\text{Var}\[S\] = \sum_{k=0}^{M-1} (k - \hat{s})^2 p_k$ を計算する。
 ///
 /// # 備考
 /// - [`score_variance_iter`] を呼び出すゼロコストラッパーとして動作する。
@@ -695,18 +695,18 @@ fn score_variance_ratio_from_moments(m: usize, var: f64) -> f64 {
     }
 }
 
-/// 段階数 $M$ と事後分散 $\text{Var}[S]$ から、最大可能分散で正規化した確信度 $C_{\text{var}} \in [0.0, 1.0]$ を算出する。
+/// 段階数 $M$ と事後分散 $\text{Var}\[S\]$ から、最大可能分散で正規化した確信度 $C_{\text{var}} \in [0.0, 1.0]$ を算出する。
 ///
 /// # 概要
-/// - [`score_variance_ratio_from_moments`] により理論上の最大分散 $V_{\max} = \frac{(M-1)^2}{4}$ で正規化した分散比率を取得し、その補数として確信度を算出する。
+/// - `score_variance_ratio_from_moments` により理論上の最大分散 $V_{\max} = \frac{(M-1)^2}{4}$ で正規化した分散比率を取得し、その補数として確信度を算出する。
 /// - $M < 2$ の場合は分散による不確実性を定義できないため、確信度 1.0 を返却する。
 ///
 /// # 数理仕様
-/// $$C_{\text{var}} = 1.0 - \frac{\text{Var}[S]}{V_{\max}} = 1.0 - \frac{4 \cdot \text{Var}[S]}{(M-1)^2}$$
+/// $$C_{\text{var}} = 1.0 - \frac{\text{Var}\[S\]}{V_{\max}} = 1.0 - \frac{4 \cdot \text{Var}\[S\]}{(M-1)^2}$$
 ///
 /// # 引数
 /// - `m`: 評価段階数 $M$。
-/// - `var`: 算出済みの事後分散 $\text{Var}[S]$。
+/// - `var`: 算出済みの事後分散 $\text{Var}\[S\]$。
 ///
 /// # 戻り値
 /// - `[0.0, 1.0]` の閉区間にクランプされた正規化分散確信度。
@@ -752,7 +752,7 @@ pub fn normalized_variance_confidence(probabilities: &[f64]) -> Result<f64> {
 /// 任意の確率値イテレータから、理論最大分散に対する事後分散の比率 $\text{VarRatio} \in [0.0, 1.0]$ を単一パス走査で算出する。
 ///
 /// # 備考
-/// - [`score_moments_iter`] と [`score_variance_ratio_from_moments`] を呼び出し、単一パス走査で段階数と事後分散を取得して分散比率を計算する。
+/// - [`score_moments_iter`] と `score_variance_ratio_from_moments` を呼び出し、単一パス走査で段階数と事後分散を取得して分散比率を計算する。
 pub fn score_variance_ratio_iter<I>(iter: I) -> Result<f64>
 where
     I: IntoIterator,

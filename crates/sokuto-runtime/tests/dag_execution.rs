@@ -12,8 +12,8 @@ use indexmap::IndexMap;
 use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::schema::{Answer, Question};
 use sokuto_runtime::dag::{
-    DagDefinition, DagNode, DagNodeType, InProcessDagExecutor, LowLatencyResourcePool,
-    NodeCondition, NodeConditionOp, evaluate_conditions, interpolate_prompt, validate_dag,
+    DagDefinition, DagNode, InProcessDagExecutor, LowLatencyResourcePool, NodeCondition,
+    NodeConditionOp, evaluate_conditions, interpolate_prompt, validate_dag,
 };
 use sokuto_runtime::engine::{InferenceEngine, SessionConfig};
 use sokuto_runtime::tokenizer::JevTokenizer;
@@ -39,10 +39,9 @@ fn test_dag_validation_clean_dag() {
     // Node 1: セール品判定 (Noul)
     nodes.insert(
         "is_sale_item".to_string(),
-        DagNode {
-            node_type: DagNodeType::Inference,
-            question: Some(Question::new_noul("対象商品はセール品ですか？".to_string())),
-            conditions: vec![
+        DagNode::inference(
+            Question::new_noul("対象商品はセール品ですか？".to_string()),
+            vec![
                 NodeCondition {
                     field: "answer".to_string(),
                     op: NodeConditionOp::Eq,
@@ -56,19 +55,15 @@ fn test_dag_validation_clean_dag() {
                     target_node: "check_within_30days".to_string(),
                 },
             ],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: None,
-        },
+        ),
     );
 
     // Node 2: 30日以内判定 (Noul)
     nodes.insert(
         "check_within_30days".to_string(),
-        DagNode {
-            node_type: DagNodeType::Inference,
-            question: Some(Question::new_noul("商品到着後30日以内ですか？".to_string())),
-            conditions: vec![
+        DagNode::inference(
+            Question::new_noul("商品到着後30日以内ですか？".to_string()),
+            vec![
                 NodeCondition {
                     field: "answer".to_string(),
                     op: NodeConditionOp::Eq,
@@ -82,10 +77,7 @@ fn test_dag_validation_clean_dag() {
                     target_node: "check_package_status".to_string(),
                 },
             ],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: None,
-        },
+        ),
     );
 
     // Node 3: 開封状態判定 (Choice)
@@ -94,13 +86,12 @@ fn test_dag_validation_clean_dag() {
     package_criteria.insert("opened".to_string(), "開封済み".to_string());
     nodes.insert(
         "check_package_status".to_string(),
-        DagNode {
-            node_type: DagNodeType::Inference,
-            question: Some(Question::new_choice(
+        DagNode::inference(
+            Question::new_choice(
                 "商品の状態を選択してください。".to_string(),
                 package_criteria,
-            )),
-            conditions: vec![
+            ),
+            vec![
                 NodeCondition {
                     field: "answer".to_string(),
                     op: NodeConditionOp::Eq,
@@ -114,21 +105,15 @@ fn test_dag_validation_clean_dag() {
                     target_node: "check_initial_defect".to_string(),
                 },
             ],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: None,
-        },
+        ),
     );
 
     // Node 4: 初期不良判定 (Noul)
     nodes.insert(
         "check_initial_defect".to_string(),
-        DagNode {
-            node_type: DagNodeType::Inference,
-            question: Some(Question::new_noul(
-                "初期不良の申告がありますか？".to_string(),
-            )),
-            conditions: vec![
+        DagNode::inference(
+            Question::new_noul("初期不良の申告がありますか？".to_string()),
+            vec![
                 NodeCondition {
                     field: "answer".to_string(),
                     op: NodeConditionOp::Eq,
@@ -142,35 +127,21 @@ fn test_dag_validation_clean_dag() {
                     target_node: "escalate_reject".to_string(),
                 },
             ],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: None,
-        },
+        ),
     );
 
     // 終端ノード
     nodes.insert(
         "approve_return".to_string(),
-        DagNode {
-            node_type: DagNodeType::Branch,
-            question: None,
+        DagNode::Branch {
             conditions: Vec::new(),
-            parallel_nodes: Vec::new(),
-            join_node: None,
             reason: Some("返品条件を満たしているため承認。".to_string()),
         },
     );
 
     nodes.insert(
         "escalate_reject".to_string(),
-        DagNode {
-            node_type: DagNodeType::Escalate,
-            question: None,
-            conditions: Vec::new(),
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: Some("規約により返品不可のため却下または上位判断。".to_string()),
-        },
+        DagNode::escalate(Some("規約により返品不可のため却下または上位判断。")),
     );
 
     let dag = DagDefinition {
@@ -190,53 +161,41 @@ fn test_dag_validation_cycle_rejection() {
 
     nodes.insert(
         "step_a".to_string(),
-        DagNode {
-            node_type: DagNodeType::Inference,
-            question: Some(Question::new_noul("質問A".to_string())),
-            conditions: vec![NodeCondition {
+        DagNode::inference(
+            Question::new_noul("質問A".to_string()),
+            vec![NodeCondition {
                 field: "answer".to_string(),
                 op: NodeConditionOp::Eq,
                 value: Some(serde_json::json!(true)),
                 target_node: "step_b".to_string(),
             }],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: None,
-        },
+        ),
     );
 
     nodes.insert(
         "step_b".to_string(),
-        DagNode {
-            node_type: DagNodeType::Inference,
-            question: Some(Question::new_noul("質問B".to_string())),
-            conditions: vec![NodeCondition {
+        DagNode::inference(
+            Question::new_noul("質問B".to_string()),
+            vec![NodeCondition {
                 field: "answer".to_string(),
                 op: NodeConditionOp::Eq,
                 value: Some(serde_json::json!(true)),
                 target_node: "step_c".to_string(),
             }],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: None,
-        },
+        ),
     );
 
     nodes.insert(
         "step_c".to_string(),
-        DagNode {
-            node_type: DagNodeType::Inference,
-            question: Some(Question::new_noul("質問C".to_string())),
-            conditions: vec![NodeCondition {
+        DagNode::inference(
+            Question::new_noul("質問C".to_string()),
+            vec![NodeCondition {
                 field: "answer".to_string(),
                 op: NodeConditionOp::Eq,
                 value: Some(serde_json::json!(true)),
                 target_node: "step_a".to_string(), // 循環
             }],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: None,
-        },
+        ),
     );
 
     let dag = DagDefinition {
@@ -314,14 +273,7 @@ async fn test_pool_borrow_and_drop_lifecycle() {
 
 #[test]
 fn test_evaluate_conditions_short_circuit() {
-    let answer = Answer {
-        choice: Some("card_payment".to_string()),
-        confidence: Some(0.55),
-        probabilities: None,
-        score: None,
-        noul: None,
-        gating: None,
-    };
+    let answer = Answer::choice("card_payment", IndexMap::new(), 0.55);
     let context = IndexMap::new();
 
     // 確信度不足ガードレールを先頭に配置
@@ -384,13 +336,12 @@ async fn test_end_to_end_dag_with_onnx_model() {
     let mut nodes = IndexMap::new();
     nodes.insert(
         "triage".to_string(),
-        DagNode {
-            node_type: DagNodeType::Inference,
-            question: Some(Question::new_choice(
+        DagNode::inference(
+            Question::new_choice(
                 "問い合わせ内容の大分類を選択してください。".to_string(),
                 step1_criteria,
-            )),
-            conditions: vec![
+            ),
+            vec![
                 NodeCondition {
                     field: "answer".to_string(),
                     op: NodeConditionOp::Eq,
@@ -404,10 +355,7 @@ async fn test_end_to_end_dag_with_onnx_model() {
                     target_node: "transfer_detail".to_string(),
                 },
             ],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: None,
-        },
+        ),
     );
 
     let mut step2_criteria = IndexMap::new();
@@ -415,29 +363,18 @@ async fn test_end_to_end_dag_with_onnx_model() {
     step2_criteria.insert("cancel".to_string(), "送金を取り消したい".to_string());
     nodes.insert(
         "transfer_detail".to_string(),
-        DagNode {
-            node_type: DagNodeType::Inference,
-            question: Some(Question::new_choice(
+        DagNode::inference(
+            Question::new_choice(
                 "送金トラブルの具体的内容を選択してください。".to_string(),
                 step2_criteria,
-            )),
-            conditions: vec![],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: None,
-        },
+            ),
+            vec![],
+        ),
     );
 
     nodes.insert(
         "escalate_card".to_string(),
-        DagNode {
-            node_type: DagNodeType::Escalate,
-            question: None,
-            conditions: vec![],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: Some("カード関連の専任担当者へエスカレーション。".to_string()),
-        },
+        DagNode::escalate(Some("カード関連の専任担当者へエスカレーション。")),
     );
 
     let dag = DagDefinition {
@@ -485,14 +422,7 @@ async fn test_dag_timeout_enforcement() {
     let mut nodes = IndexMap::new();
     nodes.insert(
         "q1".to_string(),
-        DagNode {
-            node_type: DagNodeType::Inference,
-            question: Some(Question::new_noul("質問内容".to_string())),
-            conditions: vec![],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: None,
-        },
+        DagNode::inference(Question::new_noul("質問内容".to_string()), vec![]),
     );
 
     // 0ms (即時タイムアウト) を指定
@@ -517,56 +447,37 @@ fn test_parallel_nodes_pure_task_validation() {
     // conditions を持った並行タスクノード (不正仕様)
     nodes.insert(
         "p_task_with_conditions".to_string(),
-        DagNode {
-            node_type: DagNodeType::Inference,
-            question: Some(Question::new_noul("並行質問1".to_string())),
-            conditions: vec![NodeCondition {
+        DagNode::inference(
+            Question::new_noul("並行質問1".to_string()),
+            vec![NodeCondition {
                 field: "answer".to_string(),
                 op: NodeConditionOp::Eq,
                 value: Some(serde_json::json!(true)),
                 target_node: "join".to_string(),
             }],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: None,
-        },
+        ),
     );
 
     nodes.insert(
         "p_task_clean".to_string(),
-        DagNode {
-            node_type: DagNodeType::Inference,
-            question: Some(Question::new_noul("並行質問2".to_string())),
-            conditions: vec![],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: None,
-        },
+        DagNode::inference(Question::new_noul("並行質問2".to_string()), vec![]),
     );
 
     nodes.insert(
         "parallel_parent".to_string(),
-        DagNode {
-            node_type: DagNodeType::Parallel,
-            question: None,
-            conditions: vec![],
-            parallel_nodes: vec![
+        DagNode::parallel(
+            vec![
                 "p_task_with_conditions".to_string(),
                 "p_task_clean".to_string(),
             ],
-            join_node: Some("join".to_string()),
-            reason: None,
-        },
+            "join",
+        ),
     );
 
     nodes.insert(
         "join".to_string(),
-        DagNode {
-            node_type: DagNodeType::Branch,
-            question: None,
+        DagNode::Branch {
             conditions: vec![],
-            parallel_nodes: Vec::new(),
-            join_node: None,
             reason: Some("合流完了".to_string()),
         },
     );
@@ -609,12 +520,9 @@ async fn test_escalation_diagnostics_aggregation() {
     let mut nodes = IndexMap::new();
     nodes.insert(
         "fraud_check".to_string(),
-        DagNode {
-            node_type: DagNodeType::Inference,
-            question: Some(Question::new_noul(
-                "不正送金の疑いがありますか？".to_string(),
-            )),
-            conditions: vec![
+        DagNode::inference(
+            Question::new_noul("不正送金の疑いがありますか？".to_string()),
+            vec![
                 // 無条件に escalate へ誘導
                 NodeCondition {
                     field: "confidence".to_string(),
@@ -623,22 +531,12 @@ async fn test_escalation_diagnostics_aggregation() {
                     target_node: "escalate_security".to_string(),
                 },
             ],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: None,
-        },
+        ),
     );
 
     nodes.insert(
         "escalate_security".to_string(),
-        DagNode {
-            node_type: DagNodeType::Escalate,
-            question: None,
-            conditions: vec![],
-            parallel_nodes: Vec::new(),
-            join_node: None,
-            reason: Some("セキュリティ疑いによる即時エスカレーション。".to_string()),
-        },
+        DagNode::escalate(Some("セキュリティ疑いによる即時エスカレーション。")),
     );
 
     let dag = DagDefinition {
@@ -663,4 +561,316 @@ async fn test_escalation_diagnostics_aggregation() {
         result.escalation_prompt.is_some(),
         "System 2 向け Guided CoT プロンプト案が集約されていること。"
     );
+}
+
+#[tokio::test]
+async fn test_escalation_via_branch_diagnostics_aggregation() {
+    let model_dir = default_model_dir();
+    let model_path = model_dir.join("model.onnx");
+    let tokenizer_path = model_dir.join("tokenizer.json");
+
+    if !model_path.exists() || !tokenizer_path.exists() {
+        eprintln!("スキップ: model.onnx または tokenizer.json が存在しません。");
+        return;
+    }
+
+    let tokenizer =
+        Arc::new(JevTokenizer::from_file(&tokenizer_path).expect("トークナイザー初期化失敗。"));
+    let engine = Arc::new(
+        InferenceEngine::new(&model_path, SessionConfig::cpu_only())
+            .expect("推論エンジン初期化失敗。"),
+    );
+
+    let calib_config = CalibrationConfig::default();
+    let executor = InProcessDagExecutor::new(engine, tokenizer, calib_config);
+
+    let mut nodes = IndexMap::new();
+    nodes.insert(
+        "fraud_check".to_string(),
+        DagNode::inference(
+            Question::new_noul("不正送金の疑いがありますか？".to_string()),
+            vec![NodeCondition {
+                field: "confidence".to_string(),
+                op: NodeConditionOp::ConfidenceGte,
+                value: Some(serde_json::json!(0.0)),
+                target_node: "branch_security".to_string(),
+            }],
+        ),
+    );
+
+    nodes.insert(
+        "branch_security".to_string(),
+        DagNode::branch(vec![NodeCondition {
+            field: "confidence".to_string(),
+            op: NodeConditionOp::ConfidenceGte,
+            value: Some(serde_json::json!(0.0)),
+            target_node: "escalate_security".to_string(),
+        }]),
+    );
+
+    nodes.insert(
+        "escalate_security".to_string(),
+        DagNode::escalate(Some("セキュリティ疑いによる即時エスカレーション。")),
+    );
+
+    let dag = DagDefinition {
+        dag_id: "escalation_via_branch_dag".to_string(),
+        timeout_ms: 200,
+        entry_node: "fraud_check".to_string(),
+        nodes,
+    };
+
+    let result = executor
+        .execute("至急確認してください", &dag)
+        .await
+        .expect("実行に成功。");
+
+    assert!(result.escalated);
+    assert_eq!(
+        result.execution_path,
+        vec!["fraud_check", "branch_security", "escalate_security"]
+    );
+    assert_eq!(
+        result.escalation_reason.as_deref(),
+        Some("セキュリティ疑いによる即時エスカレーション。")
+    );
+    assert_eq!(
+        result.escalation_node_id.as_deref(),
+        Some("fraud_check"),
+        "直前ノードが Branch の場合でも、最後に実行された推論ノードが特定されること。"
+    );
+    assert!(
+        result.escalation_prompt.is_some(),
+        "System 2 向け Guided CoT プロンプト案が集約されていること。"
+    );
+}
+
+#[test]
+fn test_validate_dag_condition_rejections() {
+    use sokuto_runtime::dag::DagValidationError;
+
+    // 1. 未知フィールド (non_existent) の静的拒否
+    let mut nodes_unknown = IndexMap::new();
+    nodes_unknown.insert(
+        "q1".to_string(),
+        DagNode::inference(
+            Question::new_noul("質問".to_string()),
+            vec![NodeCondition {
+                field: "non_existent".to_string(),
+                op: NodeConditionOp::Eq,
+                value: Some(serde_json::json!(true)),
+                target_node: "term".to_string(),
+            }],
+        ),
+    );
+    nodes_unknown.insert(
+        "term".to_string(),
+        DagNode::escalate(Option::<String>::None),
+    );
+    let dag_unknown = DagDefinition {
+        dag_id: "unknown_field_test".to_string(),
+        timeout_ms: 100,
+        entry_node: "q1".to_string(),
+        nodes: nodes_unknown,
+    };
+    let err_unknown = validate_dag(&dag_unknown).expect_err("未知フィールドは拒否されること。");
+    assert!(matches!(
+        err_unknown,
+        DagValidationError::InvalidCondition {
+            ref node_id,
+            ref field,
+            ..
+        } if node_id == "q1" && field == "non_existent"
+    ));
+
+    // 2. 未定義ノード参照 (ghost.value) の静的拒否
+    let mut nodes_ghost = IndexMap::new();
+    nodes_ghost.insert(
+        "q1".to_string(),
+        DagNode::inference(
+            Question::new_noul("質問".to_string()),
+            vec![NodeCondition {
+                field: "ghost.value".to_string(),
+                op: NodeConditionOp::Eq,
+                value: Some(serde_json::json!("true")),
+                target_node: "term".to_string(),
+            }],
+        ),
+    );
+    nodes_ghost.insert(
+        "term".to_string(),
+        DagNode::escalate(Option::<String>::None),
+    );
+    let dag_ghost = DagDefinition {
+        dag_id: "ghost_ref_test".to_string(),
+        timeout_ms: 100,
+        entry_node: "q1".to_string(),
+        nodes: nodes_ghost,
+    };
+    let err_ghost = validate_dag(&dag_ghost).expect_err("未定義ノード参照は拒否されること。");
+    assert!(matches!(
+        err_ghost,
+        DagValidationError::InvalidCondition {
+            ref node_id,
+            ref field,
+            ..
+        } if node_id == "q1" && field == "ghost.value"
+    ));
+
+    // 3. 演算子・値型不整合 (Score に対する In 演算子) の静的拒否
+    let mut nodes_type = IndexMap::new();
+    nodes_type.insert(
+        "q1".to_string(),
+        DagNode::inference(
+            Question::new_score(
+                "スコア評価".to_string(),
+                vec!["1".to_string(), "2".to_string(), "3".to_string()],
+            ),
+            vec![NodeCondition {
+                field: "answer".to_string(),
+                op: NodeConditionOp::In,
+                value: Some(serde_json::json!([1, 2])),
+                target_node: "term".to_string(),
+            }],
+        ),
+    );
+    nodes_type.insert(
+        "term".to_string(),
+        DagNode::escalate(Option::<String>::None),
+    );
+    let dag_type = DagDefinition {
+        dag_id: "type_mismatch_test".to_string(),
+        timeout_ms: 100,
+        entry_node: "q1".to_string(),
+        nodes: nodes_type,
+    };
+    let err_type = validate_dag(&dag_type).expect_err("型不整合条件は拒否されること。");
+    assert!(matches!(
+        err_type,
+        DagValidationError::InvalidCondition {
+            ref node_id,
+            ref field,
+            ..
+        } if node_id == "q1" && field == "answer"
+    ));
+}
+
+#[test]
+fn test_validate_dag_interpolation_rejections() {
+    use sokuto_runtime::dag::DagValidationError;
+
+    // 1. 未定義ノード補間 ({ghost.value}) の静的拒否
+    let mut nodes_ghost = IndexMap::new();
+    nodes_ghost.insert(
+        "q1".to_string(),
+        DagNode::inference(
+            Question::new_noul("前段結果 {ghost.value} に基づき判定せよ。".to_string()),
+            vec![NodeCondition {
+                field: "answer".to_string(),
+                op: NodeConditionOp::Eq,
+                value: Some(serde_json::json!(true)),
+                target_node: "term".to_string(),
+            }],
+        ),
+    );
+    nodes_ghost.insert(
+        "term".to_string(),
+        DagNode::escalate(Option::<String>::None),
+    );
+    let dag_ghost = DagDefinition {
+        dag_id: "interpolate_ghost_test".to_string(),
+        timeout_ms: 100,
+        entry_node: "q1".to_string(),
+        nodes: nodes_ghost,
+    };
+    let err_ghost = validate_dag(&dag_ghost).expect_err("未定義ノード補間は拒否されること。");
+    assert!(matches!(
+        err_ghost,
+        DagValidationError::InvalidInterpolation {
+            ref node_id,
+            ref placeholder,
+            ..
+        } if node_id == "q1" && placeholder == "ghost.value"
+    ));
+
+    // 2. 自己参照 ({q1.value}) の静的拒否
+    let mut nodes_self = IndexMap::new();
+    nodes_self.insert(
+        "q1".to_string(),
+        DagNode::inference(
+            Question::new_noul("自己値 {q1.value} に基づき判定せよ。".to_string()),
+            vec![NodeCondition {
+                field: "answer".to_string(),
+                op: NodeConditionOp::Eq,
+                value: Some(serde_json::json!(true)),
+                target_node: "term".to_string(),
+            }],
+        ),
+    );
+    nodes_self.insert(
+        "term".to_string(),
+        DagNode::escalate(Option::<String>::None),
+    );
+    let dag_self = DagDefinition {
+        dag_id: "interpolate_self_test".to_string(),
+        timeout_ms: 100,
+        entry_node: "q1".to_string(),
+        nodes: nodes_self,
+    };
+    let err_self = validate_dag(&dag_self).expect_err("自己参照補間は拒否されること。");
+    assert!(matches!(
+        err_self,
+        DagValidationError::InvalidInterpolation {
+            ref node_id,
+            ref placeholder,
+            ..
+        } if node_id == "q1" && placeholder == "q1.value"
+    ));
+
+    // 3. 上流逆転参照 (後続ノード {q2.value} を参照) の静的拒否
+    let mut nodes_forward = IndexMap::new();
+    nodes_forward.insert(
+        "q1".to_string(),
+        DagNode::inference(
+            Question::new_noul("後段結果 {q2.value} を参照。".to_string()),
+            vec![NodeCondition {
+                field: "answer".to_string(),
+                op: NodeConditionOp::Eq,
+                value: Some(serde_json::json!(true)),
+                target_node: "q2".to_string(),
+            }],
+        ),
+    );
+    nodes_forward.insert(
+        "q2".to_string(),
+        DagNode::inference(
+            Question::new_noul("後段質問。".to_string()),
+            vec![NodeCondition {
+                field: "answer".to_string(),
+                op: NodeConditionOp::Eq,
+                value: Some(serde_json::json!(true)),
+                target_node: "term".to_string(),
+            }],
+        ),
+    );
+    nodes_forward.insert(
+        "term".to_string(),
+        DagNode::escalate(Option::<String>::None),
+    );
+    let dag_forward = DagDefinition {
+        dag_id: "interpolate_forward_test".to_string(),
+        timeout_ms: 100,
+        entry_node: "q1".to_string(),
+        nodes: nodes_forward,
+    };
+    let err_forward =
+        validate_dag(&dag_forward).expect_err("後続ノード参照 (逆転補間) は拒否されること。");
+    assert!(matches!(
+        err_forward,
+        DagValidationError::InvalidInterpolation {
+            ref node_id,
+            ref placeholder,
+            ..
+        } if node_id == "q1" && placeholder == "q2.value"
+    ));
 }

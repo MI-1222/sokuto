@@ -33,9 +33,11 @@ pub fn resolve_gating_config(
 }
 
 use crate::engine::escalation::build_rich_escalation_prompt;
-use sokuto_core::gating::evaluate_answer_gating_with_energy;
-use sokuto_core::math::normalized_free_energy;
-use sokuto_core::schema::QuestionType;
+use crate::error::{Result, RuntimeError};
+use sokuto_core::decision::evaluate_question_with_buf;
+use sokuto_core::gating::evaluate_answer_gating_opts;
+use sokuto_core::math::free_energy;
+use sokuto_core::schema::{Criteria, QuestionType};
 
 /// Choice 型の質問とロジット配列から、正規化ヘルムホルツ自由エネルギーを算出する。
 ///
@@ -58,12 +60,56 @@ pub fn calculate_choice_energy(
     calculate_choice_energy_with_config(question, logits, calib_config, None)
 }
 
-/// Choice 型の質問とロジット配列、およびリクエスト固有のゲーティング設定から、正規化ヘルムホルツ自由エネルギーを算出する。
+/// Choice 型の質問とロジット配列、母集団候補数、およびリクエスト固有のゲーティング設定から、正規化ヘルムホルツ自由エネルギーを算出する。
+///
+/// 粗密探索 (Coarse-to-Fine) や階層ルーティング等で $M$ 個に枝刈りされたロジット列と全 $K$ 候補の母集団数 (`total_candidates`) が渡された場合、
+/// 母集団数 $K$ ($K \ge M$) を用いて較正温度を解決し、除外候補を確率 0 (ロジット $-\infty$) とみなした
+/// 全候補空間基準の正規化自由エネルギー $E_{\text{norm}}(x; K) = -T \ln \sum_{m=1}^M \exp(z_m / T) + T \ln K$ を算出する。
 ///
 /// # 温度解決の優先順位
 /// 1. `gating_config.energy_temperature`: リクエストで明示されたエネルギー温度。
 /// 2. `calib_config.gating_thresholds.energy_temperature`: モデル成果物で事前較正されたエネルギー専用温度。
 /// 3. `calib_config.get_temperature(QuestionType::Choice, K)`: 候補数バケットに基づく Softmax 較正温度。
+///
+/// # 引数
+/// - `question`: 質問定義。
+/// - `logits`: 決定ロジットスライス。
+/// - `total_candidates`: 全候補母集団数 $K$。
+/// - `calib_config`: キャリブレーション設定。
+/// - `gating_config`: リクエスト固有のゲーティング設定 (任意)。
+///
+/// # 戻り値
+/// 正規化ヘルムホルツ自由エネルギー値 (任意)。
+pub fn calculate_choice_energy_with_total_candidates(
+    question: &Question,
+    logits: &[f64],
+    total_candidates: usize,
+    calib_config: &CalibrationConfig,
+    gating_config: Option<&GatingConfig>,
+) -> Option<f64> {
+    if question.question_type != QuestionType::Choice || logits.is_empty() {
+        return None;
+    }
+    let k = total_candidates.max(logits.len());
+    let temp = gating_config
+        .and_then(|cfg| cfg.thresholds.energy_temperature)
+        .or(calib_config.gating_thresholds.energy_temperature)
+        .unwrap_or_else(|| calib_config.get_temperature(QuestionType::Choice, k));
+
+    if k <= 1 {
+        free_energy(logits, temp).ok()
+    } else {
+        let raw_energy = free_energy(logits, temp).ok()?;
+        let effective_tau = temp.max(1e-4);
+        let shift = effective_tau * (k as f64).ln();
+        Some(raw_energy + shift)
+    }
+}
+
+/// Choice 型の質問とロジット配列、およびリクエスト固有のゲーティング設定から、正規化ヘルムホルツ自由エネルギーを算出する。
+///
+/// 質問定義に含まれる criteria の候補数を母集団数 $K$ とみなし、
+/// [`calculate_choice_energy_with_total_candidates`] を呼び出して正規化自由エネルギーを算出する。
 ///
 /// # 引数
 /// - `question`: 質問定義。
@@ -79,15 +125,12 @@ pub fn calculate_choice_energy_with_config(
     calib_config: &CalibrationConfig,
     gating_config: Option<&GatingConfig>,
 ) -> Option<f64> {
-    if question.question_type != QuestionType::Choice || logits.is_empty() {
-        return None;
-    }
-    let k = logits.len();
-    let temp = gating_config
-        .and_then(|cfg| cfg.energy_temperature)
-        .or(calib_config.gating_thresholds.energy_temperature)
-        .unwrap_or_else(|| calib_config.get_temperature(QuestionType::Choice, k));
-    normalized_free_energy(logits, temp).ok()
+    let k = question
+        .criteria
+        .as_ref()
+        .and_then(Criteria::as_map)
+        .map_or_else(|| logits.len(), |m| m.len().max(logits.len()));
+    calculate_choice_energy_with_total_candidates(question, logits, k, calib_config, gating_config)
 }
 
 /// 単一の判定結果 (`Answer`) に対し、エネルギー値と解決されたゲーティング設定を適用する。
@@ -116,8 +159,9 @@ pub fn apply_gating_to_answer_with_energy(
 ) {
     let config = resolve_gating_config(gating_config, calib_config);
     if config.enabled {
+        // 上位層で rich_escalation_prompt に置換されるため、コア層でのデフォルトプロンプト生成(二重アロケーション)を抑止する。
         let mut meta =
-            evaluate_answer_gating_with_energy(answer, question_id, question, &config, energy);
+            evaluate_answer_gating_opts(answer, question_id, question, &config, energy, false);
         if meta.route != DecisionRoute::AutoExecute {
             let rich_prompt = meta.escalation.as_ref().map(|esc| {
                 build_rich_escalation_prompt(
@@ -170,6 +214,74 @@ pub fn apply_gating_to_answer_with_logits(
         gating_config,
         calib_config,
     );
+}
+
+/// 単一質問の決定数理評価からロジット由来エネルギー算出・確信度ゲーティングまでを一貫実行する (バッファ再利用版)。
+///
+/// 事前確保された作業バッファ `probs_buf` を再利用しつつ、`evaluate_question_with_buf` による
+/// 決定プリミティブ解決と [`apply_gating_to_answer_with_logits`] によるエネルギー算出・ゲーティング適用を一括で行う。
+///
+/// # 引数
+/// - `question`: 評価対象の質問定義。
+/// - `logits`: 推論エンジンから出力された生ロジットスライス。
+/// - `probs_buf`: 確率値書き込み用の作業バッファスライス (`logits` と同長が必要)。
+/// - `state`: 文脈テキスト (エスカレーションプロンプト構築用、任意)。
+/// - `question_id`: 質問識別子 (エラー診断およびプロンプト構築用、任意)。
+/// - `gating_config`: 明示的なゲーティング設定 (任意)。
+/// - `calib_config`: モデルのキャリブレーション設定。
+pub fn evaluate_and_gate_answer_with_buf(
+    question: &Question,
+    logits: &[f64],
+    probs_buf: &mut [f64],
+    state: Option<&str>,
+    question_id: Option<&str>,
+    gating_config: Option<&GatingConfig>,
+    calib_config: &CalibrationConfig,
+) -> Result<Answer> {
+    let mut answer =
+        evaluate_question_with_buf(question, logits, calib_config, probs_buf, question_id)
+            .map_err(RuntimeError::Core)?;
+    apply_gating_to_answer_with_logits(
+        &mut answer,
+        Some(logits),
+        state,
+        question_id,
+        Some(question),
+        gating_config,
+        calib_config,
+    );
+    Ok(answer)
+}
+
+/// 単一質問の決定数理評価からロジット由来エネルギー算出・確信度ゲーティングまでを一貫実行する。
+///
+/// 内部で確率計算用バッファを確保し、[`evaluate_and_gate_answer_with_buf`] へ委譲する。
+///
+/// # 引数
+/// - `question`: 評価対象の質問定義。
+/// - `logits`: 推論エンジンから出力された生ロジットスライス。
+/// - `state`: 文脈テキスト (エスカレーションプロンプト構築用、任意)。
+/// - `question_id`: 質問識別子 (エラー診断およびプロンプト構築用、任意)。
+/// - `gating_config`: 明示的なゲーティング設定 (任意)。
+/// - `calib_config`: モデルのキャリブレーション設定。
+pub fn evaluate_and_gate_answer(
+    question: &Question,
+    logits: &[f64],
+    state: Option<&str>,
+    question_id: Option<&str>,
+    gating_config: Option<&GatingConfig>,
+    calib_config: &CalibrationConfig,
+) -> Result<Answer> {
+    let mut probs_buf = vec![0.0f64; logits.len()];
+    evaluate_and_gate_answer_with_buf(
+        question,
+        logits,
+        &mut probs_buf,
+        state,
+        question_id,
+        gating_config,
+        calib_config,
+    )
 }
 
 /// 単一の判定結果 (`Answer`) に対し、解決されたゲーティング設定を適用する。
@@ -285,6 +397,7 @@ pub fn apply_gating_to_answers(
 mod tests {
     use super::*;
     use sokuto_core::contract::calibration::GatingThresholds;
+    use sokuto_core::math::normalized_free_energy;
 
     #[test]
     fn test_resolve_gating_config_cascade() {
@@ -301,21 +414,23 @@ mod tests {
         // 1. 指定なしの場合は calib_config から導出
         let resolved_default = resolve_gating_config(None, &calib);
         assert!(resolved_default.enabled);
-        assert!((resolved_default.high_threshold - 0.72).abs() < 1e-9);
+        assert!((resolved_default.thresholds.high_threshold - 0.72).abs() < 1e-9);
 
         // 2. 明示指定された場合はそれを優先
         let explicit = GatingConfig {
             enabled: false,
-            high_threshold: 0.90,
-            low_threshold: 0.40,
-            top_margin_threshold: 0.20,
-            ood_enabled: true,
-            energy_threshold: -1.0,
-            ..GatingConfig::default()
+            thresholds: GatingThresholds {
+                high_threshold: 0.90,
+                low_threshold: 0.40,
+                top_margin_threshold: 0.20,
+                ood_enabled: true,
+                energy_threshold: -1.0,
+                ..GatingThresholds::default()
+            },
         };
         let resolved_explicit = resolve_gating_config(Some(&explicit), &calib);
         assert!(!resolved_explicit.enabled);
-        assert!((resolved_explicit.high_threshold - 0.90).abs() < 1e-9);
+        assert!((resolved_explicit.thresholds.high_threshold - 0.90).abs() < 1e-9);
     }
 
     #[test]
@@ -491,5 +606,141 @@ mod tests {
         assert_eq!(meta.route, DecisionRoute::AutoExecute);
         assert!(!meta.is_ood);
         assert!(meta.energy.is_some());
+    }
+
+    #[test]
+    fn test_calculate_choice_energy_with_config_prefers_request_temperature() {
+        let calib = CalibrationConfig {
+            gating_thresholds: GatingThresholds {
+                energy_temperature: Some(1.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut criteria = IndexMap::new();
+        criteria.insert("a".to_string(), "説明A".to_string());
+        criteria.insert("b".to_string(), "説明B".to_string());
+        let q = Question::new_choice("指示", criteria);
+        let logits = [3.0, -1.0];
+
+        let default_energy = calculate_choice_energy(&q, &logits, &calib).unwrap();
+        let gating_cfg = GatingConfig {
+            enabled: true,
+            thresholds: GatingThresholds {
+                energy_temperature: Some(4.0),
+                ..Default::default()
+            },
+        };
+        let custom_energy =
+            calculate_choice_energy_with_config(&q, &logits, &calib, Some(&gating_cfg)).unwrap();
+        let expected_energy = normalized_free_energy(&logits, 4.0).unwrap();
+
+        assert!((custom_energy - expected_energy).abs() < 1e-12);
+        assert!((custom_energy - default_energy).abs() > 1e-3);
+    }
+
+    #[test]
+    fn test_calculate_choice_energy_with_coarse_pruning_population() {
+        let calib = CalibrationConfig::default();
+        let mut criteria = IndexMap::new();
+        criteria.insert("a".to_string(), "説明A".to_string());
+        criteria.insert("b".to_string(), "説明B".to_string());
+        criteria.insert("c".to_string(), "説明C".to_string());
+        criteria.insert("d".to_string(), "説明D".to_string());
+        let q_all = Question::new_choice("指示", criteria);
+
+        // 粗密探索で 4 候補中上位 2 候補のみ推論した場合
+        let sub_logits = [4.0, -1.0];
+        let energy = calculate_choice_energy(&q_all, &sub_logits, &calib).unwrap();
+
+        // 生エネルギー -T ln(exp(4) + exp(-1)) に 全候補数 K=4 のシフト +T ln(4) が加算されること
+        let raw_energy = free_energy(&sub_logits, 1.0).unwrap();
+        let expected_energy = raw_energy + (4.0f64).ln();
+        assert!((energy - expected_energy).abs() < 1e-12);
+
+        // 誤って 2 候補の質問を渡した場合のエネルギーより高くなる (OOD 側に正しく評価される) ことを確認
+        let mut sub_criteria = IndexMap::new();
+        sub_criteria.insert("a".to_string(), "説明A".to_string());
+        sub_criteria.insert("b".to_string(), "説明B".to_string());
+        let q_sub = Question::new_choice("指示", sub_criteria);
+        let sub_energy = calculate_choice_energy(&q_sub, &sub_logits, &calib).unwrap();
+
+        // 差分は ln(4) - ln(2) = ln(2)
+        assert!((energy - sub_energy - (2.0f64).ln()).abs() < 1e-12);
+
+        // calculate_choice_energy_with_total_candidates に明示的に K=4 を渡した場合も同値になること
+        let explicit_energy =
+            calculate_choice_energy_with_total_candidates(&q_sub, &sub_logits, 4, &calib, None)
+                .unwrap();
+        assert!((explicit_energy - energy).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_evaluate_and_gate_answer_pipeline() {
+        let calib = CalibrationConfig::default();
+        let gating_cfg = GatingConfig {
+            enabled: true,
+            thresholds: GatingThresholds {
+                high_threshold: 0.90,
+                low_threshold: 0.20,
+                top_margin_threshold: 0.80,
+                ood_enabled: true,
+                energy_threshold: 0.0,
+                energy_temperature: None,
+                ..GatingThresholds::default()
+            },
+        };
+
+        let mut criteria = IndexMap::new();
+        criteria.insert("a".to_string(), "候補A".to_string());
+        criteria.insert("b".to_string(), "候補B".to_string());
+        let q = Question::new_choice("選択せよ", criteria);
+
+        // 僅差ロジットは ConfirmOrEscalate とエスカレーションプロンプト・エネルギーを付与すること。
+        let ambiguous_logits = [2.5, 0.5];
+        let ans = evaluate_and_gate_answer(
+            &q,
+            &ambiguous_logits,
+            Some("入力文脈"),
+            Some("q_ambig"),
+            Some(&gating_cfg),
+            &calib,
+        )
+        .unwrap();
+        assert_eq!(ans.as_choice(), Some("a"));
+        let meta = ans.gating.as_ref().unwrap();
+        assert_eq!(meta.route, DecisionRoute::ConfirmOrEscalate);
+        assert!(meta.energy.is_some());
+        assert!(meta.escalation.is_some());
+
+        // バッファ再利用版でも同一結果が得られ、エラー時は question_id が維持されること。
+        let mut probs_buf = [0.0f64; 2];
+        let ans_buf = evaluate_and_gate_answer_with_buf(
+            &q,
+            &ambiguous_logits,
+            &mut probs_buf,
+            Some("入力文脈"),
+            Some("q_ambig"),
+            Some(&gating_cfg),
+            &calib,
+        )
+        .unwrap();
+        assert_eq!(ans_buf.as_choice(), Some("a"));
+        assert_eq!(
+            ans_buf.gating.as_ref().unwrap().energy,
+            ans.gating.as_ref().unwrap().energy
+        );
+
+        let err = evaluate_and_gate_answer_with_buf(
+            &q,
+            &[1.0],
+            &mut [0.0],
+            Some("入力文脈"),
+            Some("q_mismatch"),
+            Some(&gating_cfg),
+            &calib,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("q_mismatch"));
     }
 }

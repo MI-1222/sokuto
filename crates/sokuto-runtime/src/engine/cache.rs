@@ -7,11 +7,14 @@
 //! 64バイトメモリアライメント、および `Tokio` ワーカースレッド競合隔離を提供する。
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
+use std::borrow::{Borrow, BorrowMut};
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::str::FromStr;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,14 +29,14 @@ use sokuto_core::contract::model_spec::{
     TENSOR_OP_INDICES, TENSOR_QUERY_IDS, TENSOR_QUERY_MASK, TENSOR_STATE_HIDDEN_STATES,
     TENSOR_STATE_MASK,
 };
-use sokuto_core::decision::{evaluate_question, evaluate_question_with_buf};
 use sokuto_core::gating::GatingConfig;
 use sokuto_core::schema::{Answer, Question};
+use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::engine::config::{ExecutionProvider, SessionConfig};
-use crate::engine::gating::{apply_gating_to_answer_with_energy, calculate_choice_energy};
-use crate::engine::session::create_session_builder;
+use crate::engine::gating::{evaluate_and_gate_answer, evaluate_and_gate_answer_with_buf};
+use crate::engine::session::{acquire_pooled_session, build_session_pool};
 use crate::error::{Result, RuntimeError};
 use crate::tokenizer::{JevTokenizer, TokenizedQuestion};
 
@@ -62,37 +65,75 @@ pub struct AlignedBuffer64<T: Copy> {
 }
 
 impl<T: Copy> AlignedBuffer64<T> {
-    /// 指定された要素数で64バイトアライメントされたゼロ初期化バッファを生成する。
+    /// 指定された要素数で64バイトアライメントされたゼロ初期化バッファの生成を試みる。
     ///
     /// # 引数
     /// - `len`: 要素数。
-    pub fn with_capacity_zeroed(len: usize) -> Self {
+    ///
+    /// # エラー
+    /// - `T` がゼロサイズ型 (ZST) の場合。
+    /// - `len` と型サイズの乗算がオーバーフローした場合。
+    /// - アライメントレイアウトの構築に失敗した場合(サイズ超過など)
+    /// - メモリ確保に失敗した場合。
+    pub fn try_with_capacity_zeroed(len: usize) -> Result<Self> {
+        if std::mem::size_of::<T>() == 0 {
+            return Err(RuntimeError::InvalidTensorData(
+                "ZST はサポートされていません。".to_string(),
+            ));
+        }
+
+        let align = std::mem::align_of::<T>().max(64);
+        let size = len.checked_mul(std::mem::size_of::<T>()).ok_or_else(|| {
+            RuntimeError::InvalidTensorData(format!(
+                "メモリ確保サイズがオーバーフローしました: 要素数={len}, 型サイズ={}。",
+                std::mem::size_of::<T>()
+            ))
+        })?;
+        let layout = Layout::from_size_align(size, align).map_err(|e| {
+            RuntimeError::InvalidTensorData(format!(
+                "64バイトアライメントレイアウトの作成に失敗しました: {e} (サイズ={size}, アライメント={align})。"
+            ))
+        })?;
+
         if len == 0 {
-            let layout = Layout::from_size_align(0, 64).unwrap_or(Layout::new::<u8>());
-            return Self {
-                ptr: NonNull::dangling(),
+            let empty_align = NonZeroUsize::new(align).ok_or_else(|| {
+                RuntimeError::InvalidTensorData(
+                    "アライメント値は非ゼロである必要があります。".to_string(),
+                )
+            })?;
+            return Ok(Self {
+                ptr: NonNull::without_provenance(empty_align),
                 len: 0,
                 capacity: 0,
                 layout,
-            };
+            });
         }
-
-        let size = len
-            .checked_mul(std::mem::size_of::<T>())
-            .expect("メモリ確保サイズがオーバーフローしました。");
-        let layout = Layout::from_size_align(size, 64)
-            .expect("64バイトアライメントレイアウトの作成に失敗しました。");
 
         // SAFETY: 有効なレイアウトと非ゼロサイズを検証済みであり、直後にゼロ初期化メモリとして確保する。
         let raw_ptr = unsafe { alloc_zeroed(layout) as *mut T };
-        let ptr = NonNull::new(raw_ptr).expect("アライメントメモリの割り当てに失敗しました。");
+        let ptr = NonNull::new(raw_ptr).ok_or_else(|| {
+            RuntimeError::InvalidTensorData(format!(
+                "アライメントメモリの割り当てに失敗しました (サイズ={size})。"
+            ))
+        })?;
 
-        Self {
+        Ok(Self {
             ptr,
             len,
             capacity: len,
             layout,
-        }
+        })
+    }
+
+    /// 指定された要素数で64バイトアライメントされたゼロ初期化バッファを生成する。
+    ///
+    /// # 引数
+    /// - `len`: 要素数。
+    ///
+    /// # パニック
+    /// 不正なサイズやレイアウト、メモリ確保に失敗した場合はパニックする。
+    pub fn with_capacity_zeroed(len: usize) -> Self {
+        Self::try_with_capacity_zeroed(len).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// スライスから64バイトアライメントされたバッファを複製生成する。
@@ -100,13 +141,8 @@ impl<T: Copy> AlignedBuffer64<T> {
     /// # 引数
     /// - `slice`: 複製元スライス。
     pub fn from_slice(slice: &[T]) -> Self {
-        let buf = Self::with_capacity_zeroed(slice.len());
-        if !slice.is_empty() {
-            // SAFETY: `buf` の長さは `slice.len()` と完全に一致しており、重なり合わない有効なポインタである。
-            unsafe {
-                std::ptr::copy_nonoverlapping(slice.as_ptr(), buf.ptr.as_ptr(), slice.len());
-            }
-        }
+        let mut buf = Self::with_capacity_zeroed(slice.len());
+        buf.copy_from_slice(slice);
         buf
     }
 
@@ -130,23 +166,40 @@ impl<T: Copy> Deref for AlignedBuffer64<T> {
     type Target = [T];
 
     fn deref(&self) -> &Self::Target {
-        if self.len == 0 {
-            &[]
-        } else {
-            // SAFETY: 有効な割り当て領域と要素数を保持している。
-            unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
-        }
+        // SAFETY: `len == 0` 時も `ptr` は非ヌルかつ `align_of::<T>()` 以上 (64バイト境界) に整列しているため、
+        // スライス生成は常に安全である。
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
     }
 }
 
 impl<T: Copy> DerefMut for AlignedBuffer64<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        if self.len == 0 {
-            &mut []
-        } else {
-            // SAFETY: 排他的借用下で有効な割り当て領域と要素数を保持している。
-            unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
-        }
+        // SAFETY: 排他的借用下で、`len == 0` 時も `ptr` は非ヌルかつ `align_of::<T>()` 以上に整列している。
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+impl<T: Copy> AsRef<[T]> for AlignedBuffer64<T> {
+    fn as_ref(&self) -> &[T] {
+        self.deref()
+    }
+}
+
+impl<T: Copy> AsMut<[T]> for AlignedBuffer64<T> {
+    fn as_mut(&mut self) -> &mut [T] {
+        self.deref_mut()
+    }
+}
+
+impl<T: Copy> Borrow<[T]> for AlignedBuffer64<T> {
+    fn borrow(&self) -> &[T] {
+        self.deref()
+    }
+}
+
+impl<T: Copy> BorrowMut<[T]> for AlignedBuffer64<T> {
+    fn borrow_mut(&mut self) -> &mut [T] {
+        self.deref_mut()
     }
 }
 
@@ -187,6 +240,30 @@ pub enum CacheCompressionMode {
     Int8Symmetric,
 }
 
+/// 未知のキャッシュ圧縮モード文字列を表すエラー。
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("未知のキャッシュ圧縮モード: {0} (none, fp32, fp16, int8 のいずれかを指定)")]
+pub struct UnknownCacheCompressionModeError(
+    /// 解釈に失敗した文字列。
+    pub String,
+);
+
+impl FromStr for CacheCompressionMode {
+    type Err = UnknownCacheCompressionModeError;
+
+    /// 設定文字列を [`CacheCompressionMode`] へ変換する。
+    ///
+    /// 大文字小文字は区別しない。受理する値は `none` / `fp32` (圧縮なし)、`fp16`、`int8` である。
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "none" | "fp32" => Ok(Self::None),
+            "fp16" => Ok(Self::Fp16),
+            "int8" => Ok(Self::Int8Symmetric),
+            _ => Err(UnknownCacheCompressionModeError(s.to_string())),
+        }
+    }
+}
+
 /// `f32` スライスを `half::f16` へ圧縮する。
 ///
 /// # 引数
@@ -200,11 +277,21 @@ pub fn compress_f32_to_fp16(src: &[f32]) -> Vec<f16> {
 /// # 引数
 /// - `src`: 入力 `half::f16` スライス。
 /// - `dst`: 出力先 `f32` スライス。
-pub fn decompress_fp16_to_f32(src: &[f16], dst: &mut [f32]) {
-    assert_eq!(src.len(), dst.len(), "展開元と先の要素数が一致しません。");
+///
+/// # エラー
+/// - `src` と `dst` の要素数が一致しない場合に [`RuntimeError::InvalidTensorData`] を返す。
+pub fn decompress_fp16_to_f32(src: &[f16], dst: &mut [f32]) -> Result<()> {
+    if src.len() != dst.len() {
+        return Err(RuntimeError::InvalidTensorData(format!(
+            "展開元要素数 ({}) と展開先要素数 ({}) が一致しません。",
+            src.len(),
+            dst.len()
+        )));
+    }
     for (s, d) in src.iter().zip(dst.iter_mut()) {
         *d = s.to_f32();
     }
+    Ok(())
 }
 
 /// `f32` スライスをトークン単位対称 `INT8` へ圧縮する。
@@ -214,20 +301,27 @@ pub fn decompress_fp16_to_f32(src: &[f16], dst: &mut [f32]) {
 ///
 /// # 引数
 /// - `src`: 入力 `f32` スライス。
-/// - `hidden_size`: 隠れ層次元数。
-pub fn compress_f32_to_int8_symmetric(src: &[f32], hidden_size: usize) -> (Vec<i8>, Vec<f32>) {
-    assert!(hidden_size > 0, "hidden_sizeは1以上である必要があります。");
-    assert_eq!(
-        src.len() % hidden_size,
-        0,
-        "データ長はhidden_sizeの倍数である必要があります。"
-    );
+/// - `hidden_size`: 隠れ層次元数。ゼロ以外の値を要求する。
+///
+/// # エラー
+/// - `src` の要素数が `hidden_size` の整数倍でない場合に [`RuntimeError::InvalidTensorData`] を返す。
+pub fn compress_f32_to_int8_symmetric(
+    src: &[f32],
+    hidden_size: NonZeroUsize,
+) -> Result<(Vec<i8>, Vec<f32>)> {
+    let hidden = hidden_size.get();
+    if !src.len().is_multiple_of(hidden) {
+        return Err(RuntimeError::InvalidTensorData(format!(
+            "データ長 ({}) は hidden_size ({hidden}) の倍数である必要があります。",
+            src.len()
+        )));
+    }
 
-    let num_tokens = src.len() / hidden_size;
+    let num_tokens = src.len() / hidden;
     let mut quantized = Vec::with_capacity(src.len());
     let mut scales = Vec::with_capacity(num_tokens);
 
-    for token_slice in src.chunks_exact(hidden_size) {
+    for token_slice in src.chunks_exact(hidden) {
         let mut max_abs = 0.0f32;
         for &val in token_slice {
             let abs_val = val.abs();
@@ -250,7 +344,7 @@ pub fn compress_f32_to_int8_symmetric(src: &[f32], hidden_size: usize) -> (Vec<i
         }
     }
 
-    (quantized, scales)
+    Ok((quantized, scales))
 }
 
 /// トークン単位対称 `INT8` スライスを `f32` スライスへ展開する。
@@ -258,29 +352,51 @@ pub fn compress_f32_to_int8_symmetric(src: &[f32], hidden_size: usize) -> (Vec<i
 /// # 引数
 /// - `src`: 量子化データスライス。
 /// - `scales`: 各トークンのスケールスライス。
-/// - `hidden_size`: 隠れ層次元数。
+/// - `hidden_size`: 隠れ層次元数。ゼロ以外の値を要求する。
 /// - `dst`: 出力先 `f32` スライス。
+///
+/// # エラー
+/// - `src` と `dst` の要素数が一致しない場合、
+/// - `src` の要素数が `hidden_size` の整数倍でない場合、
+/// - またはトークン数と `scales` の要素数が一致しない場合に [`RuntimeError::InvalidTensorData`] を返す。
 pub fn decompress_int8_symmetric_to_f32(
     src: &[i8],
     scales: &[f32],
-    hidden_size: usize,
+    hidden_size: NonZeroUsize,
     dst: &mut [f32],
-) {
-    assert_eq!(src.len(), dst.len(), "展開元と先の要素数が一致しません。");
-    assert_eq!(
-        src.len() / hidden_size,
-        scales.len(),
-        "トークン数とスケール数が一致しません。"
-    );
+) -> Result<()> {
+    if src.len() != dst.len() {
+        return Err(RuntimeError::InvalidTensorData(format!(
+            "展開元要素数 ({}) と展開先要素数 ({}) が一致しません。",
+            src.len(),
+            dst.len()
+        )));
+    }
+    let hidden = hidden_size.get();
+    if !src.len().is_multiple_of(hidden) {
+        return Err(RuntimeError::InvalidTensorData(format!(
+            "データ長 ({}) は hidden_size ({hidden}) の倍数である必要があります。",
+            src.len()
+        )));
+    }
+    let num_tokens = src.len() / hidden;
+    if num_tokens != scales.len() {
+        return Err(RuntimeError::InvalidTensorData(format!(
+            "トークン数 ({num_tokens}) とスケール数 ({}) が一致しません。",
+            scales.len()
+        )));
+    }
 
-    for (token_idx, (q_chunk, &scale)) in
-        src.chunks_exact(hidden_size).zip(scales.iter()).enumerate()
+    for (q_chunk, (dst_chunk, &scale)) in src
+        .chunks_exact(hidden)
+        .zip(dst.chunks_exact_mut(hidden).zip(scales.iter()))
     {
-        let offset = token_idx * hidden_size;
-        for (i, &q) in q_chunk.iter().enumerate() {
-            dst[offset + i] = (q as f32) * scale;
+        for (&q, d) in q_chunk.iter().zip(dst_chunk.iter_mut()) {
+            *d = (q as f32) * scale;
         }
     }
+
+    Ok(())
 }
 
 /// キャッシュ内に保持されるテンソル実体ペイロード。
@@ -298,6 +414,17 @@ pub enum CachedTensorPayload {
     },
 }
 
+impl CachedTensorPayload {
+    /// ペイロードの保持形式に対応する [`CacheCompressionMode`] を返す。
+    pub fn compression_mode(&self) -> CacheCompressionMode {
+        match self {
+            Self::Raw(_) => CacheCompressionMode::None,
+            Self::Fp16(_) => CacheCompressionMode::Fp16,
+            Self::Int8Symmetric { .. } => CacheCompressionMode::Int8Symmetric,
+        }
+    }
+}
+
 impl fmt::Debug for CachedTensorPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -313,24 +440,120 @@ impl fmt::Debug for CachedTensorPayload {
     }
 }
 
+/// `State` テキストの中間特徴量キャッシュキーを表す Newtype ラッパー。
+///
+/// `xxHash3` (64-bit) によるハッシュ値を保持し、16進文字列フォーマット(`{:016x}`)やパース処理をカプセル化する。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct StateHash(pub u64);
+
+impl StateHash {
+    /// 生の `u64` ハッシュ値からキャッシュキーを構築する。
+    #[inline]
+    pub const fn from_raw(val: u64) -> Self {
+        Self(val)
+    }
+
+    /// 保持している生の `u64` ハッシュ値を取得する。
+    #[inline]
+    pub const fn as_u64(&self) -> u64 {
+        self.0
+    }
+
+    /// 内部の `u64` 値を取り出す。
+    #[inline]
+    pub const fn into_inner(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for StateHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:016x}", self.0)
+    }
+}
+
+impl fmt::LowerHex for StateHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::LowerHex::fmt(&self.0, f)
+    }
+}
+
+impl fmt::UpperHex for StateHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::UpperHex::fmt(&self.0, f)
+    }
+}
+
+impl std::str::FromStr for StateHash {
+    type Err = std::num::ParseIntError;
+
+    /// 16進数文字列(任意で `0x` または `0X` プレフィックス付き)から [`StateHash`] をパースする。
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        let trimmed = s.trim();
+        let hex_str = trimmed
+            .strip_prefix("0x")
+            .or_else(|| trimmed.strip_prefix("0X"))
+            .unwrap_or(trimmed);
+        let val = u64::from_str_radix(hex_str, 16)?;
+        Ok(Self(val))
+    }
+}
+
+impl From<u64> for StateHash {
+    #[inline]
+    fn from(val: u64) -> Self {
+        Self(val)
+    }
+}
+
+impl From<StateHash> for u64 {
+    #[inline]
+    fn from(hash: StateHash) -> Self {
+        hash.0
+    }
+}
+
 /// キャッシュに格納される `State` 中間特徴量エントリ。
 #[derive(Debug)]
 pub struct CachedStateFeatures {
     /// `xxHash3` (64-bit) によるキー。
-    pub hash_key: u64,
+    pub hash_key: StateHash,
     /// テンソル形状 (`[batch_size, seq_len, hidden_size]`)。
     pub shape: Vec<usize>,
     /// テンソル実体ペイロード。
     pub payload: CachedTensorPayload,
     /// テンソルが占有する実メモリバイト数（`moka` の `weigher` に使用）。
     pub byte_size: usize,
-    /// 採用された圧縮モード。
-    pub compression_mode: CacheCompressionMode,
     /// `State` の有効トークンアテンションマスク列 (`[batch_size, seq_len]`)。
     pub state_mask: Vec<i64>,
     /// キャッシュされた State 原文テキスト（または先頭抜粋）。
     /// State-Offloading 時に System 2 へのエスカレーションプロンプト生成で活用される。
     pub state_text: Option<String>,
+}
+
+/// `State` 有効トークンマスクの長さを検証し、空の場合は全有効 (`1`) で初期化する。
+fn validate_and_normalize_state_mask(
+    shape: &[usize],
+    mut state_mask: Vec<i64>,
+) -> Result<Vec<i64>> {
+    let total_tokens = if shape.len() >= 2 {
+        shape[0] * shape[1]
+    } else {
+        0
+    };
+    if state_mask.is_empty() {
+        if total_tokens > 0 {
+            state_mask.resize(total_tokens, 1i64);
+        }
+        Ok(state_mask)
+    } else if shape.len() < 2 || state_mask.len() != total_tokens {
+        Err(RuntimeError::InvalidTensorData(format!(
+            "state_mask 長さ ({}) が期待値 ({total_tokens}) と一致しません。",
+            state_mask.len()
+        )))
+    } else {
+        Ok(state_mask)
+    }
 }
 
 impl CachedStateFeatures {
@@ -342,43 +565,63 @@ impl CachedStateFeatures {
     /// - `ort_value`: ONNX Runtimeの出力 `Value`。
     /// - `byte_size`: 占有バイト数。
     /// - `state_mask`: `State` 有効トークンマスク列。空の場合は全トークン有効 (`1`) として補完される。
+    ///
+    /// # エラー
+    /// - `shape` が 3 次元でない場合、または `shape[0] != 1` の場合は [`RuntimeError::ModelContractViolation`] を返す。
+    /// - `state_mask` が非空かつ要素数が `shape[0] * shape[1]` と一致しない場合は [`RuntimeError::InvalidTensorData`] を返す。
     pub fn new_raw(
-        hash_key: u64,
+        hash_key: impl Into<StateHash>,
         shape: Vec<usize>,
         ort_value: Value,
         byte_size: usize,
         state_mask: Vec<i64>,
-    ) -> Self {
+    ) -> Result<Self> {
         Self::new_raw_with_text(hash_key, shape, ort_value, byte_size, state_mask, None)
     }
 
     /// 非圧縮の生 `Value` と State 原文テキストからキャッシュエントリを生成する。
+    ///
+    /// # エラー
+    /// - `shape` が 3 次元でない場合、または `shape[0] != 1` の場合は [`RuntimeError::ModelContractViolation`] を返す。
+    /// - `state_mask` が非空かつ要素数が `shape[0] * shape[1]` と一致しない場合は [`RuntimeError::InvalidTensorData`] を返す。
     pub fn new_raw_with_text(
-        hash_key: u64,
+        hash_key: impl Into<StateHash>,
         shape: Vec<usize>,
         ort_value: Value,
         byte_size: usize,
         state_mask: Vec<i64>,
         state_text: Option<String>,
-    ) -> Self {
-        let total_tokens = if shape.len() >= 2 {
-            shape[0] * shape[1]
-        } else {
-            0
-        };
-        let mut state_mask = state_mask;
-        if state_mask.is_empty() && total_tokens > 0 {
-            state_mask.resize(total_tokens, 1i64);
+    ) -> Result<Self> {
+        if shape.len() != 3 {
+            return Err(RuntimeError::ModelContractViolation(format!(
+                "State特徴量は3次元テンソルである必要があります: {shape:?}。"
+            )));
         }
 
-        Self {
+        if shape[0] != 1 {
+            return Err(RuntimeError::ModelContractViolation(format!(
+                "バッチ展開元のキャッシュエントリは batch_size == 1 である必要があります: shape={shape:?}。"
+            )));
+        }
+
+        let state_mask = validate_and_normalize_state_mask(&shape, state_mask)?;
+        let hash_key = hash_key.into();
+
+        Ok(Self {
             hash_key,
             shape,
             payload: CachedTensorPayload::Raw(Arc::new(ort_value)),
             byte_size,
-            compression_mode: CacheCompressionMode::None,
             state_mask,
             state_text,
+        })
+    }
+
+    /// 明示指定された文脈テキストとキャッシュ保持テキストから、ゲーティング用の有効文脈を解決する。
+    fn resolve_state_text<'a>(&'a self, state_text: Option<&'a str>) -> Option<&'a str> {
+        match state_text {
+            Some(s) if !s.trim().is_empty() => Some(s),
+            _ => self.state_text.as_deref(),
         }
     }
 
@@ -390,8 +633,13 @@ impl CachedStateFeatures {
     /// - `raw_slice`: 展開済み `f32` スライス。
     /// - `mode`: 圧縮モード。
     /// - `state_mask`: `State` 有効トークンマスク列。空の場合は全トークン有効 (`1`) として補完される。
+    ///
+    /// # エラー
+    /// - `shape` が 3 次元でない場合、または `shape[0] != 1` の場合は [`RuntimeError::ModelContractViolation`] を返す。
+    /// - `raw_slice` の要素数が `shape` の総要素数と一致しない場合、または要素数計算がオーバーフローした場合は [`RuntimeError::InvalidTensorData`] を返す。
+    /// - `state_mask` が非空かつ要素数が `shape[0] * shape[1]` と一致しない場合は [`RuntimeError::InvalidTensorData`] を返す。
     pub fn new_compressed(
-        hash_key: u64,
+        hash_key: impl Into<StateHash>,
         shape: Vec<usize>,
         raw_slice: &[f32],
         mode: CacheCompressionMode,
@@ -401,31 +649,56 @@ impl CachedStateFeatures {
     }
 
     /// `f32` スライスと State 原文テキストを指定された圧縮モードで変換してキャッシュエントリを生成する。
+    ///
+    /// # エラー
+    /// - `shape` が 3 次元でない場合、または `shape[0] != 1` の場合は [`RuntimeError::ModelContractViolation`] を返す。
+    /// - `raw_slice` の要素数が `shape` の総要素数と一致しない場合、または要素数計算がオーバーフローした場合は [`RuntimeError::InvalidTensorData`] を返す。
+    /// - `state_mask` が非空かつ要素数が `shape[0] * shape[1]` と一致しない場合は [`RuntimeError::InvalidTensorData`] を返す。
     pub fn new_compressed_with_text(
-        hash_key: u64,
+        hash_key: impl Into<StateHash>,
         shape: Vec<usize>,
         raw_slice: &[f32],
         mode: CacheCompressionMode,
         state_mask: Vec<i64>,
         state_text: Option<String>,
     ) -> Result<Self> {
-        let hidden_size = if shape.len() >= 3 {
-            shape[2]
-        } else {
+        if shape.len() != 3 {
             return Err(RuntimeError::ModelContractViolation(format!(
                 "State特徴量は3次元テンソルである必要があります: {shape:?}。"
             )));
-        };
-
-        let total_tokens = if shape.len() >= 2 {
-            shape[0] * shape[1]
-        } else {
-            0
-        };
-        let mut state_mask = state_mask;
-        if state_mask.is_empty() && total_tokens > 0 {
-            state_mask.resize(total_tokens, 1i64);
         }
+
+        if shape[0] != 1 {
+            return Err(RuntimeError::ModelContractViolation(format!(
+                "バッチ展開元のキャッシュエントリは batch_size == 1 である必要があります: shape={shape:?}。"
+            )));
+        }
+
+        let total_elements = shape[0]
+            .checked_mul(shape[1])
+            .and_then(|v| v.checked_mul(shape[2]))
+            .ok_or_else(|| {
+                RuntimeError::InvalidTensorData(
+                    "テンソル要素数の計算がオーバーフローしました。".to_string(),
+                )
+            })?;
+
+        if raw_slice.len() != total_elements {
+            return Err(RuntimeError::InvalidTensorData(format!(
+                "raw_slice の要素数 ({}) が shape ({shape:?}) の総要素数 ({total_elements}) と一致しません。",
+                raw_slice.len()
+            )));
+        }
+
+        let hidden_size = shape[2];
+        if mode == CacheCompressionMode::Int8Symmetric && hidden_size == 0 {
+            return Err(RuntimeError::InvalidTensorData(
+                "Int8Symmetric モードでは hidden_size は 1 以上である必要があります。".to_string(),
+            ));
+        }
+
+        let state_mask = validate_and_normalize_state_mask(&shape, state_mask)?;
+        let hash_key = hash_key.into();
 
         match mode {
             CacheCompressionMode::None => {
@@ -442,7 +715,6 @@ impl CachedStateFeatures {
                     shape,
                     payload: CachedTensorPayload::Raw(Arc::new(tensor.into_dyn())),
                     byte_size,
-                    compression_mode: mode,
                     state_mask,
                     state_text,
                 })
@@ -455,13 +727,19 @@ impl CachedStateFeatures {
                     shape,
                     payload: CachedTensorPayload::Fp16(Arc::new(compressed)),
                     byte_size,
-                    compression_mode: mode,
                     state_mask,
                     state_text,
                 })
             }
             CacheCompressionMode::Int8Symmetric => {
-                let (quantized, scales) = compress_f32_to_int8_symmetric(raw_slice, hidden_size);
+                let non_zero_hidden_size = NonZeroUsize::new(hidden_size).ok_or_else(|| {
+                    RuntimeError::InvalidTensorData(
+                        "Int8Symmetric モードでは hidden_size は 1 以上である必要があります。"
+                            .to_string(),
+                    )
+                })?;
+                let (quantized, scales) =
+                    compress_f32_to_int8_symmetric(raw_slice, non_zero_hidden_size)?;
                 let byte_size = quantized.len() * std::mem::size_of::<i8>()
                     + scales.len() * std::mem::size_of::<f32>();
                 Ok(Self {
@@ -472,12 +750,16 @@ impl CachedStateFeatures {
                         scales: Arc::new(scales),
                     },
                     byte_size,
-                    compression_mode: mode,
                     state_mask,
                     state_text,
                 })
             }
         }
+    }
+
+    /// テンソルペイロードの圧縮モードを取得する。
+    pub fn compression_mode(&self) -> CacheCompressionMode {
+        self.payload.compression_mode()
     }
 
     /// State 原文テキストを設定するビルダーメソッド。
@@ -490,28 +772,81 @@ impl CachedStateFeatures {
     ///
     /// 非圧縮時は保持している `Arc<Value>` をそのままゼロコピーで返却し、
     /// 圧縮時はオンザフライで ONNX Runtime のアロケータメモリへ直接デコードを展開してテンソルを生成する。
+    ///
+    /// # エラー
+    /// - キャッシュテンソルが 3 次元でない場合や `self.batch_size() != 1` の場合は [`RuntimeError::ModelContractViolation`] を返す。
+    /// - テンソル要素数のオーバーフローや、実データ長が形状と一致しない場合は [`RuntimeError::InvalidTensorData`] を返す。
     pub fn as_ort_value(&self) -> Result<Arc<Value>> {
+        if self.shape.len() != 3 {
+            return Err(RuntimeError::ModelContractViolation(format!(
+                "State特徴量は3次元テンソルである必要があります: {:?}。",
+                self.shape
+            )));
+        }
+
+        let batch_size = self.batch_size();
+        if batch_size != 1 {
+            return Err(RuntimeError::ModelContractViolation(format!(
+                "キャッシュエントリは batch_size == 1 である必要があります: batch_size={batch_size}。"
+            )));
+        }
+
+        let seq_len = self.seq_len();
+        let hidden_size = self.hidden_size();
+        let single_len = seq_len.checked_mul(hidden_size).ok_or_else(|| {
+            RuntimeError::InvalidTensorData(
+                "テンソル要素数の計算がオーバーフローしました。".to_string(),
+            )
+        })?;
+
         match &self.payload {
-            CachedTensorPayload::Raw(val) => Ok(Arc::clone(val)),
+            CachedTensorPayload::Raw(val) => {
+                let (_, slice) = val.try_extract_tensor::<f32>().map_err(RuntimeError::Ort)?;
+                if slice.len() != single_len {
+                    return Err(RuntimeError::InvalidTensorData(format!(
+                        "Raw キャッシュデータの要素数 ({}) が期待値 ({single_len}) と一致しません。",
+                        slice.len()
+                    )));
+                }
+                Ok(Arc::clone(val))
+            }
             CachedTensorPayload::Fp16(compressed) => {
+                if compressed.len() != single_len {
+                    return Err(RuntimeError::InvalidTensorData(format!(
+                        "FP16 キャッシュデータの要素数 ({}) が期待値 ({single_len}) と一致しません。",
+                        compressed.len()
+                    )));
+                }
                 let allocator = Allocator::default();
                 let mut tensor = Tensor::<f32>::new(&allocator, self.shape.clone())
                     .map_err(RuntimeError::Ort)?;
                 let (_, dst) = tensor
                     .try_extract_tensor_mut::<f32>()
                     .map_err(RuntimeError::Ort)?;
-                decompress_fp16_to_f32(compressed, dst);
+                decompress_fp16_to_f32(compressed, dst)?;
                 Ok(Arc::new(tensor.into_dyn()))
             }
             CachedTensorPayload::Int8Symmetric { quantized, scales } => {
-                let hidden_size = self.hidden_size();
+                if quantized.len() != single_len || scales.len() != seq_len {
+                    return Err(RuntimeError::InvalidTensorData(format!(
+                        "INT8 キャッシュデータの要素数 (quantized={}, scales={}) が期待値 ({single_len}, {seq_len}) と一致しません。",
+                        quantized.len(),
+                        scales.len()
+                    )));
+                }
+                let non_zero_hidden_size = NonZeroUsize::new(hidden_size).ok_or_else(|| {
+                    RuntimeError::InvalidTensorData(
+                        "Int8Symmetric キャッシュの hidden_size は 1 以上である必要があります。"
+                            .to_string(),
+                    )
+                })?;
                 let allocator = Allocator::default();
                 let mut tensor = Tensor::<f32>::new(&allocator, self.shape.clone())
                     .map_err(RuntimeError::Ort)?;
                 let (_, dst) = tensor
                     .try_extract_tensor_mut::<f32>()
                     .map_err(RuntimeError::Ort)?;
-                decompress_int8_symmetric_to_f32(quantized, scales, hidden_size, dst);
+                decompress_int8_symmetric_to_f32(quantized, scales, non_zero_hidden_size, dst)?;
                 Ok(Arc::new(tensor.into_dyn()))
             }
         }
@@ -519,10 +854,15 @@ impl CachedStateFeatures {
 
     /// 指定されたバッチサイズに合わせてバインド可能な `Arc<Value>` を取得する。
     ///
-    /// `target_batch == 1` かつ自身のバッチサイズが 1 の場合はゼロコピー返却する。
+    /// 単一サンプル (`[1, seq_len, hidden_size]`) のキャッシュエントリを前提とし、
+    /// `target_batch == 1` の場合はゼロコピー返却(圧縮時は 1 サンプル分を展開)を行う。
     /// `target_batch > 1` の場合は、単一サンプルの特徴量データを `target_batch` 回リピートした
     /// テンソル (`[target_batch, seq_len, hidden_size]`) を ONNX Runtime アロケータメモリへ直接構築して返却する。
     /// 中間ベクタのヒープ確保と再アロケーションを回避し、64バイトアライメントを維持する。
+    ///
+    /// # エラー
+    /// - `target_batch == 0`、サイズ計算オーバーフロー、次元長 0、またはペイロード長不整合の場合は [`RuntimeError::InvalidTensorData`] を返す。
+    /// - キャッシュテンソルが 3 次元でない場合や `self.batch_size() != 1` の場合は [`RuntimeError::ModelContractViolation`] を返す。
     pub fn as_ort_value_for_batch(&self, target_batch: usize) -> Result<Arc<Value>> {
         if target_batch == 0 {
             return Err(RuntimeError::InvalidTensorData(
@@ -530,13 +870,44 @@ impl CachedStateFeatures {
             ));
         }
 
-        if target_batch == 1 && self.batch_size() == 1 {
-            return self.as_ort_value();
+        if self.shape.len() != 3 {
+            return Err(RuntimeError::ModelContractViolation(format!(
+                "State特徴量は3次元テンソルである必要があります: {:?}。",
+                self.shape
+            )));
+        }
+
+        let batch_size = self.batch_size();
+        if batch_size != 1 {
+            return Err(RuntimeError::ModelContractViolation(format!(
+                "バッチ展開元のキャッシュエントリは batch_size == 1 である必要があります: batch_size={batch_size}。"
+            )));
         }
 
         let seq_len = self.seq_len();
         let hidden_size = self.hidden_size();
-        let single_len = seq_len * hidden_size;
+        let single_len = seq_len.checked_mul(hidden_size).ok_or_else(|| {
+            RuntimeError::InvalidTensorData(
+                "テンソル要素数の計算がオーバーフローしました。".to_string(),
+            )
+        })?;
+        if single_len == 0 {
+            return Err(RuntimeError::InvalidTensorData(format!(
+                "State特徴量の系列長および隠れ層次元数は 1 以上である必要があります: {:?}。",
+                self.shape
+            )));
+        }
+
+        if target_batch == 1 {
+            return self.as_ort_value();
+        }
+
+        target_batch.checked_mul(single_len).ok_or_else(|| {
+            RuntimeError::InvalidTensorData(
+                "バッチ展開後のテンソル要素数がオーバーフローしました。".to_string(),
+            )
+        })?;
+
         let target_shape = vec![target_batch, seq_len, hidden_size];
 
         let allocator = Allocator::default();
@@ -549,20 +920,50 @@ impl CachedStateFeatures {
             CachedTensorPayload::Raw(val) => {
                 let (_, single_slice) =
                     val.try_extract_tensor::<f32>().map_err(RuntimeError::Ort)?;
+                if single_slice.len() != single_len {
+                    return Err(RuntimeError::InvalidTensorData(format!(
+                        "Raw キャッシュデータの要素数 ({}) が期待値 ({single_len}) と一致しません。",
+                        single_slice.len()
+                    )));
+                }
                 for chunk in dst.chunks_exact_mut(single_len) {
                     chunk.copy_from_slice(single_slice);
                 }
             }
             CachedTensorPayload::Fp16(compressed) => {
+                if compressed.len() != single_len {
+                    return Err(RuntimeError::InvalidTensorData(format!(
+                        "FP16 キャッシュデータの要素数 ({}) が期待値 ({single_len}) と一致しません。",
+                        compressed.len()
+                    )));
+                }
                 let (first_chunk, rest) = dst.split_at_mut(single_len);
-                decompress_fp16_to_f32(compressed, first_chunk);
+                decompress_fp16_to_f32(compressed, first_chunk)?;
                 for chunk in rest.chunks_exact_mut(single_len) {
                     chunk.copy_from_slice(first_chunk);
                 }
             }
             CachedTensorPayload::Int8Symmetric { quantized, scales } => {
+                if quantized.len() != single_len || scales.len() != seq_len {
+                    return Err(RuntimeError::InvalidTensorData(format!(
+                        "INT8 キャッシュデータの要素数 (quantized={}, scales={}) が期待値 ({single_len}, {seq_len}) と一致しません。",
+                        quantized.len(),
+                        scales.len()
+                    )));
+                }
+                let non_zero_hidden_size = NonZeroUsize::new(hidden_size).ok_or_else(|| {
+                    RuntimeError::InvalidTensorData(
+                        "Int8Symmetric キャッシュの hidden_size は 1 以上である必要があります。"
+                            .to_string(),
+                    )
+                })?;
                 let (first_chunk, rest) = dst.split_at_mut(single_len);
-                decompress_int8_symmetric_to_f32(quantized, scales, hidden_size, first_chunk);
+                decompress_int8_symmetric_to_f32(
+                    quantized,
+                    scales,
+                    non_zero_hidden_size,
+                    first_chunk,
+                )?;
                 for chunk in rest.chunks_exact_mut(single_len) {
                     chunk.copy_from_slice(first_chunk);
                 }
@@ -629,7 +1030,7 @@ impl CachedStateFeatures {
 /// `xxHash3` による高速キー計算と、`moka` の TinyLFU/LRU 並行キャッシュにより、
 /// 複数スレッドからの同時参照をロックフリーに処理し、バイト重み付き退避を行う。
 pub struct StateCacheManager {
-    cache: Cache<u64, Arc<CachedStateFeatures>>,
+    cache: Cache<StateHash, Arc<CachedStateFeatures>>,
     compression_mode: CacheCompressionMode,
 }
 
@@ -661,19 +1062,29 @@ impl StateCacheManager {
 
     /// `State` テキストから `xxHash3` (64-bit) ハッシュキーを高速算出する。
     ///
+    /// Unicode NFC 正規化を行い、NFD/NFC 間の正準等価性を保証する。
+    /// 既に NFC 形式である通常の文字列に対してはゼロアロケーションで高速通過する。
     /// `AVX2`、`AVX-512`、`ARM NEON` 命令により、8kトークンのテキストでも1μs未満で完了する。
     ///
     /// # 引数
     /// - `state_text`: `State` 原文テキスト。
-    pub fn compute_key(state_text: &str) -> u64 {
-        xxh3_64(state_text.as_bytes())
+    pub fn compute_key(state_text: &str) -> StateHash {
+        let raw = match is_nfc_quick(state_text.chars()) {
+            IsNormalized::Yes => xxh3_64(state_text.as_bytes()),
+            IsNormalized::No | IsNormalized::Maybe => {
+                let normalized: String = state_text.nfc().collect();
+                xxh3_64(normalized.as_bytes())
+            }
+        };
+        StateHash(raw)
     }
 
     /// 指定されたキーの特徴量を取得する。
     ///
     /// # 引数
     /// - `key`: `xxHash3` キー。
-    pub fn get(&self, key: u64) -> Option<Arc<CachedStateFeatures>> {
+    pub fn get(&self, key: impl Into<StateHash>) -> Option<Arc<CachedStateFeatures>> {
+        let key = key.into();
         self.cache.get(&key)
     }
 
@@ -682,17 +1093,20 @@ impl StateCacheManager {
     /// # 引数
     /// - `key`: `xxHash3` キー。
     /// - `features`: キャッシュエントリ。
-    pub fn insert(&self, key: u64, features: Arc<CachedStateFeatures>) {
+    pub fn insert(&self, key: impl Into<StateHash>, features: Arc<CachedStateFeatures>) {
+        let key = key.into();
         self.cache.insert(key, features);
     }
 
     /// 指定されたキーが存在するかを判定する。
-    pub fn contains_key(&self, key: u64) -> bool {
+    pub fn contains_key(&self, key: impl Into<StateHash>) -> bool {
+        let key = key.into();
         self.cache.contains_key(&key)
     }
 
     /// 指定されたキーのエントリを無効化（削除）する。
-    pub fn invalidate(&self, key: u64) {
+    pub fn invalidate(&self, key: impl Into<StateHash>) {
+        let key = key.into();
         self.cache.invalidate(&key);
     }
 
@@ -727,8 +1141,8 @@ impl StateCacheManager {
 /// `state_session` で `State` をエンコードし、得られた隠れ状態をキャッシュした上で、
 /// `query_session` の入力スロットへ `IoBinding` でゼロコピーバインドして超低遅延推論を実行する。
 ///
-/// 内部にセッションプール（`query_sessions`、`state_sessions`）を保持し、
-/// 複数スレッドからの並行評価要求に対してロック競合を回避し、並列推論を実行する。
+/// 内部に同期セッションプール（`query_sessions`、`state_sessions`）を保持し、
+/// 複数スレッドからの並行評価要求に対して非ブロッキングラウンドロビン走査でロック競合を回避し、並列推論を実行する。
 pub struct DualSessionEngine {
     state_sessions: Vec<Mutex<Session>>,
     query_sessions: Vec<Mutex<Session>>,
@@ -752,36 +1166,20 @@ impl DualSessionEngine {
         config: SessionConfig,
         cache_manager: Arc<StateCacheManager>,
     ) -> Result<Self> {
-        let pool_size = config.pool_size.max(1);
-        let mut state_sessions = Vec::with_capacity(pool_size);
-        let mut query_sessions = Vec::with_capacity(pool_size);
-        let mut active_provider = ExecutionProvider::CPU;
+        let state_path = state_model_path.as_ref();
+        let query_path = query_model_path.as_ref();
+        let (state_sessions, state_provider) =
+            build_session_pool(&config, |mut b| b.commit_from_file(state_path))?;
+        let (query_sessions, query_provider) =
+            build_session_pool(&config, |mut b| b.commit_from_file(query_path))?;
 
-        for i in 0..pool_size {
-            let (mut state_builder, provider) = create_session_builder(&config, pool_size)?;
-            if i == 0 {
-                active_provider = provider;
-            }
-            let s_session = state_builder
-                .commit_from_file(state_model_path.as_ref())
-                .map_err(RuntimeError::Ort)?;
-            state_sessions.push(Mutex::new(s_session));
-
-            let (mut query_builder, _) = create_session_builder(&config, pool_size)?;
-            let q_session = query_builder
-                .commit_from_file(query_model_path.as_ref())
-                .map_err(RuntimeError::Ort)?;
-            query_sessions.push(Mutex::new(q_session));
-        }
-
-        Ok(Self {
+        Ok(Self::init_with_pools(
             state_sessions,
             query_sessions,
-            next_state_idx: AtomicUsize::new(0),
-            next_query_idx: AtomicUsize::new(0),
+            state_provider,
+            query_provider,
             cache_manager,
-            active_provider,
-        })
+        ))
     }
 
     /// メモリ上のバイト列からデュアルモデルを読み込み、エンジンを初期化する。
@@ -797,36 +1195,44 @@ impl DualSessionEngine {
         config: SessionConfig,
         cache_manager: Arc<StateCacheManager>,
     ) -> Result<Self> {
-        let pool_size = config.pool_size.max(1);
-        let mut state_sessions = Vec::with_capacity(pool_size);
-        let mut query_sessions = Vec::with_capacity(pool_size);
-        let mut active_provider = ExecutionProvider::CPU;
+        let (state_sessions, state_provider) =
+            build_session_pool(&config, |mut b| b.commit_from_memory(state_model_bytes))?;
+        let (query_sessions, query_provider) =
+            build_session_pool(&config, |mut b| b.commit_from_memory(query_model_bytes))?;
 
-        for i in 0..pool_size {
-            let (mut state_builder, provider) = create_session_builder(&config, pool_size)?;
-            if i == 0 {
-                active_provider = provider;
-            }
-            let s_session = state_builder
-                .commit_from_memory(state_model_bytes)
-                .map_err(RuntimeError::Ort)?;
-            state_sessions.push(Mutex::new(s_session));
+        Ok(Self::init_with_pools(
+            state_sessions,
+            query_sessions,
+            state_provider,
+            query_provider,
+            cache_manager,
+        ))
+    }
 
-            let (mut query_builder, _) = create_session_builder(&config, pool_size)?;
-            let q_session = query_builder
-                .commit_from_memory(query_model_bytes)
-                .map_err(RuntimeError::Ort)?;
-            query_sessions.push(Mutex::new(q_session));
+    /// 構築済みの State/Query セッションプールを統合し、エンジンインスタンスを完成させる。
+    fn init_with_pools(
+        state_sessions: Vec<Mutex<Session>>,
+        query_sessions: Vec<Mutex<Session>>,
+        state_provider: ExecutionProvider,
+        query_provider: ExecutionProvider,
+        cache_manager: Arc<StateCacheManager>,
+    ) -> Self {
+        if state_provider != query_provider {
+            tracing::warn!(
+                "State セッションと Query セッションで Execution Provider が不一致です (State: {}, Query: {})。",
+                state_provider.name(),
+                query_provider.name()
+            );
         }
 
-        Ok(Self {
+        Self {
             state_sessions,
             query_sessions,
             next_state_idx: AtomicUsize::new(0),
             next_query_idx: AtomicUsize::new(0),
             cache_manager,
-            active_provider,
-        })
+            active_provider: state_provider,
+        }
     }
 
     /// 構築済みのセッションからエンジンインスタンスを生成する。
@@ -850,34 +1256,14 @@ impl DualSessionEngine {
     ///
     /// ロックされていない空きセッションを優先探索し、全セッションが使用中の場合はブロック待機する。
     fn acquire_query_session(&self) -> Result<std::sync::MutexGuard<'_, Session>> {
-        let pool_len = self.query_sessions.len();
-        let start_idx = self.next_query_idx.fetch_add(1, Ordering::Relaxed) % pool_len;
-        for offset in 0..pool_len {
-            let idx = (start_idx + offset) % pool_len;
-            if let Ok(guard) = self.query_sessions[idx].try_lock() {
-                return Ok(guard);
-            }
-        }
-        self.query_sessions[start_idx].lock().map_err(|e| {
-            RuntimeError::ModelContractViolation(format!("Query セッションロック獲得失敗: {e}。"))
-        })
+        acquire_pooled_session(&self.query_sessions, &self.next_query_idx, "Query")
     }
 
     /// セッションプールから利用可能な `State` セッションを取得する。
     ///
     /// ロックされていない空きセッションを優先探索し、全セッションが使用中の場合はブロック待機する。
     fn acquire_state_session(&self) -> Result<std::sync::MutexGuard<'_, Session>> {
-        let pool_len = self.state_sessions.len();
-        let start_idx = self.next_state_idx.fetch_add(1, Ordering::Relaxed) % pool_len;
-        for offset in 0..pool_len {
-            let idx = (start_idx + offset) % pool_len;
-            if let Ok(guard) = self.state_sessions[idx].try_lock() {
-                return Ok(guard);
-            }
-        }
-        self.state_sessions[start_idx].lock().map_err(|e| {
-            RuntimeError::ModelContractViolation(format!("State セッションロック獲得失敗: {e}。"))
-        })
+        acquire_pooled_session(&self.state_sessions, &self.next_state_idx, "State")
     }
 
     /// 保持しているキャッシュマネージャーへの参照を取得する。
@@ -892,6 +1278,10 @@ impl DualSessionEngine {
 
     /// `State` をエンコードしてキャッシュへ格納し、キャッシュエントリを返す。
     ///
+    /// キャッシュキーは `state_text` 全体から [`StateCacheManager::compute_key`] で算出する。
+    /// 検索側が `state_text` と異なる文字列 (基準時刻メタデータ除外後の本文等) からキーを算出している場合は、
+    /// キーの不一致を避けるため [`Self::encode_and_cache_state_with_key`] を使用する。
+    ///
     /// 既にキャッシュに存在する場合は推論を省略し、即座にキャッシュエントリを返す。
     ///
     /// # 引数
@@ -899,6 +1289,10 @@ impl DualSessionEngine {
     /// - `input_ids`: トークンID列 (`[batch_size, seq_len]`)。
     /// - `attention_mask`: アテンションマスク列 (`[batch_size, seq_len]`)。
     /// - `dims`: `[batch_size, seq_len]` の次元配列。
+    ///
+    /// # エラー
+    /// - `dims[0] != 1` またはモデル出力のバッチサイズが 1 でない場合は [`RuntimeError::ModelContractViolation`] を返す。
+    /// - `input_ids` や `attention_mask` の長さが `dims` と一致しない場合、または出力テンソルに非有限値 (`NaN` / `Inf`) が含まれる場合は [`RuntimeError::InvalidTensorData`] を返す。
     pub fn encode_and_cache_state(
         &self,
         state_text: &str,
@@ -907,11 +1301,44 @@ impl DualSessionEngine {
         dims: [usize; 2],
     ) -> Result<Arc<CachedStateFeatures>> {
         let key = StateCacheManager::compute_key(state_text);
+        self.encode_and_cache_state_with_key(key, state_text, input_ids, attention_mask, dims)
+    }
+
+    /// 呼び出し側で算出済みのキャッシュキーを用いて `State` をエンコードし、キャッシュへ格納する。
+    ///
+    /// キーの算出対象と保存テキストを分離できる。
+    /// 例えば検索キーを基準時刻メタデータ除外後の本文から算出しつつ、
+    /// メタデータ付きの全文をエンコード対象 (保存テキスト) とする場合に用いる。
+    /// 既にキャッシュに存在する場合は推論を省略し、即座にキャッシュエントリを返す。
+    ///
+    /// # 引数
+    /// - `key`: 検索側と同一の手順で算出済みのキャッシュキー。
+    /// - `state_text`: エンコード対象としてキャッシュエントリに保存する `State` テキスト。
+    /// - `input_ids`: トークンID列 (`[batch_size, seq_len]`)。
+    /// - `attention_mask`: アテンションマスク列 (`[batch_size, seq_len]`)。
+    /// - `dims`: `[batch_size, seq_len]` の次元配列。
+    ///
+    /// # エラー
+    /// [`Self::encode_and_cache_state`] と同一。
+    pub fn encode_and_cache_state_with_key(
+        &self,
+        key: StateHash,
+        state_text: &str,
+        input_ids: &[i64],
+        attention_mask: &[i64],
+        dims: [usize; 2],
+    ) -> Result<Arc<CachedStateFeatures>> {
         if let Some(cached) = self.cache_manager.get(key) {
             return Ok(cached);
         }
 
         let [batch_size, seq_len] = dims;
+        if batch_size != 1 {
+            return Err(RuntimeError::ModelContractViolation(format!(
+                "Stateエンコードのバッチサイズは 1 である必要があります: batch_size={batch_size}。"
+            )));
+        }
+
         if input_ids.len() != batch_size * seq_len {
             return Err(RuntimeError::InvalidTensorData(format!(
                 "input_ids 長さ ({}) が期待値 ({batch_size} * {seq_len} = {}) と一致しません。",
@@ -958,6 +1385,22 @@ impl DualSessionEngine {
             .try_extract_tensor::<f32>()
             .map_err(RuntimeError::Ort)?;
         let shape_vec: Vec<usize> = shape.iter().map(|&x| x as usize).collect();
+        if shape_vec.len() != 3 {
+            return Err(RuntimeError::ModelContractViolation(format!(
+                "State特徴量は3次元テンソルである必要があります: {shape_vec:?}。"
+            )));
+        }
+        if shape_vec[0] != 1 {
+            return Err(RuntimeError::ModelContractViolation(format!(
+                "Stateモデルの出力テンソルは batch_size == 1 である必要があります: shape={shape_vec:?}。"
+            )));
+        }
+
+        if let Some(&val) = flat_data.iter().find(|v| !v.is_finite()) {
+            return Err(RuntimeError::InvalidTensorData(format!(
+                "State特徴量テンソルに非有限値 (NaN または Inf) が検出されました: {val}。"
+            )));
+        }
 
         let compression = self.cache_manager.compression_mode();
         let state_text_owned = Some(state_text.to_string());
@@ -971,7 +1414,7 @@ impl DualSessionEngine {
                 byte_size,
                 attention_mask.to_vec(),
                 state_text_owned,
-            ))
+            )?)
         } else {
             Arc::new(CachedStateFeatures::new_compressed_with_text(
                 key,
@@ -1068,14 +1511,8 @@ impl DualSessionEngine {
             )));
         }
 
-        // 2. `op_indices` の範囲外検証（クエリ系列長基準、パディング-1は許容）。
-        for (i, &idx) in op_indices.iter().enumerate() {
-            if idx != -1 && (idx < 0 || idx >= query_seq_len as i64) {
-                return Err(RuntimeError::InvalidTensorData(format!(
-                    "op_indices[{i}] = {idx} が有効範囲 (-1 または 0..{query_seq_len}) の範囲外です。"
-                )));
-            }
-        }
+        // 2. `op_indices` の範囲外検証（クエリ系列長基準、パディング -1 は許容）。
+        crate::engine::session::validate_op_indices(op_indices, query_seq_len)?;
 
         let mut session = self.acquire_query_session()?;
 
@@ -1228,7 +1665,6 @@ impl DualSessionEngine {
 
         let effective_chunk_size = chunk_size.max(1).min(max_safe_chunk);
         let mut answers = indexmap::IndexMap::with_capacity(questions.len());
-        let pad_id = tokenizer.pad_token_id().unwrap_or(0) as i64;
 
         let mut tokenized_items = Vec::with_capacity(questions.len());
         for (qid, q) in questions {
@@ -1236,43 +1672,14 @@ impl DualSessionEngine {
             tokenized_items.push((qid, q, t));
         }
 
+        let effective_state_text = cached_state.resolve_state_text(state_text);
         let mut scratch_probs = Vec::new();
         let mut reusable_state_val: Option<(usize, Arc<Value>)> = None;
 
         for chunk in tokenized_items.chunks(effective_chunk_size) {
             let chunk_len = chunk.len();
-            let max_q_len = chunk
-                .iter()
-                .map(|(_, _, t)| t.input_ids.len())
-                .max()
-                .unwrap_or(1);
-            let max_opts = chunk
-                .iter()
-                .map(|(_, _, t)| t.op_indices.len())
-                .max()
-                .unwrap_or(1);
-
-            let mut batch_query_ids = vec![pad_id; chunk_len * max_q_len];
-            let mut batch_query_mask = vec![0i64; chunk_len * max_q_len];
-            let mut batch_op_indices = vec![-1i64; chunk_len * max_opts];
+            let packed = tokenizer.pack_tokenized_questions(chunk.iter().map(|(_, _, t)| t))?;
             let batch_state_mask = cached_state.state_mask_for_batch(chunk_len);
-
-            for (i, (_, _, t)) in chunk.iter().enumerate() {
-                let q_len = t.input_ids.len();
-                let q_start = i * max_q_len;
-                batch_query_ids[q_start..q_start + q_len].copy_from_slice(&t.input_ids);
-                batch_query_mask[q_start..q_start + q_len].copy_from_slice(&t.attention_mask);
-
-                let opt_len = t.op_indices.len();
-                let opt_start = i * max_opts;
-                batch_op_indices[opt_start..opt_start + opt_len].copy_from_slice(&t.op_indices);
-            }
-
-            let query_dims = ModelInputDimensions {
-                batch_size: chunk_len,
-                sequence_length: max_q_len,
-                num_options: max_opts,
-            };
 
             let state_val = match &reusable_state_val {
                 Some((len, val)) if *len == chunk_len => Arc::clone(val),
@@ -1287,10 +1694,10 @@ impl DualSessionEngine {
                 state_val.as_ref(),
                 state_seq_len,
                 &batch_state_mask,
-                &batch_query_ids,
-                &batch_query_mask,
-                &batch_op_indices,
-                query_dims,
+                &packed.input_ids,
+                &packed.attention_mask,
+                &packed.op_indices,
+                packed.dims,
             )?;
 
             for (i, (qid, q, t)) in chunk.iter().enumerate() {
@@ -1301,27 +1708,15 @@ impl DualSessionEngine {
                     scratch_probs.resize(k_i, 0.0);
                 }
 
-                let mut answer = evaluate_question_with_buf(
+                let answer = evaluate_and_gate_answer_with_buf(
                     q,
                     sample_logits,
-                    calib_config,
                     &mut scratch_probs[..k_i],
-                )?;
-
-                let energy = calculate_choice_energy(q, sample_logits, calib_config);
-                let effective_state_text = match state_text {
-                    Some(s) if !s.trim().is_empty() => Some(s),
-                    _ => cached_state.state_text.as_deref(),
-                };
-                apply_gating_to_answer_with_energy(
-                    &mut answer,
-                    energy,
                     effective_state_text,
                     Some(qid.as_str()),
-                    Some(q),
                     gating_config,
                     calib_config,
-                );
+                )?;
 
                 answers.insert((*qid).clone(), answer);
             }
@@ -1402,31 +1797,84 @@ impl DualSessionEngine {
     ) -> Result<Answer> {
         let tokenized = tokenizer.encode_query(question)?;
         let logits = self.forward_query_raw(cached_state, &tokenized)?;
-        let mut answer =
-            evaluate_question(question, &logits, calib_config).map_err(RuntimeError::Core)?;
-
-        let energy = calculate_choice_energy(question, &logits, calib_config);
-        let effective_state_text = match state_text {
-            Some(s) if !s.trim().is_empty() => Some(s),
-            _ => cached_state.state_text.as_deref(),
-        };
-        apply_gating_to_answer_with_energy(
-            &mut answer,
-            energy,
+        let effective_state_text = cached_state.resolve_state_text(state_text);
+        evaluate_and_gate_answer(
+            question,
+            &logits,
             effective_state_text,
             None,
-            Some(question),
             None,
             calib_config,
-        );
-
-        Ok(answer)
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_cache_compression_mode_from_str_accepts_values_case_insensitively() {
+        for (raw, expected) in [
+            ("none", CacheCompressionMode::None),
+            ("fp32", CacheCompressionMode::None),
+            ("FP16", CacheCompressionMode::Fp16),
+            ("Int8", CacheCompressionMode::Int8Symmetric),
+        ] {
+            assert_eq!(raw.parse::<CacheCompressionMode>(), Ok(expected), "{raw}");
+        }
+    }
+
+    #[test]
+    fn test_cache_compression_mode_from_str_rejects_invalid() {
+        assert_eq!(
+            "fp61".parse::<CacheCompressionMode>(),
+            Err(UnknownCacheCompressionModeError("fp61".to_string()))
+        );
+        assert!("".parse::<CacheCompressionMode>().is_err());
+    }
+
+    #[test]
+    fn test_state_hash_formatting_and_parsing() {
+        let raw_val: u64 = 0x0123_4567_89ab_cdef;
+        let hash = StateHash::from_raw(raw_val);
+
+        assert_eq!(hash.as_u64(), raw_val);
+        assert_eq!(hash.into_inner(), raw_val);
+        assert_eq!(StateHash::from(raw_val), hash);
+        assert_eq!(u64::from(hash), raw_val);
+
+        // Display (16桁ゼロ埋め小文字16進)
+        assert_eq!(hash.to_string(), "0123456789abcdef");
+        assert_eq!(format!("{hash}"), "0123456789abcdef");
+
+        // LowerHex / UpperHex
+        assert_eq!(format!("{hash:x}"), "123456789abcdef");
+        assert_eq!(format!("{hash:016x}"), "0123456789abcdef");
+        assert_eq!(format!("{hash:X}"), "123456789ABCDEF");
+        assert_eq!(format!("{hash:016X}"), "0123456789ABCDEF");
+
+        // FromStr パース
+        let parsed: StateHash = "0123456789abcdef".parse().expect("パースに成功。");
+        assert_eq!(parsed, hash);
+
+        let parsed_with_prefix: StateHash = "0x0123456789abcdef"
+            .parse()
+            .expect("0xプレフィックス付きパースに成功。");
+        assert_eq!(parsed_with_prefix, hash);
+
+        let parsed_upper: StateHash = "0X0123456789ABCDEF"
+            .parse()
+            .expect("0Xプレフィックス付き大文字パースに成功。");
+        assert_eq!(parsed_upper, hash);
+
+        let parsed_trimmed: StateHash = "   0x0123456789abcdef  "
+            .parse()
+            .expect("トリム付きパースに成功。");
+        assert_eq!(parsed_trimmed, hash);
+
+        assert!("invalid_hex_string".parse::<StateHash>().is_err());
+    }
 
     #[test]
     fn test_xxh3_key_computation_deterministic() {
@@ -1440,7 +1888,22 @@ mod tests {
 
         assert_eq!(key1, key2);
         assert_ne!(key1, key3);
-        assert_ne!(key1, 0);
+        assert_ne!(key1, StateHash(0));
+    }
+
+    #[test]
+    fn test_compute_key_unicode_nfc_normalization() {
+        // NFC 形式（結合済み文字）と NFD 形式（基底文字 + 結合用濁点）の等価性検証。
+        let nfc_text = "がっこう";
+        let nfd_text = "か\u{3099}っこう";
+
+        assert_ne!(nfc_text.as_bytes(), nfd_text.as_bytes());
+
+        let key_nfc = StateCacheManager::compute_key(nfc_text);
+        let key_nfd = StateCacheManager::compute_key(nfd_text);
+
+        assert_eq!(key_nfc, key_nfd);
+        assert_ne!(key_nfc, StateHash(0));
     }
 
     #[test]
@@ -1462,13 +1925,122 @@ mod tests {
     }
 
     #[test]
+    fn test_aligned_buffer64_empty() {
+        let mut buf = AlignedBuffer64::<f32>::with_capacity_zeroed(0);
+        assert_eq!(buf.len(), 0);
+        assert!(buf.is_empty());
+        assert!(buf.is_aligned_64());
+        assert!(is_aligned_64(buf.as_ptr()));
+        assert!(is_aligned_64(buf.as_mut_ptr()));
+        assert_eq!(&buf[..], &[] as &[f32]);
+
+        let empty_slice: [f32; 0] = [];
+        let buf_from_empty = AlignedBuffer64::from_slice(&empty_slice);
+        assert_eq!(buf_from_empty.len(), 0);
+        assert!(buf_from_empty.is_empty());
+        assert!(buf_from_empty.is_aligned_64());
+        assert!(is_aligned_64(buf_from_empty.as_ptr()));
+
+        // 64バイト超のアライメント要件を持つ型でも、型のアライメントと 64B 境界の双方を満たすこと
+        #[repr(align(128))]
+        #[derive(Clone, Copy)]
+        struct OverAligned([u8; 128]);
+        let over_buf = AlignedBuffer64::<OverAligned>::with_capacity_zeroed(0);
+        assert!(over_buf.is_aligned_64());
+        assert_eq!((over_buf.as_ptr() as usize) % 128, 0);
+        let over_buf_nonempty = AlignedBuffer64::<OverAligned>::with_capacity_zeroed(1);
+        assert!(over_buf_nonempty.is_aligned_64());
+        assert_eq!((over_buf_nonempty.as_ptr() as usize) % 128, 0);
+        assert_eq!(over_buf_nonempty[0].0[0], 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "ZST はサポートされていません。")]
+    fn test_aligned_buffer64_zst_panic() {
+        let _ = AlignedBuffer64::<()>::with_capacity_zeroed(1);
+    }
+
+    #[test]
+    #[should_panic(expected = "メモリ確保サイズがオーバーフローしました")]
+    fn test_aligned_buffer64_overflow_panic() {
+        let _ = AlignedBuffer64::<f32>::with_capacity_zeroed(usize::MAX);
+    }
+
+    #[test]
+    fn test_aligned_buffer64_try_with_capacity_zeroed() {
+        // 正常系
+        let buf = AlignedBuffer64::<f32>::try_with_capacity_zeroed(128);
+        assert!(buf.is_ok());
+        let buf = buf.unwrap();
+        assert_eq!(buf.len(), 128);
+        assert!(buf.is_aligned_64());
+
+        // 空バッファ
+        let empty_buf = AlignedBuffer64::<f32>::try_with_capacity_zeroed(0);
+        assert!(empty_buf.is_ok());
+        assert_eq!(empty_buf.unwrap().len(), 0);
+
+        // ZST
+        let zst_res = AlignedBuffer64::<()>::try_with_capacity_zeroed(1);
+        assert!(matches!(zst_res, Err(RuntimeError::InvalidTensorData(_))));
+
+        // 乗算オーバーフロー
+        let overflow_res = AlignedBuffer64::<f32>::try_with_capacity_zeroed(usize::MAX);
+        assert!(matches!(
+            overflow_res,
+            Err(RuntimeError::InvalidTensorData(_))
+        ));
+
+        // レイアウト作成失敗(isize::MAX 超過)
+        let layout_err_res =
+            AlignedBuffer64::<u8>::try_with_capacity_zeroed(isize::MAX as usize + 1);
+        assert!(matches!(
+            layout_err_res,
+            Err(RuntimeError::InvalidTensorData(_))
+        ));
+    }
+
+    #[test]
+    fn test_aligned_buffer64_slice_traits() {
+        fn sum_as_ref(buf: impl AsRef<[f32]>) -> f32 {
+            buf.as_ref().iter().sum()
+        }
+        fn scale_as_mut(mut buf: impl AsMut<[f32]>, factor: f32) {
+            for v in buf.as_mut() {
+                *v *= factor;
+            }
+        }
+        fn sum_borrow(buf: &impl Borrow<[f32]>) -> f32 {
+            buf.borrow().iter().sum()
+        }
+        fn add_borrow_mut(buf: &mut impl BorrowMut<[f32]>, delta: f32) {
+            for v in buf.borrow_mut() {
+                *v += delta;
+            }
+        }
+
+        let mut buf = AlignedBuffer64::from_slice(&[1.0f32, 2.0, 3.0]);
+        assert!((sum_as_ref(&buf) - 6.0).abs() < 1e-6);
+        assert!((sum_borrow(&buf) - 6.0).abs() < 1e-6);
+
+        scale_as_mut(&mut buf, 2.0);
+        assert_eq!(buf.as_ref(), &[2.0, 4.0, 6.0]);
+
+        add_borrow_mut(&mut buf, 1.0);
+        assert_eq!(
+            <AlignedBuffer64<f32> as Borrow<[f32]>>::borrow(&buf),
+            &[3.0, 5.0, 7.0]
+        );
+    }
+
+    #[test]
     fn test_fp16_compression_roundtrip_precision() {
         let original: Vec<f32> = (0..1000).map(|i| (i as f32) * 0.005 - 2.5).collect();
         let compressed = compress_f32_to_fp16(&original);
         assert_eq!(compressed.len(), original.len());
 
         let mut restored = vec![0.0f32; original.len()];
-        decompress_fp16_to_f32(&compressed, &mut restored);
+        decompress_fp16_to_f32(&compressed, &mut restored).expect("展開に成功。");
 
         let mut max_err = 0.0f32;
         for (&orig, &rest) in original.iter().zip(restored.iter()) {
@@ -1483,24 +2055,46 @@ mod tests {
     }
 
     #[test]
+    fn test_fp16_decompression_errors() {
+        let original: Vec<f32> = vec![1.0, 2.0, 3.0, 4.0];
+        let compressed = compress_f32_to_fp16(&original);
+
+        // 展開先バッファ長が不足している場合
+        let mut short_dst = vec![0.0f32; 3];
+        assert!(
+            decompress_fp16_to_f32(&compressed, &mut short_dst).is_err(),
+            "展開先サイズ不足によるエラー返却を確認。"
+        );
+
+        // 展開先バッファ長が超過している場合
+        let mut long_dst = vec![0.0f32; 5];
+        assert!(
+            decompress_fp16_to_f32(&compressed, &mut long_dst).is_err(),
+            "展開先サイズ超過によるエラー返却を確認。"
+        );
+    }
+
+    #[test]
     fn test_int8_symmetric_compression_roundtrip() {
-        let hidden_size = 64;
+        let hidden_size = NonZeroUsize::new(64).unwrap();
         let num_tokens = 4;
-        let mut original = Vec::with_capacity(num_tokens * hidden_size);
+        let mut original = Vec::with_capacity(num_tokens * hidden_size.get());
 
         for t in 0..num_tokens {
             let scale = (t + 1) as f32 * 0.8;
-            for i in 0..hidden_size {
-                original.push(((i as f32) / (hidden_size as f32) - 0.5) * scale);
+            for i in 0..hidden_size.get() {
+                original.push(((i as f32) / (hidden_size.get() as f32) - 0.5) * scale);
             }
         }
 
-        let (quantized, scales) = compress_f32_to_int8_symmetric(&original, hidden_size);
+        let (quantized, scales) =
+            compress_f32_to_int8_symmetric(&original, hidden_size).expect("圧縮に成功。");
         assert_eq!(quantized.len(), original.len());
         assert_eq!(scales.len(), num_tokens);
 
         let mut restored = vec![0.0f32; original.len()];
-        decompress_int8_symmetric_to_f32(&quantized, &scales, hidden_size, &mut restored);
+        decompress_int8_symmetric_to_f32(&quantized, &scales, hidden_size, &mut restored)
+            .expect("展開に成功。");
 
         let mut max_err = 0.0f32;
         for (&orig, &rest) in original.iter().zip(restored.iter()) {
@@ -1512,6 +2106,40 @@ mod tests {
 
         // `INT8` 対称量子化の量子化ステップ幅は `scale / 127`。最大誤差が 0.05 未満であることを確認。
         assert!(max_err < 0.05, "INT8 誤差が大きすぎます: {max_err}");
+    }
+
+    #[test]
+    fn test_int8_symmetric_compression_errors() {
+        let hidden_size = NonZeroUsize::new(4).unwrap();
+        let invalid_len_src = vec![1.0f32; 7]; // 4の倍数ではない。
+        let result = compress_f32_to_int8_symmetric(&invalid_len_src, hidden_size);
+        assert!(result.is_err(), "倍数不一致によるエラー返却を確認。");
+
+        let valid_src = vec![1.0f32; 8];
+        let (quantized, scales) =
+            compress_f32_to_int8_symmetric(&valid_src, hidden_size).expect("圧縮に成功。");
+
+        // 展開元と展開先の要素数不一致。
+        let mut short_dst = vec![0.0f32; 6];
+        assert!(
+            decompress_int8_symmetric_to_f32(&quantized, &scales, hidden_size, &mut short_dst)
+                .is_err(),
+            "展開先サイズ不一致によるエラー返却を確認。"
+        );
+
+        // スケール数不一致。
+        let mut valid_dst = vec![0.0f32; 8];
+        let invalid_scales = vec![1.0f32; 1]; // 期待は 2。
+        assert!(
+            decompress_int8_symmetric_to_f32(
+                &quantized,
+                &invalid_scales,
+                hidden_size,
+                &mut valid_dst
+            )
+            .is_err(),
+            "スケール数不一致によるエラー返却を確認。"
+        );
     }
 
     #[test]
@@ -1621,7 +2249,8 @@ mod tests {
             raw_val.into(),
             raw_data.len() * std::mem::size_of::<f32>(),
             custom_state_mask,
-        );
+        )
+        .expect("Raw キャッシュエントリの作成に成功すること。");
 
         let raw_b2 = raw_features
             .as_ort_value_for_batch(2)
@@ -1636,5 +2265,372 @@ mod tests {
 
         // バッチサイズ 0 の不正指定時にエラーとなるゼロガードを検証。
         assert!(features.as_ort_value_for_batch(0).is_err());
+    }
+
+    #[test]
+    fn test_as_ort_value_for_batch_rejects_multi_batch_and_invalid_shapes_without_panic() {
+        let key = StateCacheManager::compute_key("multi-batch-guard-test");
+        let seq_len = 4;
+        let hidden_size = 8;
+        let batch_size = 2;
+        let shape = vec![batch_size, seq_len, hidden_size];
+        let raw_data: Vec<f32> = (0..batch_size * seq_len * hidden_size)
+            .map(|i| i as f32)
+            .collect();
+        let mask = vec![1i64; batch_size * seq_len];
+
+        // 1. コンストラクタ時点で batch_size != 1 の不正エントリが ModelContractViolation で拒絶されることの検証。
+        for mode in [
+            CacheCompressionMode::None,
+            CacheCompressionMode::Fp16,
+            CacheCompressionMode::Int8Symmetric,
+        ] {
+            let err = CachedStateFeatures::new_compressed(
+                key,
+                shape.clone(),
+                &raw_data,
+                mode,
+                mask.clone(),
+            )
+            .expect_err("batch_size != 1 のエントリ構築は拒絶される必要があります。");
+            assert!(
+                matches!(err, RuntimeError::ModelContractViolation(_)),
+                "ModelContractViolation が返る必要があります: mode={mode:?}, err={err:?}"
+            );
+        }
+
+        // batch_size == 0 も ModelContractViolation を返すこと。
+        let zero_batch_val =
+            Value::from_array((vec![0usize, seq_len, hidden_size], Vec::<f32>::new()))
+                .expect("空バッチ Value の作成に成功すること。");
+        let zero_batch_err = CachedStateFeatures::new_raw(
+            key,
+            vec![0, seq_len, hidden_size],
+            zero_batch_val.into(),
+            0,
+            vec![],
+        )
+        .expect_err("batch_size == 0 のキャッシュエントリ作成は拒絶される必要があります。");
+        assert!(matches!(
+            zero_batch_err,
+            RuntimeError::ModelContractViolation(_)
+        ));
+
+        // 3次元以外の形状 (空形状・2次元) も ModelContractViolation を返すこと。
+        let empty_shape_val = Value::from_array((
+            vec![1usize, seq_len, hidden_size],
+            vec![0.0f32; seq_len * hidden_size],
+        ))
+        .expect("Value の作成に成功すること。");
+        let empty_shape_err =
+            CachedStateFeatures::new_raw(key, vec![], empty_shape_val.into(), 0, vec![])
+                .expect_err("空形状キャッシュエントリの作成は拒絶される必要があります。");
+        assert!(matches!(
+            empty_shape_err,
+            RuntimeError::ModelContractViolation(_)
+        ));
+
+        // 2. 万一の不正内部状態に対する as_ort_value_for_batch の多層防御ガードの検証。
+        let dummy_val = Value::from_array((
+            vec![2usize, seq_len, hidden_size],
+            vec![0.0f32; 2 * seq_len * hidden_size],
+        ))
+        .expect("Value の作成に成功すること。");
+        let corrupt_features = CachedStateFeatures {
+            hash_key: key,
+            shape: vec![2, seq_len, hidden_size],
+            payload: CachedTensorPayload::Raw(Arc::new(dummy_val.into())),
+            byte_size: 2 * seq_len * hidden_size * std::mem::size_of::<f32>(),
+            state_mask: vec![1i64; 2 * seq_len],
+            state_text: None,
+        };
+        assert!(matches!(
+            corrupt_features.as_ort_value_for_batch(1),
+            Err(RuntimeError::ModelContractViolation(_))
+        ));
+
+        // 次元長 0 (seq_len == 0 / hidden_size == 0) は chunks_exact_mut(0) でパニックせず InvalidTensorData を返すこと。
+        let zero_seq_val = Value::from_array((vec![1usize, 0, hidden_size], Vec::<f32>::new()))
+            .expect("Value の作成に成功すること。");
+        let zero_seq_features = CachedStateFeatures::new_raw(
+            key,
+            vec![1, 0, hidden_size],
+            zero_seq_val.into(),
+            0,
+            vec![],
+        )
+        .expect("ゼロ系列長キャッシュエントリの作成に成功すること。");
+        assert!(matches!(
+            zero_seq_features.as_ort_value_for_batch(2),
+            Err(RuntimeError::InvalidTensorData(_))
+        ));
+
+        // shape と実ペイロード長が不一致の場合も copy_from_slice でパニックせず InvalidTensorData を返すこと。
+        let mismatched_val =
+            Value::from_array((vec![1usize, 2, hidden_size], vec![1.0f32; 2 * hidden_size]))
+                .expect("Value の作成に成功すること。");
+        let mismatched_features = CachedStateFeatures::new_raw(
+            key,
+            vec![1, seq_len, hidden_size],
+            mismatched_val.into(),
+            2 * hidden_size * std::mem::size_of::<f32>(),
+            vec![1; seq_len],
+        )
+        .expect("データ長不一致キャッシュエントリの作成に成功すること。");
+        assert!(matches!(
+            mismatched_features.as_ort_value_for_batch(2),
+            Err(RuntimeError::InvalidTensorData(_))
+        ));
+    }
+
+    #[test]
+    fn test_cached_state_features_validates_state_mask_length() {
+        let key = StateCacheManager::compute_key("state-mask-len-validation-test");
+        let seq_len = 4;
+        let hidden_size = 8;
+        let shape = vec![1, seq_len, hidden_size];
+        let raw_data: Vec<f32> = vec![0.5f32; seq_len * hidden_size];
+
+        // 1. 要素数不足の state_mask 指定時に InvalidTensorData が返ること。
+        let short_mask = vec![1i64; seq_len - 1];
+        let val1 = Value::from_array((shape.clone(), raw_data.clone()))
+            .expect("Value の作成に成功すること。");
+        let raw_short_err = CachedStateFeatures::new_raw(
+            key,
+            shape.clone(),
+            val1.into(),
+            raw_data.len() * std::mem::size_of::<f32>(),
+            short_mask.clone(),
+        );
+        assert!(matches!(
+            raw_short_err,
+            Err(RuntimeError::InvalidTensorData(_))
+        ));
+
+        let comp_short_err = CachedStateFeatures::new_compressed(
+            key,
+            shape.clone(),
+            &raw_data,
+            CacheCompressionMode::Fp16,
+            short_mask,
+        );
+        assert!(matches!(
+            comp_short_err,
+            Err(RuntimeError::InvalidTensorData(_))
+        ));
+
+        // 2. 要素数超過の state_mask 指定時に InvalidTensorData が返ること。
+        let long_mask = vec![1i64; seq_len + 1];
+        let val2 = Value::from_array((shape.clone(), raw_data.clone()))
+            .expect("Value の作成に成功すること。");
+        let raw_long_err = CachedStateFeatures::new_raw(
+            key,
+            shape.clone(),
+            val2.into(),
+            raw_data.len() * std::mem::size_of::<f32>(),
+            long_mask.clone(),
+        );
+        assert!(matches!(
+            raw_long_err,
+            Err(RuntimeError::InvalidTensorData(_))
+        ));
+
+        let comp_long_err = CachedStateFeatures::new_compressed(
+            key,
+            shape.clone(),
+            &raw_data,
+            CacheCompressionMode::Int8Symmetric,
+            long_mask,
+        );
+        assert!(matches!(
+            comp_long_err,
+            Err(RuntimeError::InvalidTensorData(_))
+        ));
+
+        // 3. 空の state_mask 指定時は全トークン有効 (1i64) で自動補完されること。
+        let val3 = Value::from_array((shape.clone(), raw_data.clone()))
+            .expect("Value の作成に成功すること。");
+        let raw_empty_mask = CachedStateFeatures::new_raw(
+            key,
+            shape.clone(),
+            val3.into(),
+            raw_data.len() * std::mem::size_of::<f32>(),
+            vec![],
+        )
+        .expect("空マスク時は自動補完されて成功すること。");
+        assert_eq!(raw_empty_mask.state_mask, vec![1i64; seq_len]);
+
+        let comp_empty_mask = CachedStateFeatures::new_compressed(
+            key,
+            shape.clone(),
+            &raw_data,
+            CacheCompressionMode::None,
+            vec![],
+        )
+        .expect("空マスク時は自動補完されて成功すること。");
+        assert_eq!(comp_empty_mask.state_mask, vec![1i64; seq_len]);
+
+        // 4. 正しい要素数のマスク(パディング 0 含む)がそのまま保持されること。
+        let valid_mask = vec![1i64, 1, 0, 0];
+        let val4 = Value::from_array((shape.clone(), raw_data.clone()))
+            .expect("Value の作成に成功すること。");
+        let raw_valid = CachedStateFeatures::new_raw(
+            key,
+            shape.clone(),
+            val4.into(),
+            raw_data.len() * std::mem::size_of::<f32>(),
+            valid_mask.clone(),
+        )
+        .expect("正常マスク時は成功すること。");
+        assert_eq!(raw_valid.state_mask, valid_mask);
+        assert_eq!(
+            raw_valid.state_mask_for_batch(2),
+            vec![1, 1, 0, 0, 1, 1, 0, 0]
+        );
+    }
+
+    #[test]
+    fn test_cached_state_features_validates_raw_slice_length() {
+        let key = StateCacheManager::compute_key("raw-slice-len-validation-test");
+        let seq_len = 4;
+        let hidden_size = 8;
+        let shape = vec![1, seq_len, hidden_size];
+        let total_elements = seq_len * hidden_size;
+
+        // 1. スライス長不足時に各モードでパニックせず InvalidTensorData が返ること。
+        let short_data: Vec<f32> = vec![0.5f32; total_elements - 1];
+        for mode in [
+            CacheCompressionMode::None,
+            CacheCompressionMode::Fp16,
+            CacheCompressionMode::Int8Symmetric,
+        ] {
+            let res =
+                CachedStateFeatures::new_compressed(key, shape.clone(), &short_data, mode, vec![]);
+            assert!(
+                matches!(res, Err(RuntimeError::InvalidTensorData(_))),
+                "{mode:?} モードでスライス長不足時に InvalidTensorData が返る必要があります。"
+            );
+        }
+
+        // 2. スライス長超過時に各モードでパニックせず InvalidTensorData が返ること。
+        let long_data: Vec<f32> = vec![0.5f32; total_elements + 1];
+        for mode in [
+            CacheCompressionMode::None,
+            CacheCompressionMode::Fp16,
+            CacheCompressionMode::Int8Symmetric,
+        ] {
+            let res =
+                CachedStateFeatures::new_compressed(key, shape.clone(), &long_data, mode, vec![]);
+            assert!(
+                matches!(res, Err(RuntimeError::InvalidTensorData(_))),
+                "{mode:?} モードでスライス長超過時に InvalidTensorData が返る必要があります。"
+            );
+        }
+
+        // 3. shape が 3 次元でない場合は ModelContractViolation が返ること。
+        let valid_data: Vec<f32> = vec![0.5f32; total_elements];
+        let invalid_shapes = vec![
+            vec![seq_len, hidden_size],
+            vec![1, 1, seq_len, hidden_size],
+            vec![],
+        ];
+        for invalid_shape in invalid_shapes {
+            let res = CachedStateFeatures::new_compressed(
+                key,
+                invalid_shape,
+                &valid_data,
+                CacheCompressionMode::None,
+                vec![],
+            );
+            assert!(
+                matches!(res, Err(RuntimeError::ModelContractViolation(_))),
+                "3次元以外の形状では ModelContractViolation が返る必要があります。"
+            );
+        }
+
+        // 4. Int8Symmetric で hidden_size == 0 の場合は InvalidTensorData が返ること。
+        let zero_hidden_shape = vec![1, 4, 0];
+        let zero_data: Vec<f32> = vec![];
+        let res = CachedStateFeatures::new_compressed(
+            key,
+            zero_hidden_shape,
+            &zero_data,
+            CacheCompressionMode::Int8Symmetric,
+            vec![],
+        );
+        assert!(matches!(res, Err(RuntimeError::InvalidTensorData(_))));
+    }
+
+    #[test]
+    fn test_as_ort_value_rejects_corrupted_payloads_without_panic() {
+        let key = StateCacheManager::compute_key("as-ort-value-corrupted-test");
+        let seq_len = 4;
+        let hidden_size = 8;
+        let shape = vec![1, seq_len, hidden_size];
+        let expected_len = seq_len * hidden_size;
+
+        // 1. FP16 ペイロードの長さ不一致時にパニックせず InvalidTensorData が返ること。
+        let corrupt_fp16 = CachedStateFeatures {
+            hash_key: key,
+            shape: shape.clone(),
+            payload: CachedTensorPayload::Fp16(Arc::new(vec![f16::ZERO; expected_len - 1])),
+            byte_size: (expected_len - 1) * std::mem::size_of::<f16>(),
+            state_mask: vec![1i64; seq_len],
+            state_text: None,
+        };
+        assert!(matches!(
+            corrupt_fp16.as_ort_value(),
+            Err(RuntimeError::InvalidTensorData(_))
+        ));
+
+        // 2. Raw ペイロードの長さ不一致時にパニックせず InvalidTensorData が返ること。
+        let corrupt_raw_val = Value::from_array((
+            vec![1usize, seq_len, hidden_size - 1],
+            vec![0.0f32; seq_len * (hidden_size - 1)],
+        ))
+        .expect("Value の作成に成功すること。");
+        let corrupt_raw = CachedStateFeatures {
+            hash_key: key,
+            shape: shape.clone(),
+            payload: CachedTensorPayload::Raw(Arc::new(corrupt_raw_val.into())),
+            byte_size: seq_len * (hidden_size - 1) * std::mem::size_of::<f32>(),
+            state_mask: vec![1i64; seq_len],
+            state_text: None,
+        };
+        assert!(matches!(
+            corrupt_raw.as_ort_value(),
+            Err(RuntimeError::InvalidTensorData(_))
+        ));
+
+        // 3. Int8Symmetric ペイロードの長さ不一致時にパニックせず InvalidTensorData が返ること。
+        let corrupt_int8 = CachedStateFeatures {
+            hash_key: key,
+            shape: shape.clone(),
+            payload: CachedTensorPayload::Int8Symmetric {
+                quantized: Arc::new(vec![0i8; expected_len - 1]),
+                scales: Arc::new(vec![1.0f32; seq_len]),
+            },
+            byte_size: expected_len,
+            state_mask: vec![1i64; seq_len],
+            state_text: None,
+        };
+        assert!(matches!(
+            corrupt_int8.as_ort_value(),
+            Err(RuntimeError::InvalidTensorData(_))
+        ));
+
+        // 4. shape が 3 次元でない場合や batch_size != 1 の場合に ModelContractViolation が返ること。
+        let invalid_shape_entry = CachedStateFeatures {
+            hash_key: key,
+            shape: vec![2, seq_len, hidden_size],
+            payload: CachedTensorPayload::Fp16(Arc::new(vec![f16::ZERO; 2 * expected_len])),
+            byte_size: 2 * expected_len * std::mem::size_of::<f16>(),
+            state_mask: vec![1i64; 2 * seq_len],
+            state_text: None,
+        };
+        assert!(matches!(
+            invalid_shape_entry.as_ort_value(),
+            Err(RuntimeError::ModelContractViolation(_))
+        ));
     }
 }

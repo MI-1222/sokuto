@@ -36,11 +36,12 @@ def test_predict_batch_and_state_cache() -> None:
         return httpx.Response(
             status_code=200,
             json={
+                "model": "sokuto-test",
                 "answers": {
-                    "q1": {"choice": "承認", "confidence": 0.96},
-                    "q2": {"choice": "低", "confidence": 0.91},
+                    "q1": {"type": "choice", "choice": "承認", "confidence": 0.96},
+                    "q2": {"type": "choice", "choice": "低", "confidence": 0.91},
                 },
-                "usage": {"prompt_tokens": 45, "completion_tokens": 0, "total_tokens": 45},
+                "usage": {"input_tokens": 45, "output_tokens": 0},
                 "cache_hit": True,
             },
             headers={
@@ -79,19 +80,22 @@ def test_execute_models_batch() -> None:
         return httpx.Response(
             status_code=200,
             json={
+                "model": "sokuto-test",
                 "answers": {
                     "m0_.decision": {
+                        "type": "choice",
                         "choice": "承認",
                         "confidence": 0.95,
                         "probabilities": {"承認": 0.95, "却下": 0.03, "差戻し": 0.02},
                     },
                     "m1_.risk_level": {
+                        "type": "choice",
                         "choice": "低",
                         "confidence": 0.92,
                         "probabilities": {"低": 0.92, "中": 0.06, "高": 0.02},
                     },
                 },
-                "usage": {"prompt_tokens": 60, "completion_tokens": 0, "total_tokens": 60},
+                "usage": {"input_tokens": 60, "output_tokens": 0},
                 "cache_hit": False,
             },
             headers={
@@ -146,14 +150,16 @@ def test_enable_state_offloading_fallback() -> None:
         return httpx.Response(
             status_code=200,
             json={
+                "model": "sokuto-test",
                 "answers": {
                     "decision": {
+                        "type": "choice",
                         "choice": "承認",
                         "confidence": 0.97,
                         "probabilities": {"承認": 0.97, "却下": 0.03},
                     }
                 },
-                "usage": {"prompt_tokens": 40, "completion_tokens": 0, "total_tokens": 40},
+                "usage": {"input_tokens": 40, "output_tokens": 0},
             },
             headers={"X-State-Hash": "recovered_hash", "X-Cache-Status": "MISS"},
         )
@@ -185,14 +191,17 @@ async def test_cascade_partial_escalation() -> None:
         return httpx.Response(
             status_code=200,
             json={
+                "model": "sokuto-test",
                 "answers": {
                     "q_high": {
+                        "type": "choice",
                         "choice": "承認",
                         "confidence": 0.99,
                         "probabilities": {"承認": 0.99, "却下": 0.01},
                         "gating": {"route": "auto_execute", "confidence": 0.99, "energy": -2.5},
                     },
                     "q_low": {
+                        "type": "choice",
                         "choice": "高",
                         "confidence": 0.40,
                         "probabilities": {"高": 0.40, "中": 0.38, "低": 0.22},
@@ -203,7 +212,7 @@ async def test_cascade_partial_escalation() -> None:
                         },
                     },
                 },
-                "usage": {"prompt_tokens": 70, "completion_tokens": 0, "total_tokens": 70},
+                "usage": {"input_tokens": 70, "output_tokens": 0},
                 "cache_hit": True,
             },
             headers={"X-State-Hash": "casc_hash", "X-Cache-Status": "HIT"},
@@ -235,6 +244,7 @@ async def test_cascade_partial_escalation() -> None:
     # q_high: System 1 で即時確定
     assert batch_res["q_high"].source.value == "system1"
     assert batch_res["q_high"].decision == "承認"
+    assert batch_res["q_high"].model_name == "sokuto-test"
 
     # q_low: System 2 へ部分エスカレーション
     assert batch_res["q_low"].source.value == "system2"

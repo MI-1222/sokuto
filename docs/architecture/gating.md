@@ -140,8 +140,10 @@ API レスポンス（[`crates/sokuto-core/src/schema.rs`](../../crates/sokuto-c
 
 ```json
 {
+  "model": "sokuto",
   "answers": {
     "intent_classification": {
+      "type": "choice",
       "choice": "technical_support",
       "confidence": 0.542,
       "probabilities": {
@@ -170,9 +172,8 @@ API レスポンス（[`crates/sokuto-core/src/schema.rs`](../../crates/sokuto-c
     }
   },
   "usage": {
-    "prompt_tokens": 128,
-    "completion_tokens": 0,
-    "total_tokens": 128
+    "input_tokens": 128,
+    "output_tokens": 0
   }
 }
 ```

@@ -4,6 +4,7 @@
 //! 決定論的タイブレーク、語彙スコアラーと埋め込みキャッシュ、確率空間復元、
 //! ならびに実 ONNX モデルによる単一およびバッチ推論を網羅的に検証する。
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use indexmap::IndexMap;
@@ -127,9 +128,10 @@ fn test_negative_preservation_when_similarity_is_zero() {
 
     let config = CoarseToFineConfig {
         threshold: 30,
-        top_m: 16,
+        top_m: NonZeroUsize::new(16).expect("16 は非ゼロ。"),
         preserve_negative: true,
         negative_keys: vec!["none_of_the_above".to_string()],
+        ..Default::default()
     };
 
     let scorer = LexicalCoarseScorer::new(&tokenizer);
@@ -165,7 +167,7 @@ fn test_deterministic_tie_breaking_order() {
 
     let config = CoarseToFineConfig {
         threshold: 30,
-        top_m: 20,
+        top_m: NonZeroUsize::new(20).expect("20 は非ゼロ。"),
         preserve_negative: false,
         ..Default::default()
     };
@@ -196,7 +198,7 @@ fn test_threshold_boundary_bypass_vs_trigger() {
 
     let config = CoarseToFineConfig {
         threshold: 30,
-        top_m: 20,
+        top_m: NonZeroUsize::new(20).expect("20 は非ゼロ。"),
         ..Default::default()
     };
 
@@ -260,8 +262,12 @@ fn test_lexical_coarse_scorer_keyword_relevance() {
     );
 
     let scorer = LexicalCoarseScorer::new(&tokenizer);
+    let cand_pairs: Vec<(&str, &str)> = candidates
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let scores = scorer
-        .score_candidates("プログラミングのコードを書く", &candidates)
+        .score_candidates("プログラミングのコードを書く", &cand_pairs)
         .unwrap();
 
     // computer が最高スコアであること
@@ -285,7 +291,10 @@ fn test_candidate_embedding_cache_and_scorer() {
     candidates.insert("tech".to_string(), "IT技術".to_string());
     candidates.insert("health".to_string(), "健康医療".to_string());
 
-    let scores = scorer.score_candidates("クエリ", &candidates).unwrap();
+    let mut cand_iter = candidates.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+    let scores = scorer
+        .score_candidates_iter("クエリ", &mut cand_iter)
+        .unwrap();
     assert!(scores[1] > scores[0]);
     assert!(scores[1] > scores[2]);
 }
@@ -310,7 +319,7 @@ fn test_end_to_end_coarse_to_fine_with_onnx_model() {
     let calib_config = init_default_calibration();
     let coarse_config = CoarseToFineConfig {
         threshold: 30,
-        top_m: 16,
+        top_m: NonZeroUsize::new(16).expect("16 は非ゼロ。"),
         preserve_negative: true,
         ..Default::default()
     };
@@ -338,16 +347,16 @@ fn test_end_to_end_coarse_to_fine_with_onnx_model() {
         .expect("Coarse-to-Fine 推論に失敗しました。");
 
     // 検証
-    assert!(answer.choice.is_some());
-    let selected = answer.choice.as_ref().unwrap();
+    assert!(answer.is_choice());
+    let selected = answer.as_choice().unwrap();
     eprintln!("選択された候補: {selected}");
 
     // 確信度が 0.0〜1.0 の範囲内であること
-    let conf = answer.confidence.unwrap();
+    let conf = answer.confidence().unwrap();
     assert!((0.0..=1.0).contains(&conf));
 
     // 全 77 候補のキーが probabilities に含まれていること
-    let probs = answer.probabilities.as_ref().unwrap();
+    let probs = answer.probabilities().unwrap();
     assert_eq!(probs.len(), 77);
     assert!(probs.contains_key("other"));
     assert!(probs.contains_key(selected));
@@ -380,7 +389,7 @@ fn test_batch_coarse_to_fine_mixed_questions() {
     let calib_config = init_default_calibration();
     let coarse_config = CoarseToFineConfig {
         threshold: 30,
-        top_m: 16,
+        top_m: NonZeroUsize::new(16).expect("16 は非ゼロ。"),
         preserve_negative: true,
         ..Default::default()
     };
@@ -445,22 +454,22 @@ fn test_batch_coarse_to_fine_mixed_questions() {
 
     // q_large_choice: 77 候補の確率マップが復元され、候補が選ばれていること
     let ans_large = answers.get("q_large_choice").unwrap();
-    assert!(ans_large.choice.is_some());
-    assert_eq!(ans_large.probabilities.as_ref().unwrap().len(), 77);
+    assert!(ans_large.is_choice());
+    assert_eq!(ans_large.probabilities().unwrap().len(), 77);
 
     // q_small_choice: 3 候補の確率マップ、候補が選ばれていること
     let ans_small = answers.get("q_small_choice").unwrap();
-    assert!(ans_small.choice.is_some());
-    assert_eq!(ans_small.probabilities.as_ref().unwrap().len(), 3);
+    assert!(ans_small.is_choice());
+    assert_eq!(ans_small.probabilities().unwrap().len(), 3);
 
     // q_score: 期待スコアが算出されていること
     let ans_score = answers.get("q_score").unwrap();
-    assert!(ans_score.score.is_some());
+    assert!(ans_score.is_score());
 
     // q_noul: 真実確率が算出されていること
     let ans_noul = answers.get("q_noul").unwrap();
-    assert!(ans_noul.noul.is_some());
-    assert!((0.0..=1.0).contains(&ans_noul.noul.unwrap()));
+    assert!(ans_noul.is_noul());
+    assert!((0.0..=1.0).contains(&ans_noul.as_noul().unwrap()));
 }
 
 #[test]
@@ -481,9 +490,10 @@ fn test_excessive_negative_candidates_strict_top_m_bound() {
 
     let config = CoarseToFineConfig {
         threshold: 30,
-        top_m: 16,
+        top_m: NonZeroUsize::new(16).expect("16 は非ゼロ。"),
         preserve_negative: true,
         negative_keys: (0..25).map(|i| format!("none_{i:02}")).collect(),
+        ..Default::default()
     };
 
     let scorer = LexicalCoarseScorer::new(&tokenizer);
@@ -492,4 +502,87 @@ fn test_excessive_negative_candidates_strict_top_m_bound() {
     // ネガティブ候補が 25 件あっても、厳密に top_m (16) 件に収まっていること
     assert_eq!(filtered.selected.len(), 16);
     assert_eq!(filtered.excluded_keys.len(), 35 - 16);
+}
+
+#[test]
+fn test_lexical_coarse_scorer_desc_priority_and_no_key_norm_inflation() {
+    let tokenizer = match init_default_tokenizer() {
+        Some(t) => t,
+        None => return,
+    };
+
+    let scorer = LexicalCoarseScorer::new(&tokenizer);
+
+    // 1. 長大な英語内部キーを持つが説明文は同一の候補
+    let candidates = [
+        (
+            "internal_uuid_bank_account_balance_inquiry_001_very_long_id",
+            "口座残高の確認",
+        ),
+        ("b", "口座残高の確認"),
+        ("fallback_key_atm", ""), // 空説明文: キー名がフォールバック
+    ];
+
+    let scores = scorer
+        .score_candidates("口座の残高を確認したい", &candidates)
+        .expect("スコアリングに成功。");
+
+    // 長い英語キーを持っても説明文のみでエンコードされるため、スコアが等しいこと
+    assert!(
+        (scores[0] - scores[1]).abs() < 1e-6,
+        "英語内部キーの混入による分母ノルム膨張が発生していないこと。"
+    );
+    assert!(scores[0] > 0.3, "妥当なコサイン類似度が得られること。");
+
+    // 2. 空説明文のフォールバック動作
+    let fallback_scores = scorer
+        .score_candidates("atm", &candidates)
+        .expect("スコアリングに成功。");
+    assert!(
+        fallback_scores[2] > 0.0,
+        "説明文が空の場合はキー名が照合対象としてフォールバックされること。"
+    );
+}
+
+#[test]
+fn test_general_inquiry_not_pinned_by_default() {
+    let tokenizer = match init_default_tokenizer() {
+        Some(t) => t,
+        None => return,
+    };
+
+    let mut candidates = IndexMap::new();
+    // 35 件の候補を作成
+    for i in 0..33 {
+        candidates.insert(format!("cat_{i:02}"), format!("業務カテゴリ {i}"));
+    }
+    // 一般的な問い合わせカテゴリ(独立カテゴリとして扱われるべきもの)
+    candidates.insert(
+        "general_inquiry".to_string(),
+        "その他のお問い合わせ".to_string(),
+    );
+    // 明示的なメタ除外候補
+    candidates.insert("none".to_string(), "該当なし".to_string());
+
+    let config = CoarseToFineConfig {
+        threshold: 30,
+        top_m: NonZeroUsize::new(5).expect("5 は非ゼロ。"),
+        preserve_negative: true,
+        ..Default::default()
+    };
+
+    let scorer = LexicalCoarseScorer::new(&tokenizer);
+    // クエリは特定の業務カテゴリに合致
+    let filtered = filter_top_candidates("業務カテゴリ 01 の手続き", &candidates, &config, &scorer)
+        .expect("フィルタリングに成功。");
+
+    // "none" はデフォルト設定でネガティブ保護される
+    assert!(filtered.selected.contains_key("none"));
+
+    // "general_inquiry" ("その他のお問い合わせ") はデフォルトではネガティブ候補として保護されず、
+    // 類似度が低ければ Top-5 に残らないこと(不当な Pinning が発生しないこと)
+    assert!(
+        !filtered.selected.contains_key("general_inquiry"),
+        "その他のお問い合わせがネガティブ候補として不当に Pinning されないこと。"
+    );
 }

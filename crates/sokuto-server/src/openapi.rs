@@ -7,7 +7,7 @@ use axum::Router;
 use axum::response::IntoResponse;
 use sokuto_core::gating::{
     CandidateProbability, DecisionRoute, EscalationContext, GatingConfig, GatingMetadata,
-    SystemRoutingSummary,
+    GatingPatch, GatingThresholdsPatch, SystemRoutingSummary,
 };
 use sokuto_core::schema::{
     Answer, Criteria, Question, QuestionType, StateBatchRequest, StateBatchResponse,
@@ -16,19 +16,21 @@ use sokuto_core::schema::{
 use utoipa::OpenApi;
 
 use crate::error::{ErrorDetail, ErrorResponse};
+use crate::handlers::models::{ModelMetadata, ModelMetadataList};
 use crate::handlers::ops::HealthStatusResponse;
 use crate::schema::dag::{
-    DagDefinitionDto, DagEscalationDetailDto, DagNodeDto, DagNodeTypeDto, DagRequest, DagResponse,
-    DagStepResultDto, DagUsageDto, NodeConditionDto, NodeConditionOpDto,
+    DagDefinitionDto, DagEscalationDetailDto, DagExecutionStatus, DagNodeDto, DagNodeTypeDto,
+    DagRequest, DagResponse, DagStepResultDto, DagUsageDto, NodeConditionDto, NodeConditionOpDto,
 };
 
-/// Jev 互換 HTTP API サーバーの OpenAPI 仕様定義。
+/// Jev を参考にした形式の HTTP API サーバーの OpenAPI 仕様定義。
 #[derive(OpenApi)]
 #[openapi(
     paths(
         crate::handlers::systemone::system_one_handler,
         crate::handlers::state_batch::state_batch_handler,
         crate::handlers::dag::dag_handler,
+        crate::handlers::models::models_handler,
         crate::handlers::ops::health_handler,
         crate::handlers::ops::ready_handler,
         crate::handlers::ops::metrics_handler,
@@ -46,6 +48,8 @@ use crate::schema::dag::{
             Usage,
             DecisionRoute,
             GatingConfig,
+            GatingPatch,
+            GatingThresholdsPatch,
             GatingMetadata,
             CandidateProbability,
             EscalationContext,
@@ -53,8 +57,11 @@ use crate::schema::dag::{
             ErrorResponse,
             ErrorDetail,
             HealthStatusResponse,
+            ModelMetadata,
+            ModelMetadataList,
             DagRequest,
             DagResponse,
+            DagExecutionStatus,
             DagDefinitionDto,
             DagNodeDto,
             DagNodeTypeDto,
@@ -66,13 +73,13 @@ use crate::schema::dag::{
         )
     ),
     tags(
-        (name = "Inference", description = "TypeSafe AI Jev 互換の非自己回帰型判断推論 API"),
+        (name = "Inference", description = "TypeSafe AI の Jev を参考にした形式の、非自己回帰型判断推論 API"),
         (name = "Operations", description = "ヘルスチェックおよび Prometheus 監視運用 API")
     ),
     info(
         title = "Sokuto HTTP API",
         version = "0.0.0",
-        description = "TypeSafe AI Jev 互換の非自己回帰型判断特化モデル向け超低遅延 REST API 仕様書。"
+        description = "TypeSafe AI の Jev を参考にした形式の、非自己回帰型判断特化モデル向け超低遅延 REST API 仕様書。"
     )
 )]
 pub struct ApiDoc;

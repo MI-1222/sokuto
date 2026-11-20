@@ -7,6 +7,10 @@
 //! 5〜8ms での高速 Early-Exit スキャンを実現する。
 
 use std::borrow::Cow;
+use std::num::NonZeroUsize;
+
+/// `chars_per_token_estimate` の既定値 (1 トークンあたり 2 文字)。
+const DEFAULT_CHARS_PER_TOKEN: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
 /// 縮約窓抽出設定構造体。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,8 +23,10 @@ pub struct WindowConfig {
     pub head_tokens: usize,
     /// 末尾から抽出するトークン数 (デフォルト: 256)。
     pub tail_tokens: usize,
-    /// 日本語における 1 トークンあたりの平均文字数見積もり (デフォルト: 1.5)。
-    pub chars_per_token_estimate: usize,
+    /// 日本語における 1 トークンあたりの平均文字数見積もり (デフォルト: 2)。
+    ///
+    /// 0 ではトークン数の見積もりが成立しないため、`NonZeroUsize` で保持する。
+    pub chars_per_token_estimate: NonZeroUsize,
 }
 
 impl Default for WindowConfig {
@@ -30,7 +36,7 @@ impl Default for WindowConfig {
             max_tokens_threshold: 512,
             head_tokens: 256,
             tail_tokens: 256,
-            chars_per_token_estimate: 2,
+            chars_per_token_estimate: DEFAULT_CHARS_PER_TOKEN,
         }
     }
 }
@@ -85,8 +91,8 @@ pub fn extract_head_tail_window<'a>(
     }
 
     // 先頭および末尾の必要文字数を計算
-    let head_chars = config.head_tokens * config.chars_per_token_estimate;
-    let tail_chars = config.tail_tokens * config.chars_per_token_estimate;
+    let head_chars = config.head_tokens * config.chars_per_token_estimate.get();
+    let tail_chars = config.tail_tokens * config.chars_per_token_estimate.get();
 
     if head_chars + tail_chars >= char_count {
         return WindowExtractionResult {
@@ -115,7 +121,7 @@ pub fn extract_head_tail_window<'a>(
     let tail_slice = &text[tail_byte_idx..];
 
     let omitted_chars = char_count.saturating_sub(head_chars + tail_chars);
-    let omitted_tokens = omitted_chars / config.chars_per_token_estimate.max(1);
+    let omitted_tokens = omitted_chars / config.chars_per_token_estimate.get();
 
     let window_text = format!(
         "{}\n[... 縮約窓走査により中間 {} トークンを省略 ...]\n{}",
@@ -134,15 +140,14 @@ pub fn extract_head_tail_window<'a>(
 
 /// 文字列からトークン数を簡易見積もりする。
 #[inline]
-pub fn estimate_tokens(text: &str, chars_per_token: usize) -> usize {
+pub fn estimate_tokens(text: &str, chars_per_token: NonZeroUsize) -> usize {
     let char_count = text.chars().count();
     estimate_tokens_from_char_count(char_count, chars_per_token)
 }
 
 #[inline]
-fn estimate_tokens_from_char_count(char_count: usize, chars_per_token: usize) -> usize {
-    let factor = chars_per_token.max(1);
-    char_count.div_ceil(factor)
+fn estimate_tokens_from_char_count(char_count: usize, chars_per_token: NonZeroUsize) -> usize {
+    char_count.div_ceil(chars_per_token.get())
 }
 
 #[cfg(test)]
@@ -165,7 +170,7 @@ mod tests {
             max_tokens_threshold: 10,
             head_tokens: 4,
             tail_tokens: 4,
-            chars_per_token_estimate: 2,
+            chars_per_token_estimate: NonZeroUsize::new(2).unwrap(),
         };
         // 40 文字 = 約 20 トークン (> 10)
         let text = "0123456789abcdefghijklmnopqrstuvwxyzABCD";
@@ -183,7 +188,7 @@ mod tests {
             max_tokens_threshold: 10,
             head_tokens: 3,
             tail_tokens: 3,
-            chars_per_token_estimate: 2,
+            chars_per_token_estimate: NonZeroUsize::new(2).unwrap(),
         };
         // 日本語マルチバイト
         let text = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほ";

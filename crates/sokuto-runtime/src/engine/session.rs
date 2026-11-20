@@ -4,16 +4,19 @@
 //! ゼロコピーテンソルバインド、およびセッションプールによる高並列フォワードパスを提供する。
 
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+use indexmap::IndexMap;
 
 use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::contract::model_spec::{
-    ModelInputDimensions, TENSOR_ATTENTION_MASK, TENSOR_INPUT_IDS, TENSOR_LOGITS, TENSOR_OP_INDICES,
+    ModelInputDimensions, OP_INDEX_PADDING, TENSOR_ATTENTION_MASK, TENSOR_INPUT_IDS, TENSOR_LOGITS,
+    TENSOR_OP_INDICES,
 };
 use sokuto_core::decision::evaluate_question;
 use sokuto_core::gating::GatingConfig;
-use sokuto_core::schema::{Answer, Question, QuestionType};
+use sokuto_core::schema::{Answer, Question};
 
 use ort::session::Session;
 use ort::session::builder::SessionBuilder;
@@ -21,10 +24,10 @@ use ort::value::TensorRef;
 
 use crate::engine::coarse::{
     CoarseScorer, CoarseToFineConfig, LexicalCoarseScorer, filter_top_candidates,
-    reconstruct_probabilities,
+    reconstruct_and_gate_answer,
 };
 use crate::engine::config::{ExecutionProvider, SessionConfig, auto_intra_threads};
-use crate::engine::gating::{apply_gating_to_answer_with_energy, calculate_choice_energy};
+use crate::engine::gating::{calculate_choice_energy_with_config, evaluate_and_gate_answer};
 use crate::engine::provider::register_execution_providers;
 use crate::error::{Result, RuntimeError};
 use crate::hierarchical::{
@@ -66,8 +69,6 @@ impl InferenceEngine {
         }
 
         let pool_size = config.pool_size.max(1);
-        let mut sessions = Vec::with_capacity(pool_size);
-        let mut active_provider = ExecutionProvider::CPU;
 
         tracing::info!(
             "推論セッションの初期化を開始します (パス: {}, プール数: {})...",
@@ -75,17 +76,8 @@ impl InferenceEngine {
             pool_size
         );
 
-        for i in 0..pool_size {
-            let (mut builder, provider) = create_session_builder(&config, pool_size)?;
-            if i == 0 {
-                active_provider = provider;
-            }
-
-            let session = builder
-                .commit_from_file(model_path_ref)
-                .map_err(RuntimeError::Ort)?;
-            sessions.push(Mutex::new(session));
-        }
+        let (sessions, active_provider) =
+            build_session_pool(&config, |mut b| b.commit_from_file(model_path_ref))?;
 
         Self::init_with_sessions(sessions, active_provider)
     }
@@ -97,8 +89,6 @@ impl InferenceEngine {
     /// - `config`: セッション構築設定。
     pub fn from_bytes(model_bytes: &[u8], config: SessionConfig) -> Result<Self> {
         let pool_size = config.pool_size.max(1);
-        let mut sessions = Vec::with_capacity(pool_size);
-        let mut active_provider = ExecutionProvider::CPU;
 
         tracing::info!(
             "バイト列からの推論セッション初期化を開始します (サイズ: {} bytes, プール数: {})...",
@@ -106,17 +96,8 @@ impl InferenceEngine {
             pool_size
         );
 
-        for i in 0..pool_size {
-            let (mut builder, provider) = create_session_builder(&config, pool_size)?;
-            if i == 0 {
-                active_provider = provider;
-            }
-
-            let session = builder
-                .commit_from_memory(model_bytes)
-                .map_err(RuntimeError::Ort)?;
-            sessions.push(Mutex::new(session));
-        }
+        let (sessions, active_provider) =
+            build_session_pool(&config, |mut b| b.commit_from_memory(model_bytes))?;
 
         Self::init_with_sessions(sessions, active_provider)
     }
@@ -199,6 +180,18 @@ impl InferenceEngine {
     /// セッションプールサイズを取得する。
     pub fn pool_size(&self) -> usize {
         self.sessions.len()
+    }
+
+    /// 推論を呼び出さないユニットテスト用の空エンジンを生成する。
+    #[cfg(test)]
+    pub(crate) fn empty_for_test() -> Self {
+        Self {
+            sessions: Vec::new(),
+            next_session_idx: AtomicUsize::new(0),
+            active_provider: ExecutionProvider::CPU,
+            input_names: Vec::new(),
+            output_names: Vec::new(),
+        }
     }
 
     /// 平坦化された生テンソルスライスを受け取り、推論を実行してロジットを返却する。
@@ -298,14 +291,8 @@ impl InferenceEngine {
             )));
         }
 
-        // 2. op_indices の範囲外インデックスチェック (Gather 層クラッシュ・セグフォ防止)
-        for (i, &idx) in op_indices.iter().enumerate() {
-            if idx < 0 || idx >= seq_len as i64 {
-                return Err(RuntimeError::InvalidTensorData(format!(
-                    "op_indices[{i}] = {idx} が系列長 (0..{seq_len}) の範囲外です。"
-                )));
-            }
-        }
+        // 2. op_indices の範囲外インデックスチェック (Gather 層クラッシュ・セグフォ防止、パディング -1 は許容)
+        validate_op_indices(op_indices, seq_len)?;
 
         // 3. 入力 ORT TensorRef をゼロコピー借用ビューで構築 (.to_vec() 排除)
         let input_ids_tensor = TensorRef::from_array_view(([batch_size, seq_len], input_ids))
@@ -316,27 +303,15 @@ impl InferenceEngine {
         let op_indices_tensor = TensorRef::from_array_view(([batch_size, num_options], op_indices))
             .map_err(RuntimeError::Ort)?;
 
-        // 4. セッションプールから空きセッションを獲得 (非ブロッキング探索 -> ラウンドロビン待機)
-        let pool_len = self.sessions.len();
-        let mut acquired_guard = None;
-
-        // まずロックされていない空きセッションを優先探索
-        let start_idx = self.next_session_idx.fetch_add(1, Ordering::Relaxed) % pool_len;
-        for offset in 0..pool_len {
-            let idx = (start_idx + offset) % pool_len;
-            if let Ok(guard) = self.sessions[idx].try_lock() {
-                acquired_guard = Some(guard);
-                break;
-            }
+        #[cfg(test)]
+        if self.sessions.is_empty() {
+            // テスト用空エンジンの場合、ゼロロジットでダミー応答
+            out_logits.fill(0.0);
+            return Ok(());
         }
 
-        // 全セッションがビジーの場合は指定セッションをブロック待機
-        let mut session = match acquired_guard {
-            Some(g) => g,
-            None => self.sessions[start_idx].lock().map_err(|e| {
-                RuntimeError::ModelContractViolation(format!("セッションロック獲得失敗: {e}。"))
-            })?,
-        };
+        // 4. セッションプールから空きセッションを獲得 (非ブロッキング探索 -> ラウンドロビン待機)
+        let mut session = acquire_pooled_session(&self.sessions, &self.next_session_idx, "")?;
 
         // 5. 推論実行
         let outputs = session
@@ -483,38 +458,19 @@ impl InferenceEngine {
         coarse_config.validate()?;
 
         // 発動条件の検査: Choice 型 かつ Criteria が Map 形式 かつ 候補数 > threshold
-        let should_trigger = question.question_type == QuestionType::Choice
-            && question
-                .criteria
-                .as_ref()
-                .and_then(|c| c.as_map())
-                .map(|map| coarse_config.should_trigger(map.len()))
-                .unwrap_or(false);
-
-        if !should_trigger {
+        let Some(map) = coarse_config.applicable_candidates(question) else {
             // バイパス: 通常の単一推論を実行
             let tokenized = tokenizer.encode_question(state, question)?;
             let logits = self.forward_question(&tokenized)?;
-            let mut answer =
-                evaluate_question(question, &logits, calib_config).map_err(RuntimeError::Core)?;
-            let energy = calculate_choice_energy(question, &logits, calib_config);
-            apply_gating_to_answer_with_energy(
-                &mut answer,
-                energy,
+            return evaluate_and_gate_answer(
+                question,
+                &logits,
                 Some(state),
                 None,
-                Some(question),
                 gating_config,
                 calib_config,
             );
-            return Ok(answer);
-        }
-
-        let map = question
-            .criteria
-            .as_ref()
-            .and_then(|c| c.as_map())
-            .expect("should_trigger により Map の存在が保証されている。");
+        };
 
         let original_keys: Vec<String> = map.keys().cloned().collect();
         let query = format!("State: {}\nInstructions: {}", state, question.instructions);
@@ -530,35 +486,22 @@ impl InferenceEngine {
         let sub_logits = self.forward_question(&sub_tokenized)?;
 
         // 4. 縮小候補空間での決定数理解決 (M 候補の温度バケットが適用される)
-        let sub_answer = evaluate_question(&sub_question, &sub_logits, calib_config)
+        let mut answer = evaluate_question(&sub_question, &sub_logits, calib_config)
             .map_err(RuntimeError::Core)?;
 
-        // 5. 全候補空間に対する確率マップの再構成
-        let full_probabilities = sub_answer
-            .probabilities
-            .as_ref()
-            .map(|sub_probs| reconstruct_probabilities(&original_keys, sub_probs));
-
-        let mut answer = Answer {
-            choice: sub_answer.choice,
-            confidence: sub_answer.confidence,
-            probabilities: full_probabilities,
-            score: None,
-            noul: None,
-            gating: None,
-        };
-
-        // 6. ゲーティング判定の適用 (縮小空間での確信度・正規化自由エネルギーを尊重しつつ監査メタデータを付与)
-        let energy = calculate_choice_energy(&sub_question, &sub_logits, calib_config);
-        apply_gating_to_answer_with_energy(
+        // 5. 全候補空間に対する確率マップの再構成・複合確信度の再計算およびゲーティング判定の適用
+        let energy =
+            calculate_choice_energy_with_config(question, &sub_logits, calib_config, gating_config);
+        reconstruct_and_gate_answer(
             &mut answer,
+            &original_keys,
             energy,
             Some(state),
             None,
             Some(question),
             gating_config,
             calib_config,
-        );
+        )?;
 
         Ok(answer)
     }
@@ -651,6 +594,36 @@ impl InferenceEngine {
         router.route(state, instructions, gating_config)
     }
 
+    /// 許可された細分類候補制約を指定して単一質問に対する階層推論を実行する。
+    ///
+    /// # 引数
+    /// - `tokenizer`: Jev 高速トークナイザー。
+    /// - `state`: 文脈テキスト。
+    /// - `instructions`: 質問指示文。
+    /// - `allowed_criteria`: 評価対象として制約する細分類候補マップ (任意)。
+    /// - `mapping`: 大分類と細分類のオントロジー階層マッピング。
+    /// - `calib_config`: 較正温度設定。
+    /// - `config`: 階層ルーター設定。
+    /// - `gating_config`: ゲーティング閾値設定 (任意)。
+    ///
+    /// # 戻り値
+    /// 階層推論結果 (`HierarchicalResult`)。
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_question_hierarchical_with_allowed_candidates(
+        &self,
+        tokenizer: &JevTokenizer,
+        state: &str,
+        instructions: &str,
+        allowed_criteria: Option<&IndexMap<String, String>>,
+        mapping: &HierarchicalMapping,
+        calib_config: &CalibrationConfig,
+        config: HierarchicalRouterConfig,
+        gating_config: Option<&GatingConfig>,
+    ) -> Result<HierarchicalResult> {
+        let router = CoarseToFineRouter::new(self, tokenizer, mapping, calib_config, config)?;
+        router.route_with_allowed_candidates(state, instructions, allowed_criteria, gating_config)
+    }
+
     /// 単一の質問をトークナイズして生ロジット配列 (Softmax 正規化前) を算出する。
     ///
     /// 粗密推論における第 2 パス動的温度適用や、独自の後処理を行うために使用する。
@@ -691,21 +664,7 @@ impl InferenceEngine {
     ) -> Result<Answer> {
         let tokenized = tokenizer.encode_question(state, question)?;
         let logits = self.forward_question(&tokenized)?;
-        let mut answer =
-            evaluate_question(question, &logits, calib_config).map_err(RuntimeError::Core)?;
-
-        let energy = calculate_choice_energy(question, &logits, calib_config);
-        apply_gating_to_answer_with_energy(
-            &mut answer,
-            energy,
-            Some(state),
-            None,
-            Some(question),
-            None,
-            calib_config,
-        );
-
-        Ok(answer)
+        evaluate_and_gate_answer(question, &logits, Some(state), None, None, calib_config)
     }
 }
 
@@ -746,6 +705,9 @@ pub(crate) fn create_session_builder(
     }
 
     if let Some(ref opt_path) = config.optimized_model_path {
+        if let Some(parent) = opt_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         builder = builder
             .with_optimized_model_path(opt_path)
             .map_err(|e| RuntimeError::OrtConfig(e.to_string()))?;
@@ -758,4 +720,313 @@ pub(crate) fn create_session_builder(
     )?;
 
     Ok((builder, provider))
+}
+
+/// 指定された設定から `Session` プールを構築する内部共通ヘルパー関数。
+///
+/// `config.pool_size` (最小値 1) 分の [`SessionBuilder`] を生成し、
+/// `commit_fn` でモデルをコミットして `Mutex<Session>` のプールと有効な [`ExecutionProvider`] を返す。
+/// スロット 0 の Execution Provider を基準値とし、2 番目以降 (`i >= 1`) で異なる
+/// Execution Provider にフォールバックした場合は警告ログを出力する。
+///
+/// 最適化モデルキャッシュ (`optimized_model_path`) が指定されている場合、複数スロットや複数プロセスによる
+/// 同時書き込み競合を防止するため、スロット 0 のみがプロセス固有の一時ファイルパスへ書き出し、
+/// コミット成功後にアトミックリネーム (`std::fs::rename`) で確定する。スロット 1 以降はキャッシュ書き出しを無効化する。
+///
+/// # 引数
+/// - `config`: セッション構築設定。
+/// - `commit_fn`: 構成済み [`SessionBuilder`] から [`Session`] を確定するクロージャ。
+pub(crate) fn build_session_pool<F>(
+    config: &SessionConfig,
+    mut commit_fn: F,
+) -> Result<(Vec<Mutex<Session>>, ExecutionProvider)>
+where
+    F: FnMut(SessionBuilder) -> ort::Result<Session>,
+{
+    // 最適化モデルキャッシュの同時書き込み競合を防止するアトミック書き込み制御
+    let (slot0_config, tmp_cache_path, target_cache_path) = match &config.optimized_model_path {
+        Some(target_path) => {
+            if target_path.exists() {
+                // すでにキャッシュが存在する場合は再保存・上書きによる競合を防止するため無効化
+                let mut c = config.clone();
+                c.optimized_model_path = None;
+                (c, None, None)
+            } else {
+                // プロセス固有の一時ファイルパスへ書き出してからアトミックリネーム
+                let tmp_path = target_path.with_extension(format!(
+                    "tmp.{}.{}",
+                    std::process::id(),
+                    target_path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("onnx")
+                ));
+                let mut c = config.clone();
+                c.optimized_model_path = Some(tmp_path.clone());
+                (c, Some(tmp_path), Some(target_path.clone()))
+            }
+        }
+        None => (config.clone(), None, None),
+    };
+
+    // スロット 1 以降はキャッシュ書き込みを行わない設定 (スロット分離)
+    let follower_config = if config.optimized_model_path.is_some() {
+        let mut c = config.clone();
+        c.optimized_model_path = None;
+        c
+    } else {
+        config.clone()
+    };
+
+    let mut slot_index = 0;
+    let res = build_session_pool_with(
+        config.pool_size,
+        |pool_size| {
+            let active_cfg = if slot_index == 0 {
+                &slot0_config
+            } else {
+                &follower_config
+            };
+            slot_index += 1;
+            create_session_builder(active_cfg, pool_size)
+        },
+        |builder| commit_fn(builder).map_err(RuntimeError::Ort),
+    );
+
+    // スロット 0 の初期化完了後、一時キャッシュファイルをアトミックリネーム
+    if let (Some(tmp), Some(target)) = (tmp_cache_path, target_cache_path) {
+        if res.is_ok() && tmp.exists() {
+            if let Err(e) = std::fs::rename(&tmp, &target) {
+                // 既に別プロセスによってリネームされていた場合は警告にとどめ、一時ファイルを削除
+                if target.exists() {
+                    let _ = std::fs::remove_file(&tmp);
+                } else {
+                    tracing::warn!(
+                        "最適化モデルキャッシュのアトミックリネームに失敗しました: {e} (一時ファイル: {})。",
+                        tmp.display()
+                    );
+                }
+            }
+        } else if tmp.exists() {
+            // セッション構築に失敗した場合は破損の恐れがあるため一時ファイルを破棄
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    res
+}
+
+/// ビルダー生成処理とセッション確定処理を注入してセッションプールを構築する内部補助関数。
+///
+/// [`build_session_pool`] の実体であり、ユニットテスト時にモックを使って
+/// プールサイズ正規化や Execution Provider 不一致検知を検証できるように分離している。
+fn build_session_pool_with<B, S, BF, CF>(
+    pool_size: usize,
+    mut build_fn: BF,
+    mut commit_fn: CF,
+) -> Result<(Vec<Mutex<S>>, ExecutionProvider)>
+where
+    BF: FnMut(usize) -> Result<(B, ExecutionProvider)>,
+    CF: FnMut(B) -> Result<S>,
+{
+    let effective_pool_size = pool_size.max(1);
+    let mut sessions = Vec::with_capacity(effective_pool_size);
+    let mut active_provider = ExecutionProvider::CPU;
+
+    for i in 0..effective_pool_size {
+        let (builder, provider) = build_fn(effective_pool_size)?;
+        if i == 0 {
+            active_provider = provider;
+        } else if provider != active_provider {
+            tracing::warn!(
+                "セッションプール内の Execution Provider が不一致です (スロット 0: {}, スロット {i}: {})。",
+                active_provider.name(),
+                provider.name()
+            );
+        }
+
+        let session = commit_fn(builder)?;
+        sessions.push(Mutex::new(session));
+    }
+
+    Ok((sessions, active_provider))
+}
+
+/// 同期セッションプールから利用可能なスロットを借り受ける内部共通ヘルパー関数。
+///
+/// `counter` によるラウンドロビン開始位置から非ブロッキング (`try_lock`) で空きスロットを優先探索し、
+/// 全スロットが使用中の場合は開始位置のスロットをブロック待機 (`lock`) で獲得する。
+///
+/// 本実装は Tokio ランタイム非依存の同期関数(ブロッキング推論スレッド内)において、
+/// ロック競合を最小化しながらゼロコストでスロットを貸し出す責務を持つ。
+/// 非同期タスク側での許可証制御(`LowLatencyResourcePool`)とは異なり、
+/// 各推論エンジンインスタンス(`InferenceEngine` / `DualSessionEngine`)の内部状態として自己完結する。
+///
+/// # 引数
+/// - `sessions`: プール内のミューテックス保護セッション配列。
+/// - `counter`: ラウンドロビン開始インデックスを供給するアトミックカウンター。
+/// - `name`: エラーメッセージに付与するセッション種別名 (空文字列の場合は接頭辞なし)。
+pub(crate) fn acquire_pooled_session<'a, T>(
+    sessions: &'a [Mutex<T>],
+    counter: &AtomicUsize,
+    name: &str,
+) -> Result<MutexGuard<'a, T>> {
+    let build_err = |msg: String| {
+        if name.is_empty() {
+            RuntimeError::ModelContractViolation(msg)
+        } else {
+            RuntimeError::ModelContractViolation(format!("{name} {msg}"))
+        }
+    };
+
+    let pool_len = sessions.len();
+    if pool_len == 0 {
+        return Err(build_err("セッションプールが空です。".to_string()));
+    }
+
+    let start_idx = counter.fetch_add(1, Ordering::Relaxed) % pool_len;
+    for offset in 0..pool_len {
+        let idx = (start_idx + offset) % pool_len;
+        if let Ok(guard) = sessions[idx].try_lock() {
+            return Ok(guard);
+        }
+    }
+
+    sessions[start_idx]
+        .lock()
+        .map_err(|e| build_err(format!("セッションロック獲得失敗: {e}。")))
+}
+
+/// 候補インデックス列 (`op_indices`) の範囲外アクセスを検証する共通関数。
+///
+/// パディング値 (`OP_INDEX_PADDING = -1`) は許容し、それ以外のインデックスが系列長 `0..seq_len` の範囲内にあることを確認する。
+pub fn validate_op_indices(op_indices: &[i64], seq_len: usize) -> Result<()> {
+    for (i, &idx) in op_indices.iter().enumerate() {
+        if idx != OP_INDEX_PADDING && (idx < 0 || idx >= seq_len as i64) {
+            return Err(RuntimeError::InvalidTensorData(format!(
+                "op_indices[{i}] = {idx} が有効範囲 (-1 または 0..{seq_len}) の範囲外です。"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_op_indices_semantics() {
+        let seq_len = 32;
+
+        // 有効なインデックス列 (-1 パディングおよび 0..32 の範囲内)
+        let valid_indices = vec![0, 5, 15, 31, OP_INDEX_PADDING, OP_INDEX_PADDING];
+        assert!(validate_op_indices(&valid_indices, seq_len).is_ok());
+
+        // -2 以下の負値は不正
+        let invalid_neg = vec![0, -2, 10];
+        assert!(validate_op_indices(&invalid_neg, seq_len).is_err());
+
+        // 系列長以上のインデックスは不正
+        let invalid_oob = vec![0, 5, 32];
+        assert!(validate_op_indices(&invalid_oob, seq_len).is_err());
+    }
+
+    #[test]
+    fn test_acquire_pooled_session_round_robin_and_busy_skip() {
+        let pool = vec![
+            Mutex::new(10usize),
+            Mutex::new(20usize),
+            Mutex::new(30usize),
+        ];
+        let counter = AtomicUsize::new(0);
+
+        // 0 番目がロック中の場合でも次の空きスロット 1 番目を非ブロッキング取得できること
+        let held_zero = pool[0].lock().unwrap();
+        let guard1 = acquire_pooled_session(&pool, &counter, "Query").unwrap();
+        assert_eq!(*guard1, 20);
+        drop(guard1);
+
+        // カウンタ進行に従いスロット 1 -> 2 とラウンドロビン取得でき、
+        // 先頭 0 番目は依然ロック中なのでスキップしてスロット 2 -> 1 と選ばれること
+        let guard2 = acquire_pooled_session(&pool, &counter, "Query").unwrap();
+        assert_eq!(*guard2, 20);
+        let guard3 = acquire_pooled_session(&pool, &counter, "Query").unwrap();
+        assert_eq!(*guard3, 30);
+
+        drop(guard3);
+        drop(guard2);
+        drop(held_zero);
+
+        // 全解放後に空プールエラーハンドリングも確認
+        let empty: Vec<Mutex<usize>> = Vec::new();
+        let err = acquire_pooled_session(&empty, &counter, "State").unwrap_err();
+        assert!(err.to_string().contains("State セッションプールが空です。"));
+    }
+
+    #[test]
+    fn test_build_session_pool_with_clamps_pool_size_and_tracks_provider() {
+        // pool_size = 0 指定時は最小値 1 へ正規化され、先頭スロットの EP が採用されること。
+        let mut observed_pool_sizes = Vec::new();
+        let (sessions, provider) = build_session_pool_with(
+            0,
+            |effective_size| {
+                observed_pool_sizes.push(effective_size);
+                Ok(("builder", ExecutionProvider::CoreML))
+            },
+            |b| Ok(format!("{b}-session")),
+        )
+        .unwrap();
+
+        assert_eq!(observed_pool_sizes, vec![1]);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(provider, ExecutionProvider::CoreML);
+        assert_eq!(*sessions[0].lock().unwrap(), "builder-session");
+    }
+
+    #[test]
+    fn test_build_session_pool_with_keeps_first_provider_on_fallback_and_propagates_errors() {
+        // スロット 0 の EP が基準値として維持され、後続スロットのフォールバック時も全スロットが構築されること。
+        let mut call_idx = 0usize;
+        let (sessions, provider) = build_session_pool_with(
+            3,
+            |_| {
+                let ep = if call_idx == 0 {
+                    ExecutionProvider::CUDA
+                } else {
+                    ExecutionProvider::CPU
+                };
+                call_idx += 1;
+                Ok((call_idx, ep))
+            },
+            |idx| Ok(idx * 10),
+        )
+        .unwrap();
+
+        assert_eq!(sessions.len(), 3);
+        assert_eq!(provider, ExecutionProvider::CUDA);
+        assert_eq!(*sessions[0].lock().unwrap(), 10);
+        assert_eq!(*sessions[1].lock().unwrap(), 20);
+        assert_eq!(*sessions[2].lock().unwrap(), 30);
+
+        // commit_fn が失敗した場合は即座にエラーが伝播すること。
+        let mut commit_count = 0usize;
+        let err = build_session_pool_with(
+            3,
+            |_| Ok(((), ExecutionProvider::CPU)),
+            |()| {
+                commit_count += 1;
+                if commit_count == 2 {
+                    Err(RuntimeError::ModelContractViolation(
+                        "commit failed".to_string(),
+                    ))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(commit_count, 2);
+        assert!(err.to_string().contains("commit failed"));
+    }
 }

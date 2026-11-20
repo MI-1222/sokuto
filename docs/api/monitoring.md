@@ -106,8 +106,8 @@ sokuto healthcheck -u http://10.0.0.5:8080/ready -t 5
 
 | メトリクス名                        |  種別   | ラベル               | 説明                                                                                |
 | :---------------------------------- | :-----: | :------------------- | :---------------------------------------------------------------------------------- |
-| `sokuto_requests_total`             | Counter | `endpoint`, `status` | HTTP リクエストの処理完了総数 (`endpoint="/v1/systemone"` で記録)。                 |
-| `sokuto_http_duration_seconds`      | Summary | `endpoint`           | HTTP リクエスト全体の受付からレスポンス返却までの所要時間(秒)。                     |
+| `sokuto_requests_total`             | Counter | `endpoint`, `status` | HTTP リクエストの処理完了総数 (全ルート・全ステータスを記録。未定義パスは `unmatched`)。 |
+| `sokuto_http_duration_seconds`      | Summary | `endpoint`           | HTTP リクエスト全体の受付からレスポンス返却までの所要時間(秒)。400/413 等のエラーも対象。 |
 | `sokuto_inference_duration_seconds` | Summary | なし                 | ONNX 推論エンジン単体の正味実行時間(秒)。                                           |
 | `sokuto_batch_size`                 | Summary | なし                 | 1 リクエストあたりに処理された質問(Question)の件数。                                |
 | `sokuto_question_type_total`        | Counter | `type`               | 質問プリミティブ別(`choice`, `score`, `noul`)の処理回数。                           |

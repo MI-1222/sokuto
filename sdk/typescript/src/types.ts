@@ -24,7 +24,12 @@ export interface GatingConfig {
   marginThreshold?: number;
   /** 正規化シャノンエントロピー上限値 (デフォルト: 0.65)。 */
   entropyThreshold?: number;
-  /** ヘルムホルツ自由エネルギー上限値 (デフォルト: -1.0)。 */
+  /**
+   * ヘルムホルツ自由エネルギー上限値。
+   * 指定した場合は、サーバーの `gating.is_ood` に加えて常に適用する(どちらかが OOD を示せば OOD)。
+   * 未指定の場合は、サーバーの応答に `gating.is_ood` があればその判定だけを使い、
+   * 無い場合のみ -1.0 で判定する。
+   */
   energyThreshold?: number;
   /** Score 型における許容正規化分散上限値 (デフォルト: 0.50)。 */
   scoreVarThreshold?: number;
@@ -86,7 +91,7 @@ export interface CascadeResult<T = unknown> {
   escalationReason?: string;
   /** System 2 が出力した思考連鎖 (CoT)。 */
   system2Thinking?: string;
-  /** 推論を担当したモデル識別子。 */
+  /** 推論を担当したモデル識別子。System 1 で確定した場合にのみ設定され、System 2 へエスカレーションした場合は未設定となる。 */
   modelName?: string;
   /** エスカレーション時に手元の State で再構成された対比型プロンプト。 */
   triagePrompt?: TriagePrompt;
@@ -144,19 +149,32 @@ export interface AnswerGatingDetail {
 
 /** sokuto 回答単体インターフェース。 */
 export interface AnswerItem {
+  /** 回答の種別。質問の `type` と一致する。 */
+  type: "choice" | "score" | "noul";
+  /** Choice 型: 採択された候補ラベル。 */
   choice?: string;
+  /** Score 型: 加重平均スコア値。 */
   score?: number;
+  /** Noul 型: 言明が真である確率。 */
   noul?: number;
+  /** Choice / Score 型: 正規化確信度。 */
   confidence?: number;
+  /** Score 型: 評価段階の添字 (`"0"`, `"1"`, ...) から、`criteria` で指定した段階の説明文への対応。 */
+  legend?: Record<string, string>;
+  /**
+   * Choice / Score 型: 確率分布。
+   * キーは、Choice 型では候補ラベル、Score 型では `legend` と同じ評価段階の添字。
+   */
   probabilities?: Record<string, number> | number[];
   gating?: AnswerGatingDetail;
 }
 
 /** sokuto トークン使用統計情報。 */
 export interface TokenUsage {
-  prompt_tokens: number;
-  completion_tokens: number;
-  total_tokens: number;
+  /** 入力コンテキスト (State + Questions) のトークン総数。 */
+  input_tokens: number;
+  /** 生成トークン数 (文章生成を行わないため常に 0)。 */
+  output_tokens: number;
 }
 
 /** リクエスト全体の集約ルーティングサマリー。 */
@@ -177,7 +195,8 @@ export interface SystemRoutingSummary {
 
 /** sokuto 推論レスポンスペイロード。 */
 export interface SokutoResponse {
-  model_name?: string;
+  /** 判定に使用したモデルの名前。 */
+  model: string;
   answers: Record<string, AnswerItem>;
   usage?: TokenUsage;
   routing?: SystemRoutingSummary;
@@ -187,6 +206,8 @@ export interface SokutoResponse {
 
 /** sokuto 一括バッチ質問レスポンスペイロード。 */
 export interface StateBatchResponse {
+  /** 判定に使用したモデルの名前。 */
+  model: string;
   answers: Record<string, AnswerItem>;
   usage: TokenUsage;
   routing?: SystemRoutingSummary;

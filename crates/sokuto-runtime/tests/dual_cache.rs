@@ -8,15 +8,15 @@ use std::sync::Arc;
 
 use sokuto_runtime::engine::{
     AlignedBuffer64, CacheCompressionMode, CachedStateFeatures, DualSessionEngine, SessionConfig,
-    StateCacheManager, is_aligned_64,
+    StateCacheManager, is_aligned_64, validate_op_indices,
 };
 
 #[test]
 fn test_cached_state_features_dimensions() {
     let key = 0xABCD_1234;
-    let shape = vec![2, 32, 128];
-    let data = vec![0.0f32; 2 * 32 * 128];
-    let mask = vec![1i64; 2 * 32];
+    let shape = vec![1, 32, 128];
+    let data = vec![0.0f32; 32 * 128];
+    let mask = vec![1i64; 32];
     let entry = CachedStateFeatures::new_compressed(
         key,
         shape,
@@ -26,11 +26,28 @@ fn test_cached_state_features_dimensions() {
     )
     .expect("キャッシュエントリ作成に失敗しました。");
 
-    assert_eq!(entry.batch_size(), 2);
+    assert_eq!(entry.batch_size(), 1);
     assert_eq!(entry.seq_len(), 32);
     assert_eq!(entry.hidden_size(), 128);
-    assert_eq!(entry.compression_mode, CacheCompressionMode::None);
+    assert_eq!(entry.compression_mode(), CacheCompressionMode::None);
     assert_eq!(entry.state_mask, mask);
+
+    // batch_size != 1 の場合は ModelContractViolation で拒絶されることの検証。
+    let invalid_shape = vec![2, 32, 128];
+    let invalid_data = vec![0.0f32; 2 * 32 * 128];
+    let invalid_mask = vec![1i64; 2 * 32];
+    let err = CachedStateFeatures::new_compressed(
+        key,
+        invalid_shape,
+        &invalid_data,
+        CacheCompressionMode::None,
+        invalid_mask,
+    )
+    .expect_err("batch_size != 1 のエントリ構築は拒絶される必要があります。");
+    assert!(matches!(
+        err,
+        sokuto_runtime::error::RuntimeError::ModelContractViolation(_)
+    ));
 }
 
 #[test]
@@ -124,7 +141,7 @@ fn test_8_4_3_fp16_and_int8_compression_fidelity() {
     )
     .expect("FP16 エントリの作成に失敗しました。");
 
-    assert_eq!(fp16_entry.compression_mode, CacheCompressionMode::Fp16);
+    assert_eq!(fp16_entry.compression_mode(), CacheCompressionMode::Fp16);
     // `FP16` は `f32` の半分のメモリサイズ (要素数 * 2バイト)。
     assert_eq!(fp16_entry.byte_size, total_elements * 2);
 
@@ -162,7 +179,7 @@ fn test_8_4_3_fp16_and_int8_compression_fidelity() {
     .expect("INT8 エントリの作成に失敗しました。");
 
     assert_eq!(
-        int8_entry.compression_mode,
+        int8_entry.compression_mode(),
         CacheCompressionMode::Int8Symmetric
     );
     // `INT8` は約75%削減 (要素数 * 1バイト + トークン数 * 4バイト)。
@@ -269,18 +286,18 @@ fn test_op_indices_minus_one_padding_semantics() {
     let query_seq_len = 64;
     // -1パディングおよび有効インデックス (0..64) は正常。
     let valid_indices = vec![10i64, 25, 40, -1];
-    for &idx in &valid_indices {
-        assert!(
-            idx == -1 || (idx >= 0 && idx < query_seq_len as i64),
-            "-1または有効なインデックスである必要があります。"
-        );
-    }
+    assert!(
+        validate_op_indices(&valid_indices, query_seq_len).is_ok(),
+        "-1または有効なインデックスの検証に失敗しました。"
+    );
 
     // 範囲外インデックス (-2 や 64 以上) の検出。
     let invalid_indices = vec![-2i64, 64, 100];
     for &idx in &invalid_indices {
-        let is_valid = idx == -1 || (idx >= 0 && idx < query_seq_len as i64);
-        assert!(!is_valid, "無効なインデックスである必要があります: {idx}");
+        assert!(
+            validate_op_indices(&[idx], query_seq_len).is_err(),
+            "無効なインデックスが検出されませんでした: {idx}。"
+        );
     }
 }
 
@@ -336,4 +353,49 @@ fn test_state_mask_padding_preservation_and_batch_replication() {
         empty_mask_entry.state_mask_for_batch(2),
         vec![1i64; 2 * seq_len]
     );
+
+    // 長さ不一致マスク指定時はエラーとなることの検証。
+    let mismatched_result = CachedStateFeatures::new_compressed(
+        key,
+        vec![1, seq_len, hidden_size],
+        &data,
+        CacheCompressionMode::None,
+        vec![1i64; seq_len - 1],
+    );
+    assert!(mismatched_result.is_err());
+}
+
+#[test]
+fn test_state_cache_manager_nfc_nfd_normalization_cache_hit() {
+    let manager = StateCacheManager::new(1024 * 1024, 60, CacheCompressionMode::None);
+
+    let nfc_text = "がっこう";
+    let nfd_text = "か\u{3099}っこう";
+
+    let key_nfc = StateCacheManager::compute_key(nfc_text);
+    let key_nfd = StateCacheManager::compute_key(nfd_text);
+
+    assert_eq!(key_nfc, key_nfd);
+
+    let shape = vec![1, 4, 16];
+    let raw_data = vec![0.1f32; 4 * 16];
+    let mask = vec![1i64; 4];
+    let features = Arc::new(
+        CachedStateFeatures::new_compressed(
+            key_nfc,
+            shape,
+            &raw_data,
+            CacheCompressionMode::None,
+            mask,
+        )
+        .expect("キャッシュエントリ作成に成功。"),
+    );
+
+    manager.insert(key_nfc, features);
+
+    // NFD テキストから計算したキーでキャッシュヒットすることを検証。
+    assert!(manager.contains_key(key_nfd));
+    let hit = manager.get(key_nfd);
+    assert!(hit.is_some());
+    assert_eq!(hit.unwrap().hash_key, key_nfc);
 }

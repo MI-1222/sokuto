@@ -5,7 +5,8 @@
 
 use std::path::PathBuf;
 
-use sokuto_cli::commands::benchmark::{BenchmarkArgs, run_benchmark};
+use sokuto_cli::commands::benchmark::{BenchmarkArgs, BenchmarkScenario, run_benchmark};
+use sokuto_cli::{ExecutionProviderArg, SessionArgs};
 
 #[test]
 fn test_run_benchmark_fast_smoke() {
@@ -20,17 +21,19 @@ fn test_run_benchmark_fast_smoke() {
         model_dir,
         iterations: 2,
         warmup: 1,
-        provider: Some("cpu".to_string()),
-        scenario: "single".to_string(),
-        pool_size: 1,
-        intra_threads: None,
-        inter_threads: None,
-        enable_mem_arena: true,
+        scenario: BenchmarkScenario::Single,
+        session: SessionArgs {
+            pool_size: 1,
+            provider: Some(ExecutionProviderArg::Cpu),
+            intra_threads: None,
+            inter_threads: None,
+            no_mem_arena: false,
+        },
         json: false,
     };
 
     let result = run_benchmark(args);
-    assert!(result.is_ok(), "単一質問ベンチマークの実行が成功すること。");
+    assert!(result.is_ok(), "単一質問ベンチマークの実行に成功。");
 }
 
 #[test]
@@ -45,18 +48,20 @@ fn test_run_benchmark_json_output() {
         model_dir,
         iterations: 1,
         warmup: 1,
-        provider: Some("cpu".to_string()),
-        scenario: "scratchpad".to_string(),
-        pool_size: 1,
-        intra_threads: None,
-        inter_threads: None,
-        enable_mem_arena: true,
+        scenario: BenchmarkScenario::Scratchpad,
+        session: SessionArgs {
+            pool_size: 1,
+            provider: Some(ExecutionProviderArg::Cpu),
+            intra_threads: None,
+            inter_threads: None,
+            no_mem_arena: false,
+        },
         json: true,
     };
 
     let result = run_benchmark(args);
     assert!(
         result.is_ok(),
-        "スクラッチパッドベンチマーク (JSON モード) の実行が成功すること。"
+        "スクラッチパッドベンチマーク (JSON モード) の実行に成功。"
     );
 }

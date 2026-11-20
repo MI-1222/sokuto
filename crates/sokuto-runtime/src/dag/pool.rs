@@ -1,7 +1,11 @@
-//! # ロックフリーセッション借用プールモジュール
+//! # ロックフリー非同期リソース借用プールモジュール
 //!
-//! Tokio 非同期タスクとブロッキング推論スレッド間のセッション借用を
+//! Tokio 非同期タスクとブロッキング推論スレッド間の排他借用を
 //! `crossbeam_queue::ArrayQueue` と `tokio::sync::Semaphore` でロックフリーに制御する。
+//!
+//! 同期推論エンジン(`InferenceEngine` / `DualSessionEngine`)内部の同期ラウンドロビン方式
+//! (`Vec<Mutex<Session>>`)とは異なり、非同期スケジューラ上で待機・タイムアウト・
+//! スレッド間転送を行うタスク向けに特化した汎用リソース管理プリミティブを提供する。
 
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -40,17 +44,25 @@ pub struct LowLatencyResourcePool<T: Send + 'static> {
 impl<T: Send + 'static> LowLatencyResourcePool<T> {
     /// リソースリストからプールを新規作成する。
     ///
+    /// `items` が空の場合は `capacity = 0` の無効化プールとして構築し、セマフォをクローズして
+    /// `acquire` を即座に拒否する。
+    ///
     /// # 引数
     /// - `items`: プールに初期格納するリソース一覧。
     pub fn new(items: Vec<T>) -> Self {
-        let capacity = items.len().max(1);
-        let queue = Arc::new(ArrayQueue::new(capacity));
+        let capacity = items.len();
+        // ArrayQueue::new(0) はパニックするため、キュー自体の確保容量のみ最小 1 に補正する。
+        let queue = Arc::new(ArrayQueue::new(capacity.max(1)));
         for item in items {
             let _ = queue.push(item);
         }
+        let permits = Arc::new(Semaphore::new(capacity));
+        if capacity == 0 {
+            permits.close();
+        }
         Self {
             resources: queue,
-            permits: Arc::new(Semaphore::new(capacity)),
+            permits,
             capacity,
         }
     }
@@ -69,10 +81,15 @@ impl<T: Send + 'static> LowLatencyResourcePool<T> {
     ///
     /// Tokio 非同期コンテキストでセマフォ許可証を取得後、キューから `pop` する。
     /// 返却された `PooledResource` は `'static` であり、`spawn_blocking` への転送が可能である。
+    /// キャパシティが 0 の空プールに対してはタイムアウト待機を行わず即座に `PoolError::Closed` を返す。
     ///
     /// # 引数
     /// - `timeout`: 取得待機タイムアウト時間。
     pub async fn acquire(&self, timeout: Duration) -> Result<PooledResource<T>, PoolError> {
+        if self.capacity == 0 {
+            return Err(PoolError::Closed);
+        }
+
         let permit_result =
             tokio::time::timeout(timeout, self.permits.clone().acquire_owned()).await;
 
@@ -127,11 +144,6 @@ impl<T: Send + 'static> Drop for PooledResource<T> {
         }
     }
 }
-
-/// ONNX Runtime セッション専用の低遅延借用プール型エイリアス。
-pub type LowLatencySessionPool = LowLatencyResourcePool<ort::session::Session>;
-/// 借用済み ONNX Runtime セッション型エイリアス。
-pub type PooledSession = PooledResource<ort::session::Session>;
 
 #[cfg(test)]
 mod tests {
@@ -188,5 +200,20 @@ mod tests {
         let res = handle.await.expect("スレッド完了すること。");
         assert_eq!(res, "session_a_processed");
         assert_eq!(pool.available(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_empty_resource_pool_rejects_acquire_immediately() {
+        let pool: LowLatencyResourcePool<i32> = LowLatencyResourcePool::new(vec![]);
+        assert_eq!(pool.capacity(), 0);
+        assert_eq!(pool.available(), 0);
+
+        let start = std::time::Instant::now();
+        let res = pool.acquire(Duration::from_secs(5)).await;
+        assert!(matches!(res, Err(PoolError::Closed)));
+        assert!(
+            start.elapsed() < Duration::from_millis(100),
+            "空プールではタイムアウト待機せず即座に拒否されること。"
+        );
     }
 }

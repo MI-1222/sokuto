@@ -18,11 +18,13 @@ pub mod router;
 pub use calibration::{
     DEFAULT_COARSE_POWER_ALPHA, DEFAULT_ENTROPY_TEMP_GAMMA, DirichletCalibrator,
     combine_and_reconstruct_probabilities, compute_fine_temperature, compute_normalized_entropy,
-    softmax_f64, temperature_scaled_softmax,
+    temperature_scaled_softmax,
 };
 pub use mapping::{HierarchicalMapping, HierarchicalMappingBuilder};
+#[allow(deprecated)]
+pub use router::HierarchicalEngine;
 pub use router::{
     CoarseToFineRouter, DEFAULT_BEAM_MARGIN_THRESHOLD, DEFAULT_CATCHALL_THRESHOLD,
-    DEFAULT_ESCALATE_CONFIDENCE_THRESHOLD, HierarchicalEngine, HierarchicalExecutionTrace,
+    DEFAULT_ESCALATE_CONFIDENCE_THRESHOLD, HierarchicalExecutionTrace, HierarchicalPredictor,
     HierarchicalResult, HierarchicalRouterConfig,
 };

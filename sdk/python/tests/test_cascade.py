@@ -20,6 +20,7 @@ from sokuto.cascade import (
     CircuitBreaker,
     CircuitState,
     DecisionRoute,
+    GatingConfig,
     GatingDecision,
     MockSystem2Provider,
     SokutoCascadeClient,
@@ -101,6 +102,74 @@ def test_gating_choice_ood_fallback() -> None:
     assert decision.escalate is True
     assert decision.is_ood is True
     assert "OOD 検知" in decision.reason
+
+
+def test_gating_choice_server_is_ood_false_overrides_energy_threshold() -> None:
+    """サーバーが is_ood=false と判定した場合、energy が SDK の閾値を超えても OOD としないことを検証する。"""
+    decision = evaluate_gating(
+        probabilities={"A": 0.94, "B": 0.06},
+        question_type="choice",
+        server_gating={"energy": 0.646, "is_ood": False},
+    )
+
+    assert decision.route == DecisionRoute.AUTO_EXECUTE
+    assert decision.escalate is False
+    assert decision.is_ood is False
+    assert decision.free_energy == pytest.approx(0.646)
+
+
+def test_gating_choice_server_is_ood_true_escalates_below_energy_threshold() -> None:
+    """サーバーが is_ood=true と判定した場合、energy が SDK の閾値以下でも OOD として扱うことを検証する。"""
+    decision = evaluate_gating(
+        probabilities={"A": 0.94, "B": 0.06},
+        question_type="choice",
+        server_gating={"energy": -3.0, "is_ood": True},
+    )
+
+    assert decision.route == DecisionRoute.FALLBACK
+    assert decision.escalate is True
+    assert decision.is_ood is True
+    assert "サーバーの OOD 判定" in decision.reason
+
+
+def test_gating_choice_explicit_energy_threshold_applies_on_top_of_server_is_ood() -> None:
+    """energy_threshold を明示した場合、サーバーが is_ood=false でも閾値超過で OOD とすることを検証する。"""
+    decision = evaluate_gating(
+        probabilities={"A": 0.94, "B": 0.06},
+        question_type="choice",
+        config=GatingConfig(energy_threshold=0.5),
+        server_gating={"energy": 0.646, "is_ood": False},
+    )
+
+    assert decision.route == DecisionRoute.FALLBACK
+    assert decision.is_ood is True
+    assert "自由エネルギー超過" in decision.reason
+
+
+def test_gating_choice_explicit_energy_threshold_not_exceeded_keeps_server_decision() -> None:
+    """energy_threshold を明示しても、energy が閾値以下ならサーバーの is_ood=false を維持することを検証する。"""
+    decision = evaluate_gating(
+        probabilities={"A": 0.94, "B": 0.06},
+        question_type="choice",
+        config=GatingConfig(energy_threshold=1.0),
+        server_gating={"energy": 0.646, "is_ood": False},
+    )
+
+    assert decision.route == DecisionRoute.AUTO_EXECUTE
+    assert decision.is_ood is False
+
+
+def test_gating_choice_server_without_is_ood_falls_back_to_energy_threshold() -> None:
+    """サーバーの応答に is_ood が無い場合、SDK の energy 閾値で判定することを検証する。"""
+    decision = evaluate_gating(
+        probabilities={"A": 0.94, "B": 0.06},
+        question_type="choice",
+        server_gating={"energy": 0.646},
+    )
+
+    assert decision.route == DecisionRoute.FALLBACK
+    assert decision.is_ood is True
+    assert "自由エネルギー超過" in decision.reason
 
 
 def test_gating_noul_primitive() -> None:
@@ -269,7 +338,7 @@ async def test_cascade_client_system1_auto_execute() -> None:
                 "gating": {"energy": -2.1},
             }
         },
-        "model_name": "sokuto-v1",
+        "model": "sokuto-v1",
     }
     mock_client.post.return_value = mock_resp
 
@@ -288,6 +357,7 @@ async def test_cascade_client_system1_auto_execute() -> None:
     assert result.source == CascadeSource.SYSTEM1
     assert result.decision == "credit_card"
     assert result.gating.route == DecisionRoute.AUTO_EXECUTE
+    assert result.model_name == "sokuto-v1"
     assert mock_s2.call_count == 0  # System 2 は呼ばれない！
 
 
@@ -630,7 +700,7 @@ async def test_execute_model_state_offloading_escalation_prompt_reconstitution()
                 },
             }
         },
-        "model_name": "sokuto-v1",
+        "model": "sokuto-v1",
     }
     mock_client.post.return_value = mock_resp
 

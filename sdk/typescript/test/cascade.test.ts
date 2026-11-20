@@ -21,7 +21,7 @@ import {
 
 describe("3軸 Pareto 最適ゲーティングエンジン", () => {
   it("高確信度 Choice 分布で auto_execute が判定されること", () => {
-    const probs = { A: 0.85, B: 0.10, C: 0.05 };
+    const probs = { A: 0.85, B: 0.1, C: 0.05 };
     const freeEnergy = -2.5;
 
     const decision = evaluateGating({
@@ -39,7 +39,7 @@ describe("3軸 Pareto 最適ゲーティングエンジン", () => {
   });
 
   it("上位2候補が僅差で競合する場合にエスカレーションされること", () => {
-    const probs = { Option1: 0.46, Option2: 0.44, Option3: 0.10 };
+    const probs = { Option1: 0.46, Option2: 0.44, Option3: 0.1 };
     const freeEnergy = -1.8;
 
     const decision = evaluateGating({
@@ -56,7 +56,10 @@ describe("3軸 Pareto 最適ゲーティングエンジン", () => {
 
   it("確率が全体に拡散している場合にエスカレーションされること", () => {
     const probs = [0.25, 0.25, 0.25, 0.25];
-    const decision = evaluateGating({ probabilities: probs, questionType: "choice" });
+    const decision = evaluateGating({
+      probabilities: probs,
+      questionType: "choice",
+    });
 
     assert.equal(decision.route, "confirm_or_escalate");
     assert.equal(decision.escalate, true);
@@ -64,7 +67,7 @@ describe("3軸 Pareto 最適ゲーティングエンジン", () => {
   });
 
   it("自由エネルギーが閾値を超過した場合に OOD として fallback すること", () => {
-    const probs = { A: 0.90, B: 0.10 };
+    const probs = { A: 0.9, B: 0.1 };
     const freeEnergy = 0.5;
 
     const decision = evaluateGating({
@@ -79,29 +82,104 @@ describe("3軸 Pareto 最適ゲーティングエンジン", () => {
     assert.ok(decision.reason.includes("OOD 検知"));
   });
 
+  it("サーバーが is_ood=false と判定した場合は energy が閾値を超えても OOD としないこと", () => {
+    const decision = evaluateGating({
+      probabilities: { A: 0.94, B: 0.06 },
+      questionType: "choice",
+      serverGating: { energy: 0.646, is_ood: false },
+    });
+
+    assert.equal(decision.route, "auto_execute");
+    assert.equal(decision.escalate, false);
+    assert.equal(decision.isOod, false);
+    assert.ok(Math.abs((decision.freeEnergy ?? 0) - 0.646) < 1e-9);
+  });
+
+  it("サーバーが is_ood=true と判定した場合は energy が閾値以下でも OOD として fallback すること", () => {
+    const decision = evaluateGating({
+      probabilities: { A: 0.94, B: 0.06 },
+      questionType: "choice",
+      serverGating: { energy: -3.0, is_ood: true },
+    });
+
+    assert.equal(decision.route, "fallback");
+    assert.equal(decision.escalate, true);
+    assert.equal(decision.isOod, true);
+    assert.ok(decision.reason.includes("サーバーの OOD 判定"));
+  });
+
+  it("energyThreshold を明示した場合はサーバーが is_ood=false でも閾値超過で OOD とすること", () => {
+    const decision = evaluateGating({
+      probabilities: { A: 0.94, B: 0.06 },
+      questionType: "choice",
+      config: { energyThreshold: 0.5 },
+      serverGating: { energy: 0.646, is_ood: false },
+    });
+
+    assert.equal(decision.route, "fallback");
+    assert.equal(decision.isOod, true);
+    assert.ok(decision.reason.includes("自由エネルギー超過"));
+  });
+
+  it("energyThreshold を明示しても閾値以下ならサーバーの is_ood=false を維持すること", () => {
+    const decision = evaluateGating({
+      probabilities: { A: 0.94, B: 0.06 },
+      questionType: "choice",
+      config: { energyThreshold: 1.0 },
+      serverGating: { energy: 0.646, is_ood: false },
+    });
+
+    assert.equal(decision.route, "auto_execute");
+    assert.equal(decision.isOod, false);
+  });
+
+  it("サーバーの応答に is_ood が無い場合は SDK の energy 閾値で判定すること", () => {
+    const decision = evaluateGating({
+      probabilities: { A: 0.94, B: 0.06 },
+      questionType: "choice",
+      serverGating: { energy: 0.646 },
+    });
+
+    assert.equal(decision.route, "fallback");
+    assert.equal(decision.isOod, true);
+    assert.ok(decision.reason.includes("自由エネルギー超過"));
+  });
+
   it("Noul (真偽値) プリミティブにおける判定", () => {
     // 高確信度
-    const dConfident = evaluateGating({ noulProbability: 0.95, questionType: "noul" });
+    const dConfident = evaluateGating({
+      noulProbability: 0.95,
+      questionType: "noul",
+    });
     assert.equal(dConfident.route, "auto_execute");
     assert.equal(dConfident.escalate, false);
-    assert.ok(Math.abs((dConfident.topMargin ?? 0) - 0.90) < 1e-5);
+    assert.ok(Math.abs((dConfident.topMargin ?? 0) - 0.9) < 1e-5);
 
     // 拮抗
-    const dAmbiguous = evaluateGating({ noulProbability: 0.52, questionType: "noul" });
+    const dAmbiguous = evaluateGating({
+      noulProbability: 0.52,
+      questionType: "noul",
+    });
     assert.equal(dAmbiguous.route, "confirm_or_escalate");
     assert.equal(dAmbiguous.escalate, true);
   });
 
   it("Score (順序尺度) における単峰充足と双峰性排除", () => {
     // 単峰
-    const pUnimodal = [0.05, 0.10, 0.70, 0.10, 0.05];
-    const dUnimodal = evaluateGating({ probabilities: pUnimodal, questionType: "score" });
+    const pUnimodal = [0.05, 0.1, 0.7, 0.1, 0.05];
+    const dUnimodal = evaluateGating({
+      probabilities: pUnimodal,
+      questionType: "score",
+    });
     assert.equal(dUnimodal.route, "auto_execute");
     assert.equal(dUnimodal.escalate, false);
 
     // 双峰性
-    const pBimodal = [0.48, 0.02, 0.00, 0.02, 0.48];
-    const dBimodal = evaluateGating({ probabilities: pBimodal, questionType: "score" });
+    const pBimodal = [0.48, 0.02, 0.0, 0.02, 0.48];
+    const dBimodal = evaluateGating({
+      probabilities: pBimodal,
+      questionType: "score",
+    });
     assert.equal(dBimodal.route, "confirm_or_escalate");
     assert.equal(dBimodal.escalate, true);
     assert.ok(dBimodal.reason.includes("双峰性"));
@@ -133,7 +211,7 @@ describe("3軸 Pareto 最適ゲーティングエンジン", () => {
     // normH = 1.10985 / 1.38629 = 0.80058
     // margin = 0.55 - 0.25 = 0.30
     assert.ok(Math.abs(normH - 0.800587) < 1e-4);
-    assert.ok(Math.abs(margin - 0.30) < 1e-5);
+    assert.ok(Math.abs(margin - 0.3) < 1e-5);
 
     const logits = [2.5, 1.2, 0.8, -0.5];
     const fe = computeFreeEnergy(logits, 1.0);
@@ -181,7 +259,7 @@ describe("対比型 Triage プロンプト合成", () => {
     const gating: any = {
       route: "fallback",
       escalate: true,
-      confidence: 0.30,
+      confidence: 0.3,
       freeEnergy: 0.8,
       isOod: true,
       reason: "自由エネルギー超過",
@@ -257,7 +335,7 @@ describe("SokutoCascadeClient 統合テスト", () => {
             gating: { energy: -2.3 },
           },
         },
-        model_name: "sokuto-v1",
+        model: "sokuto-v1",
       }),
     })) as any;
 
@@ -273,6 +351,7 @@ describe("SokutoCascadeClient 統合テスト", () => {
       assert.equal(result.source, "system1");
       assert.equal(result.decision, "vip");
       assert.equal(result.gating.route, "auto_execute");
+      assert.equal(result.modelName, "sokuto-v1");
       assert.equal(mockS2.callCount, 0); // System 2 は呼ばれない！
     } finally {
       globalThis.fetch = originalFetch;
@@ -312,7 +391,10 @@ describe("SokutoCascadeClient 統合テスト", () => {
       assert.equal(result.source, "system2");
       assert.equal(result.decision, "standard");
       assert.equal(result.gating.escalate, true);
-      assert.equal(result.system2Thinking, "利用額が境界線上であるため一般と判定。");
+      assert.equal(
+        result.system2Thinking,
+        "利用額が境界線上であるため一般と判定。",
+      );
       assert.equal(mockS2.callCount, 1);
     } finally {
       globalThis.fetch = originalFetch;
@@ -373,7 +455,10 @@ describe("SokutoCascadeClient 統合テスト", () => {
         state: `条項第${i + 1}条の文脈`,
         groundTruth,
         s1Choice: chosenS1,
-        s1Probs: chosenS1 === "valid" ? { valid: 0.94, invalid: 0.06 } : { invalid: 0.92, valid: 0.08 },
+        s1Probs:
+          chosenS1 === "valid"
+            ? { valid: 0.94, invalid: 0.06 }
+            : { invalid: 0.92, valid: 0.08 },
         s1Energy: -2.2,
         s2Decision: groundTruth,
       });
@@ -459,8 +544,14 @@ describe("SokutoCascadeClient 統合テスト", () => {
       const costReductionRate = 1.0 - s2Count / totalRequests;
       const overallAccuracy = totalCorrect / totalRequests;
 
-      assert.ok(costReductionRate >= 0.8, `コスト削減率: ${costReductionRate * 100}% >= 80%`);
-      assert.ok(overallAccuracy >= 0.92, `総合精度: ${overallAccuracy * 100}% >= 92%`);
+      assert.ok(
+        costReductionRate >= 0.8,
+        `コスト削減率: ${costReductionRate * 100}% >= 80%`,
+      );
+      assert.ok(
+        overallAccuracy >= 0.92,
+        `総合精度: ${overallAccuracy * 100}% >= 92%`,
+      );
     } finally {
       globalThis.fetch = originalFetch;
     }

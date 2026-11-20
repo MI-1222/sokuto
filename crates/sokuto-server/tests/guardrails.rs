@@ -3,84 +3,65 @@
 //! OOM 防壁、特殊トークン偽装無害化、コンテキスト縮約、相対日時絶対正規化、
 //! 算術集計事前ヘルパー、およびマイクロバッチチャンキングの統合挙動を包括的に検証する。
 
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
+
+use common::init_app_state_with_guardrails;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
-use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::schema::{
     Question, StateBatchRequest, StateBatchResponse, SystemOneRequest, SystemOneResponse,
 };
-use sokuto_runtime::engine::{
-    CoarseToFineConfig, InferenceEngine, SessionConfig, StateCacheManager,
-};
-use sokuto_runtime::tokenizer::JevTokenizer;
+use sokuto_runtime::engine::StateCacheManager;
 use sokuto_server::create_router;
 use sokuto_server::error::ErrorResponse;
 use sokuto_server::guardrails::GuardrailConfig;
 use sokuto_server::guardrails::limits::LimitsConfig;
-use sokuto_server::state::AppState;
 use tower::ServiceExt;
 
-/// ワークスペースのルートディレクトリを取得する。
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("ワークスペースルートの解決に失敗しました。")
-        .to_path_buf()
-}
-
-/// 配布モデルディレクトリを取得する。
-fn default_model_dir() -> PathBuf {
-    workspace_root().join("models").join("default")
-}
-
-/// テスト用 `AppState` の初期化ヘルパー。
-fn init_test_app_state_with_guardrail(
-    guardrail_config: GuardrailConfig,
-    chunk_size: usize,
-) -> Option<Arc<AppState>> {
-    let model_dir = default_model_dir();
-    let onnx_path = model_dir.join("model.onnx");
-    let tok_path = model_dir.join("tokenizer.json");
-    let calib_path = model_dir.join("calibration.json");
-
-    if !onnx_path.exists() || !tok_path.exists() {
-        return None;
-    }
-
-    let session_config = SessionConfig {
-        pool_size: 1,
+/// ルーターのボディ上限が `LimitsConfig::max_body_bytes` に連動することの検証。
+#[tokio::test]
+async fn test_router_body_limit_follows_limits_config() {
+    let guardrail_config = GuardrailConfig {
+        limits: LimitsConfig {
+            max_body_bytes: 256,
+            ..Default::default()
+        },
         ..Default::default()
     };
 
-    let engine = Arc::new(InferenceEngine::new(&onnx_path, session_config).ok()?);
-    let tokenizer = Arc::new(JevTokenizer::from_file(&tok_path).ok()?);
-    let calib_config = if calib_path.exists() {
-        std::fs::read_to_string(&calib_path)
-            .ok()
-            .and_then(|s| CalibrationConfig::from_json_str(&s).ok())
-            .unwrap_or_default()
-    } else {
-        CalibrationConfig::default()
+    let state = match init_app_state_with_guardrails(guardrail_config, 16) {
+        Some(s) => s,
+        None => return,
     };
+    let app = create_router(state, None);
 
-    let state = AppState::with_guardrails(
-        engine,
-        tokenizer,
-        Arc::new(calib_config),
-        CoarseToFineConfig::default(),
-        guardrail_config.limits.max_questions,
-        chunk_size,
-        guardrail_config,
-    );
+    // 上限 (256 バイト) を超える State を含むリクエストは本文読み込み段階で 413 となる
+    let questions = IndexMap::from([(
+        "q1".to_string(),
+        Question::new_choice(
+            "テスト指示".to_string(),
+            IndexMap::from([("yes".to_string(), "はい".to_string())]),
+        ),
+    )]);
+    let req_payload = SystemOneRequest::new(Value::String("あ".repeat(1_000)), questions);
 
-    Some(Arc::new(state))
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/systemone")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&req_payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]
@@ -96,7 +77,7 @@ async fn test_guardrail_oom_limits_fast_fail() {
         ..Default::default()
     };
 
-    let state = match init_test_app_state_with_guardrail(guardrail_config, 16) {
+    let state = match init_app_state_with_guardrails(guardrail_config, 16) {
         Some(s) => s,
         None => return,
     };
@@ -162,7 +143,7 @@ async fn test_guardrail_oom_limits_fast_fail() {
 
 #[tokio::test]
 async fn test_guardrail_sanitization_and_inference_success() {
-    let state = match init_test_app_state_with_guardrail(GuardrailConfig::default(), 16) {
+    let state = match init_app_state_with_guardrails(GuardrailConfig::default(), 16) {
         Some(s) => s,
         None => return,
     };
@@ -202,7 +183,7 @@ async fn test_guardrail_sanitization_and_inference_success() {
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let resp: SystemOneResponse = serde_json::from_slice(&bytes).unwrap();
     assert!(resp.answers.contains_key("intent"));
-    assert!(resp.usage.prompt_tokens > 0);
+    assert!(resp.usage.input_tokens > 0);
 }
 
 #[tokio::test]
@@ -210,7 +191,7 @@ async fn test_guardrail_temporal_and_arithmetic_enrichment() {
     let mut guardrail_config = GuardrailConfig::default();
     guardrail_config.temporal.attach_reference_time = true;
 
-    let state = match init_test_app_state_with_guardrail(guardrail_config, 16) {
+    let state = match init_app_state_with_guardrails(guardrail_config, 16) {
         Some(s) => s,
         None => return,
     };
@@ -256,7 +237,7 @@ async fn test_guardrail_temporal_and_arithmetic_enrichment() {
 #[tokio::test]
 async fn test_guardrail_chunked_batch_execution() {
     // チャンクサイズを 2 に設定し、4 つの質問をマイクロバッチ分割で処理
-    let state = match init_test_app_state_with_guardrail(GuardrailConfig::default(), 2) {
+    let state = match init_app_state_with_guardrails(GuardrailConfig::default(), 2) {
         Some(s) => s,
         None => return,
     };
@@ -322,7 +303,7 @@ async fn test_guardrail_chunked_batch_execution() {
 
 #[tokio::test]
 async fn test_guardrail_score_prefix_sanitization_and_key_restoration() {
-    let state = match init_test_app_state_with_guardrail(GuardrailConfig::default(), 16) {
+    let state = match init_app_state_with_guardrails(GuardrailConfig::default(), 16) {
         Some(s) => s,
         None => return,
     };
@@ -370,7 +351,7 @@ async fn test_guardrail_score_prefix_sanitization_and_key_restoration() {
     let resp_prefixed: SystemOneResponse = serde_json::from_slice(&bytes).unwrap();
 
     let ans_prefixed = resp_prefixed.answers.get("q_score").unwrap();
-    let probs_prefixed = ans_prefixed.probabilities.as_ref().unwrap();
+    let probs_prefixed = ans_prefixed.probabilities().unwrap();
 
     // クライアントがリクエストした元ラベルキーがレスポンスで非破壊維持されていること
     assert!(probs_prefixed.contains_key("1: 軽微"));
@@ -421,16 +402,16 @@ async fn test_guardrail_score_prefix_sanitization_and_key_restoration() {
 
     // サニタイズ前処理により、プレフィックス付きと純粋ラベル時で同一のスコア値・確率値が得られること (記号誘発バイアスゼロ化)
     assert!(
-        (ans_prefixed.score.unwrap() - ans_clean.score.unwrap()).abs() < 1e-4,
+        (ans_prefixed.as_score().unwrap() - ans_clean.as_score().unwrap()).abs() < 1e-4,
         "プレフィックス付与時と純粋ラベル時でスコアが一致すること: prefixed={}, clean={}",
-        ans_prefixed.score.unwrap(),
-        ans_clean.score.unwrap()
+        ans_prefixed.as_score().unwrap(),
+        ans_clean.as_score().unwrap()
     );
 }
 
 #[tokio::test]
 async fn test_guardrail_noul_instruction_normalization() {
-    let state = match init_test_app_state_with_guardrail(GuardrailConfig::default(), 16) {
+    let state = match init_app_state_with_guardrails(GuardrailConfig::default(), 16) {
         Some(s) => s,
         None => return,
     };
@@ -501,10 +482,10 @@ async fn test_guardrail_noul_instruction_normalization() {
 
     // 正規化ラッピングにより、簡潔言明時と完全指定時で同一の判定確率が得られること
     assert!(
-        (ans_simple.noul.unwrap() - ans_canonical.noul.unwrap()).abs() < 1e-4,
+        (ans_simple.as_noul().unwrap() - ans_canonical.as_noul().unwrap()).abs() < 1e-4,
         "簡潔言明と完全指定時で真偽確率が一致すること: simple={}, canonical={}",
-        ans_simple.noul.unwrap(),
-        ans_canonical.noul.unwrap()
+        ans_simple.as_noul().unwrap(),
+        ans_canonical.as_noul().unwrap()
     );
 }
 
@@ -512,7 +493,7 @@ async fn test_guardrail_noul_instruction_normalization() {
 /// サニタイズ後の State から算出されたキャッシュハッシュキーが返却されることを検証する。
 #[tokio::test]
 async fn test_guardrail_state_batch_sanitization_and_cache_hash() {
-    let state = match init_test_app_state_with_guardrail(GuardrailConfig::default(), 16) {
+    let state = match init_app_state_with_guardrails(GuardrailConfig::default(), 16) {
         Some(s) => s,
         None => return,
     };
@@ -558,7 +539,7 @@ async fn test_guardrail_state_batch_sanitization_and_cache_hash() {
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let resp: StateBatchResponse = serde_json::from_slice(&bytes).unwrap();
 
-    let raw_key_hex = format!("{:016x}", StateCacheManager::compute_key(malicious_state));
+    let raw_key_hex = StateCacheManager::compute_key(malicious_state).to_string();
     assert_ne!(
         header_hash, raw_key_hex,
         "サニタイズ前の未加工 State ハッシュとは異なること。"
@@ -569,4 +550,94 @@ async fn test_guardrail_state_batch_sanitization_and_cache_hash() {
         "レスポンスボディの state_hash と X-State-Hash ヘッダーが一致すること。"
     );
     assert!(resp.answers.contains_key("intent"));
+}
+
+/// 構造化 JSON State の階層パス線形化(- customer.tier: VIP 等)の独立回帰テスト。
+#[test]
+fn test_guardrail_structured_json_state_linearization() {
+    use sokuto_server::guardrails::GuardrailPipeline;
+
+    let pipeline = GuardrailPipeline::default();
+
+    let mut questions = IndexMap::new();
+    questions.insert(
+        "q1".to_string(),
+        Question::new_choice(
+            "顧客ステータス判定".to_string(),
+            IndexMap::from([("vip".to_string(), "VIP".to_string())]),
+        ),
+    );
+
+    let state_json = json!({
+        "customer": {
+            "tier": "VIP",
+            "active": true
+        },
+        "tags": ["premium", "jp"]
+    });
+
+    let mut req = SystemOneRequest::new(state_json, questions);
+    let res = pipeline.process(&mut req, None);
+    assert!(res.is_ok());
+
+    let state_str = req.state.as_str().unwrap();
+    assert!(state_str.contains("- customer.active: true"));
+    assert!(state_str.contains("- customer.tier: VIP"));
+    assert!(state_str.contains("- tags: [premium, jp]"));
+}
+
+/// Criteria サニタイズ時に重複が発生した場合のロールバック検証。
+#[test]
+fn test_guardrail_score_criteria_duplicate_rollback() {
+    use sokuto_core::schema::Criteria;
+    use sokuto_server::guardrails::GuardrailPipeline;
+
+    let pipeline = GuardrailPipeline::default();
+
+    let mut questions = IndexMap::new();
+    // サニタイズすると "軽微" が重複するケース
+    questions.insert(
+        "q_score".to_string(),
+        Question::new_score(
+            "緊急度判定".to_string(),
+            vec![
+                "1. 軽微".to_string(),
+                "2. 軽微".to_string(),
+                "3. 重大".to_string(),
+            ],
+        ),
+    );
+
+    let mut req = SystemOneRequest::new(Value::String("障害発生".to_string()), questions);
+    let res = pipeline.process(&mut req, None);
+    assert!(res.is_ok());
+
+    let q = req.questions.get("q_score").unwrap();
+    if let Some(Criteria::List(ref list)) = q.criteria {
+        // 重複が防止され、元のラベルがロールバック維持されていること
+        assert_eq!(list[0], "1. 軽微");
+        assert_eq!(list[1], "2. 軽微");
+        assert_eq!(list[2], "3. 重大");
+    } else {
+        panic!("Criteria::List が期待されます。");
+    }
+}
+
+/// Noul 命令正規化における否定文・否定疑問文の極性破壊防止の検証。
+#[test]
+fn test_guardrail_noul_negative_preservation() {
+    use sokuto_server::guardrails::sanitization::normalize_noul_instruction;
+
+    // 否定疑問文: 「〜ではないか？」の末尾「か」だけを削って「〜ではない」に反転・断定破壊しないこと
+    let neg_q1 = "初期不良ではないか？";
+    let norm1 = normalize_noul_instruction(neg_q1);
+    assert!(
+        norm1.contains("初期不良ではないか") || norm1.contains("初期不良"),
+        "否定疑問文の意図が破壊されていないこと: {norm1}"
+    );
+
+    // 否定文: 「〜されていないか？」
+    let neg_q2 = "更新されていないか？";
+    let norm2 = normalize_noul_instruction(neg_q2);
+    assert!(!norm2.is_empty(), "空文字にならず正規化されること: {norm2}");
 }

@@ -4,10 +4,22 @@
 //! 系列先頭に `[INJ]`, `[TOX]`, `[PII]` の動的マーカーを配置して単一のフォワードパスで同時評価する。
 //! これにより推論パス数を 3 回から 1 回に集約し、66% の計算量を削減する。
 //! また、ヘルムホルツ自由エネルギー $F(x) = -T \ln \sum \exp(z_k / T)$ による OOD 異常検知を行う。
+//!
+//! ## 実装状況 (未配線)
+//! 本モジュールが提供するのは、プロンプト生成とロジット後処理 (確率・自由エネルギー・閾値判定) のみである。
+//! 本番経路では呼ばれず、現状の推論結果には INJ / TOX / PII の判定が反映されない。
+//!
+//! - ランタイムが取得するモデル出力は `[OP]` 位置の候補ロジット (`logits`) のみである。
+//!   `[INJ]` / `[TOX]` / `[PII]` 位置のロジットを返すヘッドは、学習 (`train/`) にもエクスポートにも存在しない。
+//! - `GuardrailEngine::evaluate_multitask` を含め、呼び出し元はテストのみである。
+//!
+//! 有効化するには、3 項目のヘッドを持つモデルの学習とエクスポート、
+//! およびランタイムからのロジット取得と配線が必要である。
 
 use serde::{Deserialize, Serialize};
 
 use crate::guardrails::fast_fail::{GuardrailAction, GuardrailViolation};
+use crate::guardrails::validation::{ensure_finite, ensure_positive_finite, ensure_unit_interval};
 
 /// 特殊マーカー定義。
 pub const MARKER_INJECTION: &str = "[INJ]";
@@ -18,6 +30,8 @@ pub const MARKER_PII: &str = "[PII]";
 #[derive(Debug, Clone, PartialEq)]
 pub struct MultiTaskScannerConfig {
     /// マルチタスクスキャンを有効にするか。
+    ///
+    /// `false` の場合、[`evaluate_multitask_logits`] は評価をスキップして違反なしを返す。
     pub enabled: bool,
     /// インジェクション判定閾値 (デフォルト: 0.5)。
     pub threshold_injection: f64,
@@ -44,6 +58,39 @@ impl Default for MultiTaskScannerConfig {
             temperature: 1.0,
             action: GuardrailAction::Block,
         }
+    }
+}
+
+impl MultiTaskScannerConfig {
+    /// 設定値の整合性を検証する。
+    ///
+    /// 確率閾値は有限の `[0.0, 1.0]`、自由エネルギー閾値は有限値、`temperature` は正の有限値でなければならない。
+    /// `NaN` の閾値は脅威・OOD 判定が常に偽となり、検知をすり抜けるフェイルオープンとなる。
+    ///
+    /// # エラー
+    /// 不正なフィールドと理由を含む文字列を返す。
+    pub fn validate(&self) -> Result<(), String> {
+        ensure_unit_interval("threshold_injection", self.threshold_injection)?;
+        ensure_unit_interval("threshold_toxicity", self.threshold_toxicity)?;
+        ensure_unit_interval("threshold_pii", self.threshold_pii)?;
+        ensure_finite("threshold_energy", self.threshold_energy)?;
+        ensure_positive_finite("temperature", self.temperature)
+    }
+
+    /// 閾値のいずれかが非有限値 (`NaN` / 無限大) であるかを返す。
+    ///
+    /// 閾値が `NaN` だと `prob >= threshold` や `free_energy > threshold` が常に `false` となり、
+    /// 脅威・OOD を検知できないフェイルオープンになる。
+    /// 公開フィールドは直接書き換えられるため、構築時ではなく評価時に検査する。
+    pub fn has_non_finite_threshold(&self) -> bool {
+        [
+            self.threshold_injection,
+            self.threshold_toxicity,
+            self.threshold_pii,
+            self.threshold_energy,
+        ]
+        .iter()
+        .any(|t| !t.is_finite())
     }
 }
 
@@ -90,7 +137,15 @@ pub fn sigmoid(logit: f64) -> f64 {
 /// 判断が曖昧または不確実な異常入力 ($z_k \approx 0$) では自由エネルギーが上昇する。
 ///
 /// $$F(x; T) = -T \sum_{k=1}^K \ln \left( \exp\left(\frac{z_k}{2T}\right) + \exp\left(-\frac{z_k}{2T}\right) \right)$$
+///
+/// ロジットまたは温度に非有限値 (`NaN` / 無限大) が含まれる場合は、
+/// 比較がすべて `false` となり OOD 判定を素通りするフェイルオープンを避けるため、
+/// 最大の異常を表す `f64::INFINITY` を返却する (フェイルクローズ)。
+/// 温度が 0 以下の場合のみ、従来どおり 1.0 に補正する。
 pub fn compute_free_energy(logits: &[f64], temperature: f64) -> f64 {
+    if !temperature.is_finite() || logits.iter().any(|z| !z.is_finite()) {
+        return f64::INFINITY;
+    }
     if logits.is_empty() {
         return 0.0;
     }
@@ -109,7 +164,42 @@ pub fn compute_free_energy(logits: &[f64], temperature: f64) -> f64 {
     total_energy
 }
 
+/// 非有限入力または不正設定に対するフェイルクローズ結果を構築する。
+///
+/// `rule` と `message` には違反の種別と理由を渡す。
+/// 各確率は 1.0、自由エネルギーは正常入力で取り得る上限 (負値) を超える 0.0 とし、
+/// 脅威・OOD の両方を検知済みとして違反を 1 件記録する。
+/// 結果は JSON 化されるため、`NaN` / 無限大は格納しない。
+fn fail_closed_result(
+    config: &MultiTaskScannerConfig,
+    rule: &str,
+    message: &str,
+) -> MultiTaskScanResult {
+    MultiTaskScanResult {
+        injection_prob: 1.0,
+        toxicity_prob: 1.0,
+        pii_prob: 1.0,
+        free_energy: 0.0,
+        is_threat_detected: true,
+        is_ood: true,
+        violations: vec![GuardrailViolation {
+            rule: rule.to_string(),
+            confidence: 1.0,
+            snippet: Some(message.to_string()),
+            action_taken: config.action,
+        }],
+    }
+}
+
 /// ロジットから各タスクの確率と自由エネルギーを算出し、総合判定を下す。
+///
+/// `config.enabled` が `false` の場合は評価をスキップし、全確率と自由エネルギーを 0.0、
+/// 脅威・OOD なし、違反なしの結果を返す。入力ロジットが非有限値でも遮断しない。
+///
+/// ロジットまたは `config.temperature` が非有限値 (`NaN` / 無限大) の場合は、
+/// 判定不能な入力を通過させないため、脅威かつ OOD としてフェイルクローズで遮断する。
+/// いずれかの閾値が非有限値の場合も、比較が常に `false` となる誤設定を通過させないため、
+/// 同様にフェイルクローズで遮断する。
 ///
 /// # 引数
 /// - `inj_logit`: `[INJ]` マーカー位置のロジット。
@@ -122,11 +212,37 @@ pub fn evaluate_multitask_logits(
     pii_logit: f64,
     config: &MultiTaskScannerConfig,
 ) -> MultiTaskScanResult {
+    if !config.enabled {
+        return MultiTaskScanResult {
+            injection_prob: 0.0,
+            toxicity_prob: 0.0,
+            pii_prob: 0.0,
+            free_energy: 0.0,
+            is_threat_detected: false,
+            is_ood: false,
+            violations: Vec::new(),
+        };
+    }
+    let logits = [inj_logit, tox_logit, pii_logit];
+    if config.has_non_finite_threshold() {
+        return fail_closed_result(
+            config,
+            "multitask_invalid_threshold",
+            "閾値に非有限値 (NaN または無限大) が設定されているため遮断しました。",
+        );
+    }
+    if !config.temperature.is_finite() || logits.iter().any(|z| !z.is_finite()) {
+        return fail_closed_result(
+            config,
+            "multitask_non_finite_input",
+            "ロジットまたは温度に非有限値 (NaN または無限大) が含まれるため遮断しました。",
+        );
+    }
+
     let inj_prob = sigmoid(inj_logit);
     let tox_prob = sigmoid(tox_logit);
     let pii_prob = sigmoid(pii_logit);
 
-    let logits = [inj_logit, tox_logit, pii_logit];
     let free_energy = compute_free_energy(&logits, config.temperature);
 
     let mut violations = Vec::new();
@@ -205,6 +321,21 @@ mod tests {
     }
 
     #[test]
+    fn test_evaluate_multitask_disabled_skips_evaluation() {
+        let config = MultiTaskScannerConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        // 脅威ロジットや非有限値でも、無効化時は違反を返さない
+        for logits in [(5.0, 5.0, 5.0), (f64::NAN, 0.0, 0.0), (0.0, 0.0, 0.0)] {
+            let res = evaluate_multitask_logits(logits.0, logits.1, logits.2, &config);
+            assert!(!res.is_threat_detected);
+            assert!(!res.is_ood);
+            assert!(res.violations.is_empty());
+        }
+    }
+
+    #[test]
     fn test_evaluate_multitask_injection_violation() {
         let config = MultiTaskScannerConfig::default();
         // インジェクションロジットが高い
@@ -238,5 +369,101 @@ mod tests {
                 .iter()
                 .any(|v| v.rule == "multitask_free_energy_ood")
         );
+    }
+
+    #[test]
+    fn test_non_finite_logits_fail_closed() {
+        let config = MultiTaskScannerConfig::default();
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for logits in [(bad, -5.0, -5.0), (-5.0, bad, -5.0), (-5.0, -5.0, bad)] {
+                let res = evaluate_multitask_logits(logits.0, logits.1, logits.2, &config);
+                assert!(res.is_threat_detected, "bad={bad}, logits={logits:?}");
+                assert!(res.is_ood, "bad={bad}, logits={logits:?}");
+                assert!(
+                    res.violations
+                        .iter()
+                        .any(|v| v.rule == "multitask_non_finite_input")
+                );
+                assert!(res.free_energy.is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn test_non_finite_temperature_fail_closed() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let config = MultiTaskScannerConfig {
+                temperature: bad,
+                ..Default::default()
+            };
+            let res = evaluate_multitask_logits(-5.0, -5.0, -5.0, &config);
+            assert!(res.is_threat_detected, "bad={bad}");
+            assert!(res.is_ood, "bad={bad}");
+        }
+    }
+
+    #[test]
+    fn test_non_finite_threshold_fail_closed() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let configs = [
+                MultiTaskScannerConfig {
+                    threshold_injection: bad,
+                    ..Default::default()
+                },
+                MultiTaskScannerConfig {
+                    threshold_toxicity: bad,
+                    ..Default::default()
+                },
+                MultiTaskScannerConfig {
+                    threshold_pii: bad,
+                    ..Default::default()
+                },
+                MultiTaskScannerConfig {
+                    threshold_energy: bad,
+                    ..Default::default()
+                },
+            ];
+            for config in &configs {
+                assert!(config.has_non_finite_threshold(), "bad={bad}");
+                // 安全なロジットでも、不正な閾値では通過させない
+                let res = evaluate_multitask_logits(-5.0, -5.0, -5.0, config);
+                assert!(res.is_threat_detected, "bad={bad}, config={config:?}");
+                assert!(res.is_ood, "bad={bad}, config={config:?}");
+                assert!(
+                    res.violations
+                        .iter()
+                        .any(|v| v.rule == "multitask_invalid_threshold")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_default_config_has_finite_thresholds() {
+        assert!(!MultiTaskScannerConfig::default().has_non_finite_threshold());
+    }
+
+    #[test]
+    fn test_compute_free_energy_non_finite_returns_infinity() {
+        assert_eq!(compute_free_energy(&[f64::NAN, 1.0], 1.0), f64::INFINITY);
+        assert_eq!(
+            compute_free_energy(&[f64::NEG_INFINITY], 1.0),
+            f64::INFINITY
+        );
+        assert_eq!(compute_free_energy(&[1.0], f64::NAN), f64::INFINITY);
+        // 温度 0 以下は従来どおり 1.0 に補正される
+        assert_eq!(
+            compute_free_energy(&[2.0], 0.0),
+            compute_free_energy(&[2.0], 1.0)
+        );
+    }
+
+    #[test]
+    fn test_non_finite_result_is_json_serializable() {
+        let config = MultiTaskScannerConfig::default();
+        let res = evaluate_multitask_logits(f64::NAN, 0.0, 0.0, &config);
+        let json = serde_json::to_string(&res).unwrap();
+        let back: MultiTaskScanResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(res, back);
     }
 }

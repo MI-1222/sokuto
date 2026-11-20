@@ -1,6 +1,8 @@
 # POST /v1/systemone 推論 API 仕様
 
-`POST /v1/systemone` は、TypeSafe AI Jev 互換の非自己回帰型判断推論エンドポイントです。
+`POST /v1/systemone` は、TypeSafe AI の Jev を参考にした形式の、非自己回帰型判断推論エンドポイントです。
+
+Jev とは完全な互換ではありません。`box`、`assets`(画像入力)、エラーレスポンスの形式などが異なります。Cloudflare Workers AI の Clef との差分も含め、差分の一覧は [API 共通仕様](index.md) の「2. Jev 互換性とインターフェース特性」を参照してください。
 
 共通のコンテキスト(`state`)と複数の質問群(`questions`)を受け取り、単一のフォワードパスで型付き確率決定(Choice, Score, Noul)を一括導出して返却します。
 
@@ -49,12 +51,12 @@
 
 | フィールド名                  | 型                    |   必須   | 説明                                                                                                 |
 | :---------------------------- | :-------------------- | :------: | :--------------------------------------------------------------------------------------------------- |
-| `model`                       | 文字列                |   任意   | 推論に使用するモデル識別子。ローカル運用時は省略可能(ロード済みモデルが使用されます)。               |
-| `state`                       | 文字列 / オブジェクト | **必須** | 判断材料となるコンテキストデータ。自然言語文字列のほか、JSON オブジェクトや配列も指定可能です。      |
+| `model`                       | 文字列                |   任意   | Jev との形式の対応のために受け付けますが、推論には使いません(ロード済みモデルが使用されます)。省略可能です。 |
+| `state`                       | 文字列 / オブジェクト / 配列 | **必須** | 判断材料となるコンテキストデータ。自然言語文字列のほか、JSON オブジェクトや配列も指定可能です。      |
 | `questions`                   | マップ                | **必須** | 質問識別子(任意の文字列キー)をキーとする質問オブジェクトのマップ(1〜128 件)。                        |
 | `questions.<id>.type`         | 文字列                | **必須** | 決定プリミティブ種別(`choice`、`score`、`noul`)。                                                    |
-| `questions.<id>.instructions` | 文字列                | **必須** | モデルに対する自然言語の評価指示文。                                                                 |
-| `questions.<id>.criteria`     | マップ / 配列         | 条件付き | 評価基準。`choice` 型は候補キーと説明のマップ、`score` 型は段階基準の配列、`noul` 型は省略します。   |
+| `questions.<id>.instructions` | 文字列 / オブジェクト / 配列 | **必須** | モデルに対する自然言語の評価指示文。オブジェクトと配列は、キーを辞書順に整列した JSON 文字列として扱います。 |
+| `questions.<id>.criteria`     | マップ / 配列         | 条件付き | 評価基準。`choice` 型は候補キーと説明のマップ、`score` 型は段階基準の配列、`noul` 型は省略可能です(指定しても推論には使われません)。   |
 | `gating`                      | オブジェクト          |   任意   | 確信度ゲーティング(AutoExecute / ConfirmOrEscalate / Fallback)の閾値制御パラメータ(未指定時は無効)。 |
 
 #### GatingConfig パラメータ詳細
@@ -86,7 +88,7 @@
 離散的な複数の選択肢から最も適切な 1 つを選択し、全選択肢の確率分布と確信度を算出します。
 
 - **`type`**: `"choice"`
-- **`criteria`**: 候補識別子(文字列)と候補説明文(文字列)のキー・バリュー形式オブジェクト(1〜255 個)。
+- **`criteria`**: 候補識別子(文字列)と候補説明文(文字列、オブジェクト、配列、または `null`)のキー・バリュー形式オブジェクト(1〜255 個)。説明文のオブジェクトと配列は、キーを辞書順に整列した JSON 文字列として扱います。説明文が `null` または空文字の候補は、識別子だけで解釈されます。説明文どうしが重複していても構いません。
 - **用途**: カテゴリ分類、担当部署ルーティング、意図判定など。
 
 ```json
@@ -127,7 +129,7 @@
 与えられた前提(`state`)において、指示文(`instructions`)の言明が真(True)である確率 $P(\text{true}) \in [0.0, 1.0]$ を直接算出します。
 
 - **`type`**: `"noul"`
-- **`criteria`**: 不要(省略、または `null`)。
+- **`criteria`**: 省略可(省略、または `null`)。Jev と同じ `{"true": "...", "false": "..."}` の形式も受け付けますが、説明文は推論に使われません。
 - **用途**: スパム判定、ポリシー違反チェック、解約リスク判定など。
 
 ```json
@@ -145,13 +147,18 @@
 
 ```json
 {
+  "model": "string",
   "answers": {
     "<question_id>": {
+      "type": "choice | score | noul",
       "choice": "string", // Choice 型時
       "score": "number", // Score 型時
       "noul": "number", // Noul 型時
+      "legend": {
+        "<index>": "string" // Score 型のみ
+      },
       "probabilities": {
-        "<label>": "number"
+        "<label または index>": "number" // Choice 型は候補ラベル、Score 型は legend と同じ添字
       },
       "confidence": "number",
       "gating": {
@@ -177,9 +184,8 @@
     }
   },
   "usage": {
-    "prompt_tokens": "integer",
-    "completion_tokens": 0,
-    "total_tokens": "integer"
+    "input_tokens": "integer",
+    "output_tokens": 0
   },
   "routing": {
     "aggregate_route": "auto_execute | confirm_or_escalate | fallback",
@@ -195,16 +201,18 @@
 
 | フィールド名                 | 型           | 説明                                                                                                 |
 | :--------------------------- | :----------- | :--------------------------------------------------------------------------------------------------- |
+| `model`                      | 文字列       | 判定に使用したモデルの名前。起動時の `SOKUTO_MODEL_NAME` の値(未設定の場合は `sokuto`)。              |
 | `answers`                    | マップ       | 質問 ID をキーとする回答オブジェクトのマップ。                                                       |
+| `answers.<id>.type`          | 文字列       | 回答の種別(`choice`、`score`、`noul`)。質問の `type` と一致します。                                  |
 | `answers.<id>.choice`        | 文字列       | Choice 型の採択候補ラベル(最大確率のキー)。                                                          |
 | `answers.<id>.score`         | 数値         | Score 型の加重平均期待値(0 から始まる段階インデックスの加重平均値: $0.0 \le \text{score} \le M-1$)。 |
 | `answers.<id>.noul`          | 数値         | Noul 型の言明真実確率(0.0 〜 1.0)。                                                                  |
-| `answers.<id>.probabilities` | マップ       | 全候補・全段階の事後較正済み確率分布(合計 1.0)。                                                     |
+| `answers.<id>.legend`        | マップ       | Score 型のみ。評価段階の添字(`"0"`, `"1"`, ...)から、`criteria` で指定した段階の説明文への対応。    |
+| `answers.<id>.probabilities` | マップ       | 全候補・全段階の事後較正済み確率分布(合計 1.0)。キーは、Choice 型では候補ラベル、Score 型では `legend` と同じ添字。 |
 | `answers.<id>.confidence`    | 数値         | 分布の尖り度に基づく正規化確信度スコア(0.0 〜 1.0)。                                                 |
 | `answers.<id>.gating`        | オブジェクト | ゲーティング有効時の単一回答ルーティング詳細(ルート、確信度、マージン、OOD、理由など)。              |
-| `usage.prompt_tokens`        | 整数         | 入力コンテキスト(State + Questions)のトークン総数。                                                  |
-| `usage.completion_tokens`    | 整数         | **常に 0**(文章生成を行わないため)。                                                                 |
-| `usage.total_tokens`         | 整数         | `prompt_tokens` と同値。                                                                             |
+| `usage.input_tokens`         | 整数         | 入力コンテキスト(State + Questions)のトークン総数。                                                  |
+| `usage.output_tokens`        | 整数         | **常に 0**(文章生成を行わないため)。                                                                 |
 | `routing`                    | オブジェクト | リクエスト全体の集約ルーティングサマリー(ゲーティング有効時のみ返却)。                               |
 | `routing.aggregate_route`    | 文字列       | リクエスト全体の集約ルート(`auto_execute`, `confirm_or_escalate`, `fallback`)。                      |
 | `routing.auto_execute_count` | 整数         | `auto_execute` と判定された質問数。                                                                  |
@@ -265,8 +273,10 @@ curl -X POST http://localhost:3000/v1/systemone \
 
 ```json
 {
+  "model": "sokuto",
   "answers": {
     "category": {
+      "type": "choice",
       "choice": "billing",
       "probabilities": {
         "billing": 0.8425093951134971,
@@ -276,7 +286,7 @@ curl -X POST http://localhost:3000/v1/systemone \
       "confidence": 0.37928451301496874
     }
   },
-  "usage": { "prompt_tokens": 88, "completion_tokens": 0, "total_tokens": 88 }
+  "usage": { "input_tokens": 88, "output_tokens": 0 }
 }
 ```
 
@@ -325,8 +335,10 @@ curl -X POST http://localhost:3000/v1/systemone \
 
 ```json
 {
+  "model": "sokuto",
   "answers": {
     "department": {
+      "type": "choice",
       "choice": "infra",
       "probabilities": {
         "infra": 0.6260732509772025,
@@ -336,18 +348,25 @@ curl -X POST http://localhost:3000/v1/systemone \
       "confidence": 0.06874910543071916
     },
     "urgency": {
+      "type": "score",
       "score": 1.9494735099449243,
+      "legend": {
+        "0": "低(業務影響なし)",
+        "1": "中(一部機能の軽微な遅延)",
+        "2": "高(主要機能の一部が利用不可)",
+        "3": "最重要(クリティカルな全機能停止または決済不能)"
+      },
       "probabilities": {
-        "低(業務影響なし)": 0.22693520256035923,
-        "中(一部機能の軽微な遅延)": 0.12791272427756212,
-        "高(主要機能の一部が利用不可)": 0.11389543381887367,
-        "最重要(クリティカルな全機能停止または決済不能)": 0.531256639343205
+        "0": 0.22693520256035923,
+        "1": 0.12791272427756212,
+        "2": 0.11389543381887367,
+        "3": 0.531256639343205
       },
       "confidence": 0.3047301121489252
     },
-    "is_incident": { "noul": 0.27038719371797926 }
+    "is_incident": { "type": "noul", "noul": 0.27038719371797926 }
   },
-  "usage": { "prompt_tokens": 211, "completion_tokens": 0, "total_tokens": 211 }
+  "usage": { "input_tokens": 211, "output_tokens": 0 }
 }
 ```
 
@@ -385,8 +404,10 @@ curl -X POST http://localhost:3000/v1/systemone \
 
 ````json
 {
+  "model": "sokuto",
   "answers": {
     "inquiry_type": {
+      "type": "choice",
       "choice": "login_failure",
       "probabilities": {
         "refund": 0.267831258625312,
@@ -413,7 +434,7 @@ curl -X POST http://localhost:3000/v1/systemone \
       }
     }
   },
-  "usage": { "prompt_tokens": 59, "completion_tokens": 0, "total_tokens": 59 },
+  "usage": { "input_tokens": 59, "output_tokens": 0 },
   "routing": {
     "aggregate_route": "fallback",
     "auto_execute_count": 0,

@@ -213,6 +213,51 @@ services:
           memory: 512M
 ```
 
+#### 応答のモデル名の設定
+
+推論の応答(`POST /v1/systemone` と `POST /v1/systemone/state-batch`)の `model` には、環境変数 `SOKUTO_MODEL_NAME` の値が入ります。
+未設定、または空白のみの場合は、固定の文字列 `sokuto` を返します。モデルディレクトリのパスは使いません。
+CLI では `sokuto serve --model-name <名前>` でも指定できます。
+
+```yaml
+environment:
+  - SOKUTO_MODEL_NAME=sokuto-ja-310m-int8
+```
+
+#### モデル一覧の設定
+
+`GET /v1/models` は、配信中のモデル 1 件を `{"models": [{"name", "description", "release_date"}]}` の形で返します。
+
+| 項目 | 環境変数 | CLI | 未設定の場合 |
+| :-- | :-- | :-- | :-- |
+| `name` | `SOKUTO_MODEL_NAME` | `--model-name` | 固定の文字列 `sokuto` (推論の応答の `model` と同じ値) |
+| `description` | `SOKUTO_MODEL_DESCRIPTION` | `--model-description` | 固定の説明文 |
+| `release_date` | `SOKUTO_MODEL_RELEASE_DATE` | `--model-release-date` | 応答から省略する |
+
+- `release_date` は `YYYY-MM-DD` 形式の実在する日付で指定します。解釈できない値は、警告ログを出して省略します。
+- Jev は `release_date` を必須としていますが、sokuto にはモデルの公開日を知る手段がないため、指定がなければ偽の日付を入れず省略します。
+
+```yaml
+environment:
+  - SOKUTO_MODEL_NAME=sokuto-ja-310m-int8
+  - SOKUTO_MODEL_RELEASE_DATE=2026-09-15
+```
+
+#### CORS (ブラウザからの呼び出し) の設定
+
+サーバーは認証機構を持たないため、既定では CORS ヘッダを付与せず、同一オリジンからのアクセスのみを許可します。
+別オリジンの Web ページから直接呼び出す場合は、環境変数 `SOKUTO_CORS_ALLOWED_ORIGINS` に許可オリジンをカンマ区切りで指定してください。
+
+```yaml
+environment:
+  - SOKUTO_CORS_ALLOWED_ORIGINS=https://app.example.com,http://localhost:5173
+```
+
+- 形式は `scheme://host[:port]` で、末尾スラッシュやパスは指定できません。
+- `*` を指定すると全オリジンを許可します。認証の無い API が任意の Web ページから呼べるようになるため、閉域網での検証用途に限定してください。
+- `sokuto serve` では `--cors-allowed-origin` でも指定できます。
+- サーバー間通信 (cURL や SDK 等) は CORS の対象外のため、設定は不要です。
+
 ### 3.2 サービス起動コマンド
 
 ```bash

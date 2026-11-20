@@ -4,43 +4,103 @@
 //! 単一質問、並列バッチ、大規模候補探索 (Coarse-to-Fine)、およびスクラッチパッド再利用時の
 //! 純粋な計算レイテンシとスループットを精密に計測する。
 
-use std::fs;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::schema::Question;
 use sokuto_runtime::engine::coarse::CoarseToFineConfig;
-use sokuto_runtime::engine::{BatchScratchpad, ExecutionProvider, InferenceEngine, SessionConfig};
+use sokuto_runtime::engine::{BatchScratchpad, InferenceEngine};
 use sokuto_runtime::tokenizer::JevTokenizer;
 
-use crate::commands::serve::{parse_provider, validate_model_dir};
+use crate::commands::model_dir::{ModelArtifactPaths, load_calibration_config, validate_model_dir};
+use crate::commands::session_config::SessionArgs;
+use crate::error::CliError;
+
+/// ベンチマーク実行対象シナリオ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BenchmarkScenario {
+    /// 全シナリオを実行する。
+    #[default]
+    All,
+    /// 単一質問推論シナリオ (Choice, Score, Noul)。
+    Single,
+    /// バッチスケーリングシナリオ (Q=1, 2, 4, 8)。
+    Batch,
+    /// 粗密2段階探索シナリオ (Coarse-to-Fine vs Flat)。
+    Coarse,
+    /// スクラッチパッド再利用シナリオ。
+    Scratchpad,
+}
+
+impl BenchmarkScenario {
+    /// 単一質問シナリオを実行対象に含むかを判定する。
+    pub fn should_run_single(&self) -> bool {
+        matches!(self, Self::All | Self::Single)
+    }
+
+    /// バッチスケーリングシナリオを実行対象に含むかを判定する。
+    pub fn should_run_batch(&self) -> bool {
+        matches!(self, Self::All | Self::Batch)
+    }
+
+    /// 粗密2段階探索シナリオを実行対象に含むかを判定する。
+    pub fn should_run_coarse(&self) -> bool {
+        matches!(self, Self::All | Self::Coarse)
+    }
+
+    /// スクラッチパッド再利用シナリオを実行対象に含むかを判定する。
+    pub fn should_run_scratchpad(&self) -> bool {
+        matches!(self, Self::All | Self::Scratchpad)
+    }
+}
+
+impl std::fmt::Display for BenchmarkScenario {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::All => write!(f, "all"),
+            Self::Single => write!(f, "single"),
+            Self::Batch => write!(f, "batch"),
+            Self::Coarse => write!(f, "coarse"),
+            Self::Scratchpad => write!(f, "scratchpad"),
+        }
+    }
+}
 
 /// ベンチマーク実行構成パラメータ。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, clap::Args, PartialEq, Eq)]
 pub struct BenchmarkArgs {
     /// モデルファイル格納ディレクトリ。
+    #[arg(short, long, default_value = "models/default")]
     pub model_dir: PathBuf,
+
     /// 測定反復回数。
+    #[arg(
+        short = 'n',
+        long,
+        default_value_t = 50,
+        value_parser = clap::builder::RangedI64ValueParser::<usize>::new().range(1..)
+    )]
     pub iterations: usize,
+
     /// ウォームアップ反復回数。
+    #[arg(short = 'w', long, default_value_t = 10)]
     pub warmup: usize,
-    /// 優先 Execution Provider。
-    pub provider: Option<String>,
-    /// 実行対象シナリオ ("all", "single", "batch", "coarse", "scratchpad")。
-    pub scenario: String,
-    /// セッションプールサイズ。
-    pub pool_size: usize,
-    /// 単一オペレータ内の並列スレッド数 (intra-op)。
-    pub intra_threads: Option<usize>,
-    /// 複数オペレータ間の並列スレッド数 (inter-op)。
-    pub inter_threads: Option<usize>,
-    /// CPU メモリアリーナを有効化するかどうか。
-    pub enable_mem_arena: bool,
+
+    /// 実行対象シナリオ (all, single, batch, coarse, scratchpad)。
+    #[arg(short = 's', long, default_value = "all")]
+    pub scenario: BenchmarkScenario,
+
+    /// ONNX Runtime セッション構成引数。
+    #[command(flatten)]
+    pub session: SessionArgs,
+
     /// CI 連携用 JSON 形式出力フラグ。
+    #[arg(long)]
     pub json: bool,
 }
 
@@ -84,7 +144,7 @@ pub struct BenchmarkSuiteResult {
 
 /// 時間測定値配列から統計量を算出する。
 fn compute_stats(name: &str, decisions_per_run: usize, durations_ms: &mut [f64]) -> ScenarioStats {
-    durations_ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    durations_ms.sort_by(f64::total_cmp);
     let n = durations_ms.len();
 
     let min_ms = durations_ms.first().copied().unwrap_or(0.0);
@@ -127,48 +187,57 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
-/// ベンチマークコマンドを実行する。
-pub fn run_benchmark(args: BenchmarkArgs) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // 1. モデルディレクトリ検証
-    if let Err(err) = validate_model_dir(&args.model_dir) {
-        eprintln!("エラー: {err}");
-        return Err(err.into());
+/// 指定されたシナリオ操作をウォームアップ実行および本測定し、統計量を算出する。
+fn measure_scenario<F, T, E>(
+    name: &str,
+    decisions_per_run: usize,
+    warmup: usize,
+    iterations: usize,
+    mut op: F,
+) -> Result<ScenarioStats, CliError>
+where
+    F: FnMut() -> Result<T, E>,
+    E: Into<CliError>,
+{
+    for _ in 0..warmup {
+        let res = std::hint::black_box(op().map_err(Into::into)?);
+        drop(res);
     }
+    let mut durations = Vec::with_capacity(iterations);
+    for _ in 0..iterations {
+        let start = Instant::now();
+        let res = std::hint::black_box(op().map_err(Into::into)?);
+        drop(res);
+        durations.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    Ok(compute_stats(name, decisions_per_run, &mut durations))
+}
+
+/// ベンチマークコマンドを実行する。
+pub fn run_benchmark(args: BenchmarkArgs) -> Result<(), CliError> {
+    // 引数の妥当性検証 (多層防御)
+    if args.iterations == 0 {
+        return Err(CliError::Config(
+            "測定反復回数 (iterations) には 1 以上の整数を指定してください。".to_string(),
+        ));
+    }
+
+    // 1. モデルディレクトリ検証
+    validate_model_dir(&args.model_dir)?;
 
     // 2. セッション設定の構築
-    let mut session_config = SessionConfig {
-        pool_size: args.pool_size.max(1),
-        intra_threads: args.intra_threads,
-        inter_threads: args.inter_threads.or(Some(1)),
-        enable_mem_arena: args.enable_mem_arena,
-        ..Default::default()
-    };
-    if let Some(ref provider_str) = args.provider {
-        let provider = parse_provider(provider_str)?;
-        session_config.preferred_providers = match provider {
-            ExecutionProvider::Auto => SessionConfig::default().preferred_providers,
-            other => vec![other, ExecutionProvider::CPU],
-        };
-    }
+    let session_config = args.session.build_config();
 
-    let onnx_path = args.model_dir.join("model.onnx");
-    let tok_path = args.model_dir.join("tokenizer.json");
-    let calib_path = args.model_dir.join("calibration.json");
+    let artifact_paths = ModelArtifactPaths::resolve(&args.model_dir);
 
     eprintln!(
         "推論エンジンおよびトークナイザーをロード中 (パス: {})...",
         args.model_dir.display()
     );
 
-    let engine = InferenceEngine::new(&onnx_path, session_config)?;
-    let tokenizer = JevTokenizer::from_file(&tok_path)?;
-
-    let calib_config = if calib_path.exists() {
-        let calib_json = fs::read_to_string(&calib_path)?;
-        CalibrationConfig::from_json_str(&calib_json)?
-    } else {
-        CalibrationConfig::default()
-    };
+    let engine = InferenceEngine::new(&artifact_paths.model_onnx, session_config)?;
+    let tokenizer = JevTokenizer::from_file(&artifact_paths.tokenizer_json)?;
+    let calib_config = load_calibration_config(&args.model_dir)?;
 
     let active_provider = engine.active_provider().name().to_string();
     eprintln!("アクティブ Execution Provider: {active_provider}");
@@ -183,113 +252,128 @@ pub fn run_benchmark(args: BenchmarkArgs) -> Result<(), Box<dyn std::error::Erro
         scenarios: Vec::new(),
     };
 
-    let scenario_filter = args.scenario.to_lowercase();
-    let should_run_single = scenario_filter == "all" || scenario_filter == "single";
-    let should_run_batch = scenario_filter == "all" || scenario_filter == "batch";
-    let should_run_coarse = scenario_filter == "all" || scenario_filter == "coarse";
-    let should_run_scratch = scenario_filter == "all" || scenario_filter == "scratchpad";
+    let should_run_single = args.scenario.should_run_single();
+    let should_run_batch = args.scenario.should_run_batch();
+    let should_run_coarse = args.scenario.should_run_coarse();
+    let should_run_scratch = args.scenario.should_run_scratchpad();
 
-    // --- シナリオ 1: Single Choice (K=3) ---
+    // --- シナリオ 1〜3: Single Decision (Choice, Score, Noul) ---
     if should_run_single {
-        eprintln!("[1/6] Single Choice (K=3) を測定中...");
-        let state =
+        eprintln!("単一質問シナリオ (Single Choice, Score, Noul) を測定中...");
+
+        // 1. Single Choice (K=3)
+        let state_choice =
             "顧客から注文キャンセルのリクエストを受信しました。注文ステータスは発送準備中です。";
-        let mut criteria = IndexMap::new();
-        criteria.insert(
+        let mut criteria_choice = IndexMap::new();
+        criteria_choice.insert(
             "cancel_order".to_string(),
             "注文を直ちにキャンセルする".to_string(),
         );
-        criteria.insert(
+        criteria_choice.insert(
             "contact_support".to_string(),
             "サポート窓口へ転送する".to_string(),
         );
-        criteria.insert("ignore".to_string(), "特に対処せず保留する".to_string());
-        let question = Question::new_choice("適切な対応を選択してください。", criteria);
+        criteria_choice.insert("ignore".to_string(), "特に対処せず保留する".to_string());
+        let question_choice =
+            Question::new_choice("適切な対応を選択してください。", criteria_choice);
+        let tokenized_choice = tokenizer.encode_question(state_choice, &question_choice)?;
 
-        // ウォームアップ
-        for _ in 0..args.warmup {
-            let tokenized = tokenizer.encode_question(state, &question)?;
-            let _ = engine.forward_question(&tokenized)?;
-        }
+        // 生推論ループ (事前トークナイズ入力に対する純粋なフォワードパス)
+        suite_results.scenarios.push(measure_scenario(
+            "Single Choice (K=3, Raw)",
+            1,
+            args.warmup,
+            args.iterations,
+            || engine.forward_question(&tokenized_choice),
+        )?);
 
-        // 本測定
-        let mut durations = Vec::with_capacity(args.iterations);
-        for _ in 0..args.iterations {
-            let start = Instant::now();
-            let tokenized = tokenizer.encode_question(state, &question)?;
-            let _ = engine.forward_question(&tokenized)?;
-            durations.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
+        // E2E パイプライン (トークナイズ + 推論 + 決定プリミティブ数理解決・ゲーティング)
+        suite_results.scenarios.push(measure_scenario(
+            "Single Choice (K=3, E2E)",
+            1,
+            args.warmup,
+            args.iterations,
+            || {
+                engine.predict_single_question(
+                    &tokenizer,
+                    state_choice,
+                    &question_choice,
+                    &calib_config,
+                )
+            },
+        )?);
 
-        suite_results
-            .scenarios
-            .push(compute_stats("Single Choice (K=3)", 1, &mut durations));
-    }
-
-    // --- シナリオ 2: Single Score (K=5) ---
-    if should_run_single {
-        eprintln!("[2/6] Single Score (K=5) を測定中...");
-        let state =
+        // 2. Single Score (K=5)
+        let state_score =
             "過去 5 分間に不正なパスワード試行が同一 IP アドレスから 200 回検知されました。";
-        let criteria = vec![
+        let criteria_score = vec![
             "極めて安全 (影響なし)".to_string(),
             "低リスク (要注視)".to_string(),
             "中リスク (調査推奨)".to_string(),
             "高リスク (要即時対応)".to_string(),
             "致命的インシデント (全遮断)".to_string(),
         ];
-        let question =
-            Question::new_score("セキュリティ脅威の深刻度を段階評価してください。", criteria);
+        let question_score = Question::new_score(
+            "セキュリティ脅威の深刻度を段階評価してください。",
+            criteria_score,
+        );
+        let tokenized_score = tokenizer.encode_question(state_score, &question_score)?;
 
-        // ウォームアップ
-        for _ in 0..args.warmup {
-            let tokenized = tokenizer.encode_question(state, &question)?;
-            let _ = engine.forward_question(&tokenized)?;
-        }
+        suite_results.scenarios.push(measure_scenario(
+            "Single Score (K=5, Raw)",
+            1,
+            args.warmup,
+            args.iterations,
+            || engine.forward_question(&tokenized_score),
+        )?);
 
-        // 本測定
-        let mut durations = Vec::with_capacity(args.iterations);
-        for _ in 0..args.iterations {
-            let start = Instant::now();
-            let tokenized = tokenizer.encode_question(state, &question)?;
-            let _ = engine.forward_question(&tokenized)?;
-            durations.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
+        suite_results.scenarios.push(measure_scenario(
+            "Single Score (K=5, E2E)",
+            1,
+            args.warmup,
+            args.iterations,
+            || {
+                engine.predict_single_question(
+                    &tokenizer,
+                    state_score,
+                    &question_score,
+                    &calib_config,
+                )
+            },
+        )?);
 
-        suite_results
-            .scenarios
-            .push(compute_stats("Single Score (K=5)", 1, &mut durations));
-    }
+        // 3. Single Noul (真偽判定)
+        let state_noul = "サーバーの CPU 使用率が 98%、空きメモリが 50MB 未満です。";
+        let question_noul = Question::new_noul("直ちにアラートを発報すべき緊急事態ですか？");
+        let tokenized_noul = tokenizer.encode_question(state_noul, &question_noul)?;
 
-    // --- シナリオ 3: Single Noul (真偽判定) ---
-    if should_run_single {
-        eprintln!("[3/6] Single Noul (真偽判定) を測定中...");
-        let state = "サーバーの CPU 使用率が 98%、空きメモリが 50MB 未満です。";
-        let question = Question::new_noul("直ちにアラートを発報すべき緊急事態ですか？");
+        suite_results.scenarios.push(measure_scenario(
+            "Single Noul (Binary, Raw)",
+            1,
+            args.warmup,
+            args.iterations,
+            || engine.forward_question(&tokenized_noul),
+        )?);
 
-        // ウォームアップ
-        for _ in 0..args.warmup {
-            let tokenized = tokenizer.encode_question(state, &question)?;
-            let _ = engine.forward_question(&tokenized)?;
-        }
-
-        // 本測定
-        let mut durations = Vec::with_capacity(args.iterations);
-        for _ in 0..args.iterations {
-            let start = Instant::now();
-            let tokenized = tokenizer.encode_question(state, &question)?;
-            let _ = engine.forward_question(&tokenized)?;
-            durations.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-
-        suite_results
-            .scenarios
-            .push(compute_stats("Single Noul (Binary)", 1, &mut durations));
+        suite_results.scenarios.push(measure_scenario(
+            "Single Noul (Binary, E2E)",
+            1,
+            args.warmup,
+            args.iterations,
+            || {
+                engine.predict_single_question(
+                    &tokenizer,
+                    state_noul,
+                    &question_noul,
+                    &calib_config,
+                )
+            },
+        )?);
     }
 
     // --- シナリオ 4: Batch Scaling (4, 8, 16 Questions) ---
     if should_run_batch {
-        eprintln!("[4/6] Batch Scaling (並列質問バッチ) を測定中...");
+        eprintln!("並列バッチシナリオ (Batch Scaling: Q=4, 8, 16) を測定中...");
         let state = "ユーザーが新規アカウント登録を行い、プロファイル情報を入力しました。";
 
         for &batch_size in &[4, 8, 16] {
@@ -304,33 +388,31 @@ pub fn run_benchmark(args: BenchmarkArgs) -> Result<(), Box<dyn std::error::Erro
                     Question::new_choice(format!("質問項目 {i} の判定を行ってください。"), c),
                 );
             }
+            let batch = tokenizer.encode_batch_questions(state, &questions)?;
 
-            // ウォームアップ
-            for _ in 0..args.warmup {
-                let batch = tokenizer.encode_batch_questions(state, &questions)?;
-                let _ = engine.forward_batch_tokenized(&batch)?;
-            }
-
-            // 本測定
-            let mut durations = Vec::with_capacity(args.iterations);
-            for _ in 0..args.iterations {
-                let start = Instant::now();
-                let batch = tokenizer.encode_batch_questions(state, &questions)?;
-                let _ = engine.forward_batch_tokenized(&batch)?;
-                durations.push(start.elapsed().as_secs_f64() * 1000.0);
-            }
-
-            suite_results.scenarios.push(compute_stats(
-                &format!("Batch Scaling (Q={batch_size})"),
+            // 生推論ループ (事前トークナイズ入力に対する純粋なバッチフォワードパス)
+            suite_results.scenarios.push(measure_scenario(
+                &format!("Batch Scaling (Q={batch_size}, Raw)"),
                 batch_size,
-                &mut durations,
-            ));
+                args.warmup,
+                args.iterations,
+                || engine.forward_batch_tokenized(&batch),
+            )?);
+
+            // E2E パイプライン (トークナイズ + バッチ推論 + 各質問の決定数理解決・ゲーティング)
+            suite_results.scenarios.push(measure_scenario(
+                &format!("Batch Scaling (Q={batch_size}, E2E)"),
+                batch_size,
+                args.warmup,
+                args.iterations,
+                || engine.evaluate_batch_questions(&tokenizer, state, &questions, &calib_config),
+            )?);
         }
     }
 
-    // --- シナリオ 5: Coarse-to-Fine (K=77 大規模候補探索) ---
+    // --- シナリオ 5: Coarse-to-Fine (K=77 大規模候補探索対照) ---
     if should_run_coarse {
-        eprintln!("[5/6] Coarse-to-Fine (K=77 大規模候補) を測定中...");
+        eprintln!("高基数候補探索シナリオ (Flat vs Coarse-to-Fine: K=77) を測定中...");
         let state =
             "ATM から現金を引き出そうとしたところ、カードが取り込まれて返却されませんでした。";
         let mut large_criteria = IndexMap::with_capacity(77);
@@ -343,50 +425,40 @@ pub fn run_benchmark(args: BenchmarkArgs) -> Result<(), Box<dyn std::error::Erro
         let question = Question::new_choice("問い合わせの意図を分類してください。", large_criteria);
         let coarse_config = CoarseToFineConfig {
             threshold: 30,
-            top_m: 16,
+            top_m: NonZeroUsize::new(16).expect("16 は非ゼロ。"),
             ..Default::default()
         };
 
-        // ウォームアップ
-        for _ in 0..args.warmup.min(5) {
-            let _ = engine.evaluate_question_coarse_to_fine(
-                &tokenizer,
-                state,
-                &question,
-                &calib_config,
-                &coarse_config,
-            )?;
-        }
+        // 通常 Flat 評価 (K=77 の全候補に対する E2E パイプライン)
+        suite_results.scenarios.push(measure_scenario(
+            "Flat Choice (K=77, E2E)",
+            1,
+            args.warmup,
+            args.iterations,
+            || engine.predict_single_question(&tokenizer, state, &question, &calib_config),
+        )?);
 
-        let iterations = if scenario_filter == "all" && args.iterations > 20 {
-            eprintln!(
-                "Coarse-to-Fine シナリオは高負荷のため、全体ベンチマーク時は反復回数を 20 回に制限して実行します (個別実行時は --scenario coarse で全数実行可能)。"
-            );
-            20
-        } else {
-            args.iterations
-        };
-        let mut durations = Vec::with_capacity(iterations);
-        for _ in 0..iterations {
-            let start = Instant::now();
-            let _ = engine.evaluate_question_coarse_to_fine(
-                &tokenizer,
-                state,
-                &question,
-                &calib_config,
-                &coarse_config,
-            )?;
-            durations.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-
-        suite_results
-            .scenarios
-            .push(compute_stats("Coarse-to-Fine (K=77)", 1, &mut durations));
+        // Coarse-to-Fine 評価 (粗密2段階探索による枝刈り E2E パイプライン)
+        suite_results.scenarios.push(measure_scenario(
+            "Coarse-to-Fine (K=77, E2E)",
+            1,
+            args.warmup,
+            args.iterations,
+            || {
+                engine.evaluate_question_coarse_to_fine(
+                    &tokenizer,
+                    state,
+                    &question,
+                    &calib_config,
+                    &coarse_config,
+                )
+            },
+        )?);
     }
 
-    // --- シナリオ 6: Scratchpad 再利用によるアロケーション抑制効果 ---
+    // --- シナリオ 6: Scratchpad 再利用によるアロケーション抑制効果対照 ---
     if should_run_scratch {
-        eprintln!("[6/6] Scratchpad 再利用効果を測定中 (Q=8)...");
+        eprintln!("スクラッチパッド再利用シナリオ (Standard vs Scratchpad: Q=8) を測定中...");
         let state = "注文履歴の確認と配送日時の変更手続きを受け付けました。";
         let mut questions = IndexMap::with_capacity(8);
         for i in 0..8 {
@@ -399,36 +471,32 @@ pub fn run_benchmark(args: BenchmarkArgs) -> Result<(), Box<dyn std::error::Erro
             );
         }
 
+        // 通常バッチ評価 (毎回新規アロケーションを行う E2E パイプライン)
+        suite_results.scenarios.push(measure_scenario(
+            "Batch Standard (Q=8, E2E)",
+            8,
+            args.warmup,
+            args.iterations,
+            || engine.evaluate_batch_questions(&tokenizer, state, &questions, &calib_config),
+        )?);
+
+        // スクラッチパッド再利用バッチ評価 (アロケーションを抑える E2E パイプライン)
         let mut scratchpad = BatchScratchpad::default();
-
-        // ウォームアップ
-        for _ in 0..args.warmup {
-            let _ = engine.evaluate_batch_questions_with_scratchpad(
-                &tokenizer,
-                state,
-                &questions,
-                &calib_config,
-                &mut scratchpad,
-            )?;
-        }
-
-        // 本測定
-        let mut durations = Vec::with_capacity(args.iterations);
-        for _ in 0..args.iterations {
-            let start = Instant::now();
-            let _ = engine.evaluate_batch_questions_with_scratchpad(
-                &tokenizer,
-                state,
-                &questions,
-                &calib_config,
-                &mut scratchpad,
-            )?;
-            durations.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-
-        suite_results
-            .scenarios
-            .push(compute_stats("Scratchpad (Q=8)", 8, &mut durations));
+        suite_results.scenarios.push(measure_scenario(
+            "Batch Scratchpad (Q=8, E2E)",
+            8,
+            args.warmup,
+            args.iterations,
+            || {
+                engine.evaluate_batch_questions_with_scratchpad(
+                    &tokenizer,
+                    state,
+                    &questions,
+                    &calib_config,
+                    &mut scratchpad,
+                )
+            },
+        )?);
     }
 
     // 4. 結果の出力
@@ -446,32 +514,67 @@ pub fn run_benchmark(args: BenchmarkArgs) -> Result<(), Box<dyn std::error::Erro
 fn render_table(results: &BenchmarkSuiteResult) {
     println!();
     println!(
-        "========================================================================================================="
+        "================================================================================================================="
     );
     println!(
         " Sokuto 推論性能ベンチマーク (EP: {}, モデル: {})",
         results.active_provider, results.model_dir
     );
     println!(
-        "========================================================================================================="
+        "================================================================================================================="
     );
     println!(
-        "{:<28} | {:>6} | {:>8} | {:>8} | {:>8} | {:>8} | {:>8} | {:>14}",
+        "{:<32} | {:>6} | {:>8} | {:>8} | {:>8} | {:>8} | {:>8} | {:>14}",
         "シナリオ", "反復", "Min(ms)", "Mean(ms)", "P50(ms)", "P90(ms)", "P99(ms)", "Throughput"
     );
     println!(
-        "---------------------------------------------------------------------------------------------------------"
+        "-----------------------------------------------------------------------------------------------------------------"
     );
 
     for s in &results.scenarios {
         let throughput_str = format!("{:.1} dec/s", s.throughput_dps);
         println!(
-            "{:<28} | {:>6} | {:>8.2} | {:>8.2} | {:>8.2} | {:>8.2} | {:>8.2} | {:>14}",
+            "{:<32} | {:>6} | {:>8.2} | {:>8.2} | {:>8.2} | {:>8.2} | {:>8.2} | {:>14}",
             s.name, s.iterations, s.min_ms, s.mean_ms, s.p50_ms, s.p90_ms, s.p99_ms, throughput_str
         );
     }
     println!(
-        "========================================================================================================="
+        "================================================================================================================="
     );
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_run_benchmark_zero_iterations_guard() {
+        let args = BenchmarkArgs {
+            model_dir: PathBuf::from("models/default"),
+            iterations: 0,
+            warmup: 0,
+            scenario: BenchmarkScenario::Single,
+            session: SessionArgs {
+                pool_size: 1,
+                provider: None,
+                intra_threads: None,
+                inter_threads: None,
+                no_mem_arena: false,
+            },
+            json: false,
+        };
+
+        let result = run_benchmark(args);
+        assert!(result.is_err(), "反復回数 0 による実行失敗を期待。");
+        match result.unwrap_err() {
+            CliError::Config(msg) => {
+                assert!(
+                    msg.contains("1 以上の整数を指定してください"),
+                    "設定エラーメッセージの整合性検証に成功。"
+                );
+            }
+            err => panic!("想定外のエラー型が返却されました: {err:?}。"),
+        }
+    }
 }

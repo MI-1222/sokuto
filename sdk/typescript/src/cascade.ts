@@ -46,8 +46,12 @@ export class SokutoCascadeClient {
     circuitBreaker?: CircuitBreaker;
     sokutoClient?: SokutoClient;
   }) {
-    this.baseUrl = (options?.baseUrl ?? "http://localhost:8080").replace(/\/+$/, "");
-    this.system2Provider = options?.system2Provider ?? new MockSystem2Provider();
+    this.baseUrl = (options?.baseUrl ?? "http://localhost:8080").replace(
+      /\/+$/,
+      "",
+    );
+    this.system2Provider =
+      options?.system2Provider ?? new MockSystem2Provider();
     this.gatingConfig = options?.gatingConfig ?? {};
     this.timeoutMs = options?.timeoutMs ?? 50;
     this.circuitBreaker = options?.circuitBreaker ?? new CircuitBreaker();
@@ -177,7 +181,7 @@ export class SokutoCascadeClient {
         source: "system1",
         gating,
         latencyMs: elapsedMs,
-        modelName: s1Result.model_name,
+        modelName: s1Result.model,
         rawS1Response: s1Result as unknown as Record<string, unknown>,
       };
     }
@@ -304,7 +308,7 @@ export class SokutoCascadeClient {
         source: "system1",
         gating: finalGating,
         latencyMs: elapsedMs,
-        modelName: s1Result.model_name,
+        modelName: s1Result.model,
         rawS1Response: s1Result as unknown as Record<string, unknown>,
       };
     }
@@ -498,6 +502,7 @@ export class SokutoCascadeClient {
           source: "system1",
           gating,
           latencyMs: performance.now() - startTime,
+          modelName: batchResp.model,
           rawS1Response: { answer, batch_usage: batchResp.usage },
         };
       }

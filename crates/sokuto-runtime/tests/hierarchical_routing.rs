@@ -102,10 +102,10 @@ fn test_hierarchical_routing_with_real_model() {
         .expect("階層推論の実行に成功する。");
 
     let answer = result.answer();
-    assert!(answer.choice.is_some());
+    assert!(answer.is_choice());
 
     // 確率分布の総数が全 77 候補であること
-    let probs = answer.probabilities.as_ref().unwrap();
+    let probs = answer.probabilities().unwrap();
     assert_eq!(probs.len(), 77);
 
     // 確率総和が 1.0 であること
@@ -125,9 +125,32 @@ fn test_hierarchical_routing_with_real_model() {
         trace.top1_coarse
     );
 
+    // Gating 契約の検証 (非 AutoExecute 時は EscalationContext が必須)
+    let gating = answer
+        .gating
+        .as_ref()
+        .expect("Gating が付与されていること。");
+    match gating.route {
+        DecisionRoute::AutoExecute => {
+            assert!(gating.escalation.is_none());
+        }
+        DecisionRoute::ConfirmOrEscalate | DecisionRoute::Fallback => {
+            let esc = gating
+                .escalation
+                .as_ref()
+                .expect("非 AutoExecute 時は EscalationContext が必須であること。");
+            assert!(!esc.top_candidates.is_empty());
+            let prompt = esc
+                .prompt_template
+                .as_ref()
+                .expect("エスカレーション用プロンプト案が生成されていること。");
+            assert!(prompt.contains("<context>"));
+        }
+    }
+
     // Answer への消費変換が可能なこと
     let converted_answer = result.into_answer();
-    assert!(converted_answer.choice.is_some());
+    assert!(converted_answer.is_choice());
 }
 
 #[test]
@@ -177,6 +200,28 @@ fn test_hierarchical_routing_early_exit() {
 
     let answer = result.answer();
     assert_eq!(answer.route(), Some(DecisionRoute::ConfirmOrEscalate));
+
+    let expected_first = mapping
+        .fine_keys_for_coarse(&trace.top1_coarse)
+        .and_then(|keys| keys.first())
+        .expect("Top-1 クラスタ配下に細分類候補が存在すること。");
+    assert_eq!(answer.as_choice(), Some(expected_first.as_str()));
+
+    let gating = answer
+        .gating
+        .as_ref()
+        .expect("Gating が付与されていること。");
+    let escalation = gating
+        .escalation
+        .as_ref()
+        .expect("ConfirmOrEscalate 時は EscalationContext が必須であること。");
+    assert!(!escalation.top_candidates.is_empty());
+    assert_eq!(escalation.top_candidates[0].candidate, *expected_first);
+    let prompt = escalation
+        .prompt_template
+        .as_ref()
+        .expect("エスカレーション用プロンプト案が生成されていること。");
+    assert!(prompt.contains("<context>"));
 }
 
 #[test]
@@ -221,8 +266,8 @@ fn test_hierarchical_routing_with_dirichlet_calibrator() {
         .expect("Dirichlet 較正付き階層推論の実行に成功する。");
 
     let answer = result.answer();
-    assert!(answer.choice.is_some());
-    assert_eq!(answer.probabilities.as_ref().unwrap().len(), 77);
+    assert!(answer.is_choice());
+    assert_eq!(answer.probabilities().unwrap().len(), 77);
 
     // クラス数不一致のエラーハンドリング検証 (大分類 7 に対し クラス数 3 の較正器)
     let mismatched_calibrator = sokuto_runtime::hierarchical::DirichletCalibrator::identity(3);
@@ -289,14 +334,136 @@ fn test_evaluate_batch_questions_hierarchical() {
             &questions,
             &mapping,
             &calib_config,
-            config,
+            config.clone(),
             None,
         )
         .expect("バッチ階層推論の実行に成功する。");
 
     assert_eq!(batch_results.len(), 2);
-    assert!(batch_results.get("q1").unwrap().answer().choice.is_some());
-    assert!(batch_results.get("q2").unwrap().answer().choice.is_some());
+    assert!(batch_results.get("q1").unwrap().answer().is_choice());
+    assert!(batch_results.get("q2").unwrap().answer().is_choice());
+
+    // criteria でオントロジーのサブセットを指定した質問が正しく制約されること。
+    let mut subset_criteria = indexmap::IndexMap::new();
+    subset_criteria.insert(
+        "lost_or_stolen_card".to_string(),
+        "カード紛失・盗難手続き。".to_string(),
+    );
+    subset_criteria.insert(
+        "card_arrival".to_string(),
+        "カードの配送状況確認。".to_string(),
+    );
+    let mut subset_questions = indexmap::IndexMap::new();
+    subset_questions.insert(
+        "q_subset".to_string(),
+        sokuto_core::schema::Question::new_choice(
+            "カードの紛失手続きについてカテゴリを選んでください。",
+            subset_criteria,
+        ),
+    );
+    let subset_results = engine
+        .evaluate_batch_questions_hierarchical(
+            &tokenizer,
+            state,
+            &subset_questions,
+            &mapping,
+            &calib_config,
+            config.clone(),
+            None,
+        )
+        .expect("候補制約付きバッチ階層推論の実行に成功する。");
+
+    let subset_ans = subset_results.get("q_subset").unwrap().answer();
+    let selected_choice = subset_ans.as_choice().expect("Choice 判定が存在すること。");
+    assert!(
+        selected_choice == "lost_or_stolen_card" || selected_choice == "card_arrival",
+        "勝者は criteria で指定された候補のいずれかであること。"
+    );
+    let probs = subset_ans
+        .probabilities()
+        .expect("確率マップが存在すること。");
+    assert_eq!(probs.len(), 2);
+    assert!(probs.contains_key("lost_or_stolen_card"));
+    assert!(probs.contains_key("card_arrival"));
+
+    // 不正な質問種別 (Score 型) が渡された場合は InvalidQuestion エラーとなること。
+    let mut invalid_questions = indexmap::IndexMap::new();
+    invalid_questions.insert(
+        "q_score".to_string(),
+        sokuto_core::schema::Question::new_score(
+            "スコア評価。",
+            vec!["1".to_string(), "2".to_string()],
+        ),
+    );
+    let err_batch = engine
+        .evaluate_batch_questions_hierarchical(
+            &tokenizer,
+            state,
+            &invalid_questions,
+            &mapping,
+            &calib_config,
+            config.clone(),
+            None,
+        )
+        .expect_err("Score 型の質問は拒否されること。");
+    assert!(matches!(
+        err_batch,
+        sokuto_runtime::error::RuntimeError::InvalidQuestion(_)
+    ));
+
+    // エスカレーション発生時に question_id (q_key) がプロンプト案に正しく伝播されること。
+    let mut escalate_questions = indexmap::IndexMap::new();
+    escalate_questions.insert(
+        "q_escalate_target".to_string(),
+        sokuto_core::schema::Question {
+            question_type: sokuto_core::schema::QuestionType::Choice,
+            instructions: "カードの不正利用について確認してください。".to_string(),
+            criteria: None,
+        },
+    );
+    let strict_gating = sokuto_core::gating::GatingConfig {
+        enabled: true,
+        thresholds: sokuto_core::gating::GatingThresholds {
+            high_threshold: 0.999,
+            low_threshold: 0.990,
+            top_margin_threshold: 0.990,
+            ood_enabled: false,
+            ..Default::default()
+        },
+    };
+    let escalate_results = engine
+        .evaluate_batch_questions_hierarchical(
+            &tokenizer,
+            state,
+            &escalate_questions,
+            &mapping,
+            &calib_config,
+            config,
+            Some(&strict_gating),
+        )
+        .expect("エスカレーション設定付きバッチ階層推論に成功する。");
+
+    let esc_ans = escalate_results.get("q_escalate_target").unwrap().answer();
+    let gating = esc_ans
+        .gating
+        .as_ref()
+        .expect("Gating 情報が付与されていること。");
+    assert_ne!(
+        gating.route,
+        sokuto_core::gating::DecisionRoute::AutoExecute
+    );
+    let esc_ctx = gating
+        .escalation
+        .as_ref()
+        .expect("EscalationContext が存在すること。");
+    let prompt = esc_ctx
+        .prompt_template
+        .as_ref()
+        .expect("プロンプト案が生成されていること。");
+    assert!(
+        prompt.contains("q_escalate_target"),
+        "エスカレーションプロンプトに question_id が含まれていること。"
+    );
 }
 
 #[test]
@@ -360,6 +527,6 @@ fn test_hierarchical_routing_new_dual_session_engine() {
         .expect("デュアルセッションによる階層推論に成功すること。");
 
     let answer = result.answer();
-    assert!(answer.choice.is_some());
+    assert!(answer.is_choice());
     assert!(result.trace().evaluated_fine_count > 0);
 }

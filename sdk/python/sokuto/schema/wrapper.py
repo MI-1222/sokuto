@@ -89,7 +89,10 @@ class SokutoMeta(BaseModel):
         gating = answer.get("gating") or {}
         probabilities = answer.get("probabilities")
         if probabilities is not None:
-            probabilities = {str(k): float(v) for k, v in probabilities.items()}
+            # Score 型の確率分布は段階の添字をキーとして返るため、legend でラベルのキーへ戻す。
+            # legend が無い場合や、legend に無いキーは、そのまま使う。
+            legend = answer.get("legend") or {}
+            probabilities = {str(legend.get(k, k)): float(v) for k, v in probabilities.items()}
 
         free_energy = gating.get("free_energy")
         if free_energy is None:

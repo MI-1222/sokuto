@@ -13,6 +13,7 @@ sokuto-core = { workspace = true }
 sokuto-runtime = { workspace = true }
 sokuto-server = { workspace = true }
 clap = { workspace = true, features = ["derive", "env"] }
+thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -26,6 +27,3 @@ default = []
 coreml = ["sokuto-runtime/coreml"]
 cuda = ["sokuto-runtime/cuda"]
 tensorrt = ["sokuto-runtime/tensorrt"]
-
-[dev-dependencies]
-serde_json = { workspace = true }

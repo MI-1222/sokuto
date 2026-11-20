@@ -1,14 +1,14 @@
 //! # プレフィックス共有および単一フォワードパス並列推論統合テスト
 //!
 //! 複数質問に対するプレフィックス共有バッチトークナイズ、
-//! 質問間アテンション干渉 (Context Rot) の完全遮断 (単一推論とのロジット完全一致パリティ)、
+//! 質問間アテンション干渉 (Context Rot) の遮断 (fp32 モデルでの単一推論とのロジット厳密一致、および量子化モデルでの許容誤差内一致)、
 //! 候補数不揃い時の Gather 層安全性、State 優先トランケーションの質問間独立性、
 //! ならびに決定論的プリミティブ解決の一気通貫パイプラインを検証する。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
-use sokuto_core::contract::CalibrationConfig;
+use sokuto_core::contract::{CalibrationConfig, OP_INDEX_PADDING};
 use sokuto_core::schema::Question;
 use sokuto_runtime::engine::{BatchScratchpad, InferenceEngine, SessionConfig};
 use sokuto_runtime::tokenizer::JevTokenizer;
@@ -84,27 +84,27 @@ fn test_batch_encoding_and_padding_integrity() {
     let l_max = batch.dims.sequence_length;
     let k_max = batch.dims.num_options;
 
-    // 質問 1 (sentiment): 2 択なので候補インデックスの後半 3 スロットは 0 (ダミー値)
+    // 質問 1 (sentiment): 2 択なので候補インデックスの後半 3 スロットは -1 (パディング値)
     let q1_op_slice = &batch.op_indices[0..k_max];
-    assert_ne!(q1_op_slice[0], 0);
-    assert_ne!(q1_op_slice[1], 0);
-    assert_eq!(q1_op_slice[2], 0);
-    assert_eq!(q1_op_slice[3], 0);
-    assert_eq!(q1_op_slice[4], 0);
+    assert_ne!(q1_op_slice[0], OP_INDEX_PADDING);
+    assert_ne!(q1_op_slice[1], OP_INDEX_PADDING);
+    assert_eq!(q1_op_slice[2], OP_INDEX_PADDING);
+    assert_eq!(q1_op_slice[3], OP_INDEX_PADDING);
+    assert_eq!(q1_op_slice[4], OP_INDEX_PADDING);
 
-    // 質問 2 (satisfaction): 5 択なので全スロット非ゼロ
+    // 質問 2 (satisfaction): 5 択なので全スロット非パディング
     let q2_op_slice = &batch.op_indices[k_max..k_max * 2];
     for &idx in q2_op_slice {
-        assert_ne!(idx, 0);
+        assert_ne!(idx, OP_INDEX_PADDING);
     }
 
-    // 質問 3 (is_urgent): Noul は真・偽の 2 択なので後半 3 スロットは 0
+    // 質問 3 (is_urgent): Noul は真・偽の 2 択なので後半 3 スロットは -1
     let q3_op_slice = &batch.op_indices[k_max * 2..k_max * 3];
-    assert_ne!(q3_op_slice[0], 0);
-    assert_ne!(q3_op_slice[1], 0);
-    assert_eq!(q3_op_slice[2], 0);
-    assert_eq!(q3_op_slice[3], 0);
-    assert_eq!(q3_op_slice[4], 0);
+    assert_ne!(q3_op_slice[0], OP_INDEX_PADDING);
+    assert_ne!(q3_op_slice[1], OP_INDEX_PADDING);
+    assert_eq!(q3_op_slice[2], OP_INDEX_PADDING);
+    assert_eq!(q3_op_slice[3], OP_INDEX_PADDING);
+    assert_eq!(q3_op_slice[4], OP_INDEX_PADDING);
 
     // 各行のアテンションマスク検証
     for i in 0..3 {
@@ -118,14 +118,68 @@ fn test_batch_encoding_and_padding_integrity() {
     }
 }
 
-#[test]
-fn test_batch_inference_parity_and_context_rot_isolation() {
-    let model_dir = default_model_dir();
+/// fp32 モデルでの厳密パリティ検証に用いるロジット許容誤差。
+///
+/// 演算順序の差に起因する浮動小数点誤差のみを許容する。
+const STRICT_LOGIT_TOLERANCE: f64 = 1e-5;
+
+/// 動的 INT8 量子化モデルでのパリティ検証に用いるロジット許容誤差。
+///
+/// `DynamicQuantizeLinear` はバッチ全体 (他質問の行およびパディング位置を含む) の
+/// min/max から量子化スケールを算出するため、バッチ構成に依存した微小な誤差が生じる。
+/// 配布 INT8 モデルでの実測最大差分 (約 0.048) に 2 倍程度の余裕を持たせた値。
+/// 量子化誤差を含まない厳密な遮断検証は fp32 モデルによる別テストが担う。
+const QUANTIZED_LOGIT_TOLERANCE: f64 = 1e-1;
+
+/// 厳密パリティ検証用の fp32 モデルディレクトリを指定する環境変数名。
+const FP32_MODEL_DIR_ENV: &str = "SOKUTO_FP32_MODEL_DIR";
+
+/// モデルディレクトリが量子化済みバンドルかを判定する。
+///
+/// `sokuto quantize` が出力する `quantize_metadata.json` の有無で判定する。
+fn is_quantized_model_dir(model_dir: &Path) -> bool {
+    model_dir.join("quantize_metadata.json").exists()
+}
+
+/// 厳密パリティ検証に用いる fp32 モデルディレクトリを解決する。
+///
+/// 環境変数 `SOKUTO_FP32_MODEL_DIR` を優先し、未設定の場合は配布モデルが
+/// 非量子化であるときに限りそれを用いる。いずれも該当しなければ `None`。
+///
+/// # パニック
+/// 環境変数が量子化済みバンドルを指している場合 (設定誤り)。
+fn resolve_fp32_model_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os(FP32_MODEL_DIR_ENV).map(PathBuf::from) {
+        assert!(
+            !is_quantized_model_dir(&dir),
+            "{FP32_MODEL_DIR_ENV} が量子化済みバンドルを指しています: {}。",
+            dir.display()
+        );
+        return Some(dir);
+    }
+    let default_dir = default_model_dir();
+    (!is_quantized_model_dir(&default_dir)).then_some(default_dir)
+}
+
+/// 単一推論とバッチ推論のロジット組。
+struct ParityLogits {
+    /// 質問キー。
+    question_key: String,
+    /// 質問を個別に推論したロジット。
+    single: Vec<f64>,
+    /// 全質問を一括推論したロジット。
+    batch: Vec<f64>,
+}
+
+/// 固定の State と 3 質問 (Choice / Score / Noul) について、単一推論とバッチ推論のロジットを収集する。
+///
+/// 候補数の異なる質問を混在させ、バッチ内パディングの影響を受ける条件とする。
+/// モデルまたはトークナイザーが存在しない場合は `None`。
+fn collect_parity_logits(model_dir: &Path) -> Option<Vec<ParityLogits>> {
     let model_path = model_dir.join("model.onnx");
     let tokenizer_path = model_dir.join("tokenizer.json");
     if !model_path.exists() || !tokenizer_path.exists() {
-        eprintln!("スキップ: モデルまたはトークナイザーが存在しません。");
-        return;
+        return None;
     }
 
     let tokenizer = JevTokenizer::from_file(&tokenizer_path).expect("トークナイザーロード失敗。");
@@ -164,54 +218,120 @@ fn test_batch_inference_parity_and_context_rot_isolation() {
         Question::new_noul("サーバーの即時再起動が必要ですか？"),
     );
 
-    // 1. 各質問を個別に単一推論 (Single Forward Pass x 3)
-    let mut single_logits: IndexMap<String, Vec<f64>> = IndexMap::new();
-    for (q_key, q) in &questions {
-        let tokenized = tokenizer
-            .encode_question(state, q)
-            .expect("単一エンコード失敗。");
-        let dims = sokuto_core::contract::model_spec::ModelInputDimensions::new(
-            1,
-            tokenized.input_ids.len(),
-            tokenized.op_indices.len(),
-        )
-        .unwrap();
-
-        let logits = engine
-            .forward_raw(
-                &tokenized.input_ids,
-                &tokenized.attention_mask,
-                &tokenized.op_indices,
-                dims,
-            )
-            .expect("単一推論失敗。");
-        single_logits.insert(q_key.clone(), logits[0].clone());
-    }
-
-    // 2. 複数質問を一括バッチ推論 (Single Forward Pass x 1)
     let batch_logits = engine
         .forward_batch_questions(&tokenizer, state, &questions)
         .expect("バッチ推論失敗。");
+    assert_eq!(batch_logits.len(), questions.len());
 
-    assert_eq!(batch_logits.len(), 3);
+    let results = questions
+        .iter()
+        .map(|(q_key, q)| {
+            let tokenized = tokenizer
+                .encode_question(state, q)
+                .expect("単一エンコード失敗。");
+            let dims = sokuto_core::contract::model_spec::ModelInputDimensions::new(
+                1,
+                tokenized.input_ids.len(),
+                tokenized.op_indices.len(),
+            )
+            .unwrap();
+            let single = engine
+                .forward_raw(
+                    &tokenized.input_ids,
+                    &tokenized.attention_mask,
+                    &tokenized.op_indices,
+                    dims,
+                )
+                .expect("単一推論失敗。")[0]
+                .clone();
+            ParityLogits {
+                question_key: q_key.clone(),
+                single,
+                batch: batch_logits[q_key].clone(),
+            }
+        })
+        .collect();
+    Some(results)
+}
 
-    // 3. 単一推論とバッチ推論のロジット完全一致 (パリティ) を検証
-    for (q_key, expected_logits) in &single_logits {
-        let actual_logits = &batch_logits[q_key];
+/// 全候補のロジット差分が許容誤差未満であることを検証する。
+fn assert_logits_within(results: &[ParityLogits], tolerance: f64) {
+    for r in results {
+        let q_key = &r.question_key;
         assert_eq!(
-            expected_logits.len(),
-            actual_logits.len(),
-            "質問 '{}' のロジット要素数が一致すること。",
-            q_key
+            r.single.len(),
+            r.batch.len(),
+            "質問 '{q_key}' のロジット要素数が一致しません。"
         );
-
-        for (k, (&expected, &actual)) in expected_logits.iter().zip(actual_logits).enumerate() {
+        for (k, (&expected, &actual)) in r.single.iter().zip(&r.batch).enumerate() {
             let diff = (expected - actual).abs();
             assert!(
-                diff < 1e-5,
-                "質問 '{q_key}' の候補インデックス {k} においてロジットが一致しません: 単一={expected}, バッチ={actual}, 差分={diff}。"
+                diff < tolerance,
+                "質問 '{q_key}' の候補インデックス {k} においてロジットが許容誤差 {tolerance} を超えて乖離: 単一={expected}, バッチ={actual}, 差分={diff}。"
             );
         }
+    }
+}
+
+/// 最大ロジットの候補インデックスを返す。
+fn argmax(logits: &[f64]) -> usize {
+    logits
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(i, _)| i)
+        .expect("ロジットが空です。")
+}
+
+/// fp32 モデルで、単一推論とバッチ推論のロジットが浮動小数点誤差の範囲で一致することを検証する。
+///
+/// 量子化誤差を含まない条件で Context Rot の完全遮断を確認する。
+/// fp32 モデルが得られない場合 (`SOKUTO_FP32_MODEL_DIR` 未設定かつ配布モデルが量子化済み) はスキップする。
+#[test]
+fn test_batch_inference_strict_parity_with_fp32_model() {
+    let Some(model_dir) = resolve_fp32_model_dir() else {
+        eprintln!(
+            "スキップ: fp32 モデルが見つかりません ({FP32_MODEL_DIR_ENV} で fp32 バンドルを指定可能)。"
+        );
+        return;
+    };
+    let Some(results) = collect_parity_logits(&model_dir) else {
+        eprintln!(
+            "スキップ: {} にモデルまたはトークナイザーが存在しません。",
+            model_dir.display()
+        );
+        return;
+    };
+    assert_logits_within(&results, STRICT_LOGIT_TOLERANCE);
+}
+
+/// 配布モデルで、単一推論とバッチ推論の決定とロジットが量子化誤差の範囲で一致することを検証する。
+///
+/// 動的 INT8 量子化モデルではバッチ構成により量子化スケールが変わるため、
+/// ロジットは `QUANTIZED_LOGIT_TOLERANCE` の範囲で比較し、最大確率の候補が一致することを併せて確認する。
+#[test]
+fn test_batch_inference_parity_within_quantization_tolerance() {
+    let Some(results) = collect_parity_logits(&default_model_dir()) else {
+        eprintln!("スキップ: モデルまたはトークナイザーが存在しません。");
+        return;
+    };
+    for r in &results {
+        let max_diff = r
+            .single
+            .iter()
+            .zip(&r.batch)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        eprintln!("質問 '{}' の最大ロジット差分: {max_diff}。", r.question_key);
+    }
+    assert_logits_within(&results, QUANTIZED_LOGIT_TOLERANCE);
+    for r in &results {
+        assert_eq!(
+            argmax(&r.single),
+            argmax(&r.batch),
+            "質問 '{}' の最大ロジット候補が単一推論とバッチ推論で不一致。",
+            r.question_key
+        );
     }
 }
 
@@ -376,19 +496,19 @@ fn test_evaluate_batch_questions_and_scratchpad_parity() {
 
     // Choice の検証
     let cat_ans = &answers["category"];
-    assert!(cat_ans.choice.is_some());
-    assert!(cat_ans.confidence.unwrap() >= 0.0 && cat_ans.confidence.unwrap() <= 1.0);
-    assert_eq!(cat_ans.probabilities.as_ref().unwrap().len(), 3);
+    assert!(cat_ans.is_choice());
+    assert!(cat_ans.confidence().unwrap() >= 0.0 && cat_ans.confidence().unwrap() <= 1.0);
+    assert_eq!(cat_ans.probabilities().unwrap().len(), 3);
 
     // Score の検証 (3 段階: レベル 0..=2)
     let urg_ans = &answers["urgency"];
-    assert!(urg_ans.score.is_some());
-    assert!(urg_ans.score.unwrap() >= 0.0 && urg_ans.score.unwrap() <= 2.0);
+    assert!(urg_ans.is_score());
+    assert!(urg_ans.as_score().unwrap() >= 0.0 && urg_ans.as_score().unwrap() <= 2.0);
 
     // Noul の検証
     let res_ans = &answers["resolved"];
-    assert!(res_ans.noul.is_some());
-    assert!(res_ans.noul.unwrap() >= 0.0 && res_ans.noul.unwrap() <= 1.0);
+    assert!(res_ans.is_noul());
+    assert!(res_ans.as_noul().unwrap() >= 0.0 && res_ans.as_noul().unwrap() <= 1.0);
 
     // スクラッチパッド再利用版とのパリティ検証
     let mut scratchpad = BatchScratchpad::default();
@@ -460,4 +580,35 @@ fn test_chunked_batch_inference_parity() {
         let actual_ans = &chunked_answers[key];
         assert_eq!(expected_ans, actual_ans);
     }
+}
+
+#[test]
+fn test_batch_questions_empty_consistency() {
+    let model_dir = default_model_dir();
+    let model_path = model_dir.join("model.onnx");
+    let tokenizer_path = model_dir.join("tokenizer.json");
+    if !model_path.exists() || !tokenizer_path.exists() {
+        eprintln!("スキップ: モデルまたはトークナイザーが存在しません。");
+        return;
+    }
+
+    let tokenizer = JevTokenizer::from_file(&tokenizer_path).expect("トークナイザーのロード失敗。");
+    let engine =
+        InferenceEngine::new(&model_path, SessionConfig::cpu_only()).expect("モデルロード失敗。");
+
+    let calib_config = CalibrationConfig::default();
+    let state = "ユーザーからのフィードバック: テスト用共通文脈。";
+    let empty_questions = IndexMap::new();
+
+    // 1. 通常一括バッチ推論で空質問が渡された場合に Ok で空マップが返ること。
+    let full_batch_answers = engine
+        .evaluate_batch_questions(&tokenizer, state, &empty_questions, &calib_config)
+        .expect("空質問の一括推論に成功。");
+    assert!(full_batch_answers.is_empty());
+
+    // 2. チャンク推論で空質問が渡された場合に Ok で空マップが返ること。
+    let chunked_answers = engine
+        .evaluate_batch_questions_chunked(&tokenizer, state, &empty_questions, &calib_config, 2)
+        .expect("空質問のチャンク推論に成功。");
+    assert!(chunked_answers.is_empty());
 }

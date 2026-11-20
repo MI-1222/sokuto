@@ -12,6 +12,8 @@
 //!    および非 AutoExecute 時の `<context>` カプセル化付き CoT プロンプト生成を検証すること。
 //! 5. **最悪値集約ルール**: 複数質問リクエストにおける `aggregate_route` の保守的論理結合を検証すること。
 
+mod common;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -19,30 +21,14 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::Value;
-use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::schema::SystemOneResponse;
-use sokuto_runtime::engine::{CoarseToFineConfig, InferenceEngine, SessionConfig};
-use sokuto_runtime::tokenizer::JevTokenizer;
+use sokuto_runtime::engine::CoarseToFineConfig;
 use sokuto_server::create_router;
 use sokuto_server::state::AppState;
 use tower::ServiceExt;
 
 /// 許容最大絶対誤差 (Atol)。
 const PARITY_ATOL: f64 = 1.0e-4;
-
-/// ワークスペースのルートディレクトリを取得する。
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("ワークスペースルートの解決に失敗しました。")
-        .to_path_buf()
-}
-
-/// 配布モデルディレクトリを取得する。
-fn default_model_dir() -> PathBuf {
-    workspace_root().join("models").join("default")
-}
 
 /// ゴールデンフィクスチャ JSON ファイルのパスを取得する。
 fn fixtures_path() -> PathBuf {
@@ -56,49 +42,22 @@ fn fixtures_path() -> PathBuf {
 ///
 /// モデルファイルが存在しない場合は `None` を返却し、テストを安全にスキップする。
 fn init_test_app_state() -> Option<Arc<AppState>> {
-    let model_dir = default_model_dir();
-    let onnx_path = model_dir.join("model.onnx");
-    let tok_path = model_dir.join("tokenizer.json");
-    let calib_path = model_dir.join("calibration.json");
-
-    if !onnx_path.exists() || !tok_path.exists() {
-        eprintln!(
-            "モデルファイルが存在しないためスキップします: ONNX={:?}, Tok={:?}",
-            onnx_path, tok_path
-        );
-        return None;
-    }
-
-    let session_config = SessionConfig {
-        pool_size: 1,
-        ..Default::default()
-    };
-
-    let engine = Arc::new(InferenceEngine::new(&onnx_path, session_config).ok()?);
-    let tokenizer = Arc::new(JevTokenizer::from_file(&tok_path).ok()?);
-    let calib_config = if calib_path.exists() {
-        std::fs::read_to_string(&calib_path)
-            .ok()
-            .and_then(|s| CalibrationConfig::from_json_str(&s).ok())
-            .unwrap_or_default()
-    } else {
-        CalibrationConfig::default()
-    };
+    let parts = common::load_model_parts(1)?;
 
     let mut guardrail_config = sokuto_server::guardrails::GuardrailConfig::default();
     guardrail_config.temporal.attach_reference_time = false;
     guardrail_config.temporal.enable_inline_normalization = false;
 
     let state = AppState::with_guardrails(
-        engine,
-        tokenizer,
-        Arc::new(calib_config.clone()),
+        parts.engine,
+        parts.tokenizer,
+        Arc::new(parts.calib_config.clone()),
         CoarseToFineConfig::default(),
-        128,
         16,
         guardrail_config,
     )
-    .with_gating_config(calib_config.gating_config());
+    .expect("テスト用のガードレール設定が検証を通ること。")
+    .with_gating_config(parts.calib_config.gating_config());
 
     Some(Arc::new(state))
 }
@@ -182,7 +141,7 @@ async fn test_e2e_parity_all_golden_cases() {
             // 1. Choice 型の採択キー検証
             if let Some(expected_choice) = expected_ans["choice"].as_str() {
                 assert_eq!(
-                    actual_ans.choice.as_deref(),
+                    actual_ans.as_choice(),
                     Some(expected_choice),
                     "ケース '{case_id}' ({q_id}): Choice 採択キーが不一致です。"
                 );
@@ -190,7 +149,7 @@ async fn test_e2e_parity_all_golden_cases() {
 
             // 2. Score 型の加重平均値検証
             if let Some(expected_score) = expected_ans["score"].as_f64() {
-                let actual_score = actual_ans.score.unwrap_or_else(|| {
+                let actual_score = actual_ans.as_score().unwrap_or_else(|| {
                     panic!("ケース '{case_id}' ({q_id}): score が None です。");
                 });
                 let diff = (actual_score - expected_score).abs();
@@ -205,7 +164,7 @@ async fn test_e2e_parity_all_golden_cases() {
             // 3. Noul 型の真実確率値検証
             if let Some(expected_noul) = expected_ans["noul"].as_f64() {
                 let actual_noul = actual_ans
-                    .noul
+                    .as_noul()
                     .unwrap_or_else(|| panic!("ケース '{case_id}' ({q_id}): noul が None です。"));
                 let diff = (actual_noul - expected_noul).abs();
                 assert!(
@@ -218,7 +177,7 @@ async fn test_e2e_parity_all_golden_cases() {
 
             // 4. 各候補の確率分布検証
             if let Some(expected_probs) = expected_ans["probabilities"].as_object() {
-                let actual_probs = actual_ans.probabilities.as_ref().unwrap_or_else(|| {
+                let actual_probs = actual_ans.probabilities().unwrap_or_else(|| {
                     panic!("ケース '{case_id}' ({q_id}): probabilities が None です。");
                 });
                 for (opt_key, expected_prob_val) in expected_probs {
@@ -238,7 +197,7 @@ async fn test_e2e_parity_all_golden_cases() {
 
             // 5. 確信度スコアの検証
             if let Some(expected_conf) = expected_ans["confidence"].as_f64() {
-                let actual_conf = actual_ans.confidence.unwrap_or_else(|| {
+                let actual_conf = actual_ans.confidence().unwrap_or_else(|| {
                     panic!("ケース '{case_id}' ({q_id}): confidence が None です。");
                 });
                 let diff = (actual_conf - expected_conf).abs();
@@ -338,26 +297,25 @@ async fn test_e2e_scenario_ec_hardware_defect_details() {
 
     // 部署判定: tech_support が採択されること
     let dept = actual.answers.get("department").unwrap();
-    assert_eq!(dept.choice.as_deref(), Some("tech_support"));
-    let dept_probs = dept.probabilities.as_ref().unwrap();
+    assert_eq!(dept.as_choice(), Some("tech_support"));
+    let dept_probs = dept.probabilities().unwrap();
     assert!(dept_probs["tech_support"] > 0.50);
 
     // 緊急度判定: Score が 1.0〜5.0 の範囲内であること
     let urgency = actual.answers.get("urgency_score").unwrap();
-    let score_val = urgency.score.unwrap();
+    let score_val = urgency.as_score().unwrap();
     assert!((1.0..=5.0).contains(&score_val));
 
     // ハードウェア初期不良判定: Noul 真実確率が [0.0, 1.0] に収まり、実効確信度が高水準であること
     let defect = actual.answers.get("is_hardware_defect").unwrap();
-    let p_defect = defect.noul.unwrap();
+    let p_defect = defect.as_noul().unwrap();
     assert!((0.0..=1.0).contains(&p_defect));
-    let eff_conf = defect.effective_confidence().unwrap();
+    let eff_conf = defect.effective_confidence();
     assert!(eff_conf > 0.80);
 
-    // Usage トークン数が 0 より大きいこと、completion_tokens が 0 であること
-    assert!(actual.usage.prompt_tokens > 0);
-    assert_eq!(actual.usage.completion_tokens, 0);
-    assert_eq!(actual.usage.total_tokens, actual.usage.prompt_tokens);
+    // Usage トークン数が 0 より大きいこと、output_tokens が 0 であること
+    assert!(actual.usage.input_tokens > 0);
+    assert_eq!(actual.usage.output_tokens, 0);
 }
 
 /// 実務再現シナリオ B (決済インシデント E-403) の詳細結合検証。
@@ -398,7 +356,7 @@ async fn test_e2e_scenario_payment_incident_e403_details() {
     let actual: SystemOneResponse = serde_json::from_slice(&body_bytes).unwrap();
 
     let action = actual.answers.get("action").unwrap();
-    assert!(action.choice.is_some());
+    assert!(action.is_choice());
     assert!(action.gating.is_some());
     let gating_meta = action.gating.as_ref().unwrap();
     assert_eq!(
@@ -456,7 +414,7 @@ async fn test_e2e_scenario_fraud_detection_vip_details() {
     let actual: SystemOneResponse = serde_json::from_slice(&body_bytes).unwrap();
 
     let fraud = actual.answers.get("fraud_risk").unwrap();
-    let p_true = fraud.noul.unwrap();
+    let p_true = fraud.as_noul().unwrap();
     // VIP かつリスクスコア低のため、不正確率は低水準 (< 0.50) であること
     assert!(
         p_true < 0.50,
@@ -502,8 +460,8 @@ async fn test_e2e_large_scale_k16_reconstruction() {
     let actual: SystemOneResponse = serde_json::from_slice(&body_bytes).unwrap();
 
     let pref = actual.answers.get("prefecture").unwrap();
-    assert!(pref.choice.is_some());
-    let probs = pref.probabilities.as_ref().unwrap();
+    assert!(pref.is_choice());
+    let probs = pref.probabilities().unwrap();
     assert_eq!(probs.len(), 16, "全16候補の確率が復元されていること。");
 
     let sum_probs: f64 = probs.values().sum();

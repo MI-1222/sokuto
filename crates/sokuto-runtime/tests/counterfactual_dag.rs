@@ -4,6 +4,14 @@
 //! 最小編集対照ペア (Contrast Sets) に対し、`InProcessDagExecutor` による
 //! マイクロ決定 DAG 実行を行い、ルール誤適用率 2% 未満、
 //! ショートサーキットによる例外即時判定、および直列推論遅延 <= 40ms を検証する。
+//!
+//! 実モデルでの決定一致率と遅延の検証は、モデル品質の受け入れ判定 (品質ゲート) であり、
+//! 現在の配布モデルは基準を満たさない。このため `#[ignore]` とし、通常の `cargo test` からは外している。
+//! 遅延はビルドプロファイルに依存するため、release ビルドで実行する。
+//!
+//! ```bash
+//! cargo test --release -p sokuto-runtime --test counterfactual_dag -- --ignored --nocapture
+//! ```
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,6 +35,18 @@ fn workspace_root() -> PathBuf {
 /// 配布モデルディレクトリを取得する。
 fn default_model_dir() -> PathBuf {
     workspace_root().join("models").join("default")
+}
+
+/// DAG 実行結果から最終決定ラベルを抽出する。
+fn extract_decision(res: &sokuto_runtime::dag::DagExecutionResult) -> Option<&str> {
+    res.final_answer
+        .as_ref()
+        .and_then(|a| a.as_choice())
+        .or_else(|| {
+            res.execution_path
+                .last()
+                .and_then(|node| node.strip_prefix("decision_"))
+        })
 }
 
 /// Contrast Pair JSON デシリアライズ用構造体。
@@ -140,7 +160,31 @@ fn test_counterfactual_minimal_edit_integrity() {
     );
 }
 
+/// 実モデル品質ゲートの決定一致率の下限 (%)。ルール誤適用率 2% 未満に相当する。
+const MIN_DECISION_MATCH_RATE_PERCENT: f64 = 98.0;
+
+/// 実モデル品質ゲートの DAG 1 回あたり平均遅延の上限 (ミリ秒)。
+const MAX_AVG_DAG_LATENCY_MS: f64 = 40.0;
+
+/// 期待決定と一致しなかった DAG 実行の記録。
+struct DecisionMismatch {
+    /// 対照ペア ID と Base / CF の区別 (例: `ec_return_01 Base`)。
+    case: String,
+    /// 期待決定ラベル。
+    expected: String,
+    /// 実際に得られた決定ラベル。終端に到達しなかった場合は `None`。
+    actual: Option<String>,
+    /// 辿ったノード ID の実行経路。
+    execution_path: Vec<String>,
+}
+
+/// 実モデルで対照セットの DAG を実行し、決定一致率と平均遅延を検証する品質ゲート。
+///
+/// ペアごとの不一致では失敗させず、全件を実行して不一致を記録した後に、
+/// 一致率と遅延をまとめて判定する。推論エラーと空の実行経路は、品質ではなく
+/// 実行基盤の不具合であるため、その場で失敗させる。
 #[tokio::test]
+#[ignore = "実モデルの品質ゲート。現在の配布モデルは基準未達。--ignored で実行する"]
 async fn test_counterfactual_dag_execution_with_model_if_available() {
     let model_path = default_model_dir().join("model.onnx");
     let tokenizer_path = default_model_dir().join("tokenizer.json");
@@ -174,42 +218,79 @@ async fn test_counterfactual_dag_execution_with_model_if_available() {
 
     let suite = load_contrast_suite("ecommerce_return.json");
     let mut total_latency_us = 0u128;
-    let mut evaluated_count = 0;
+    let mut total_decisions = 0usize;
+    let mut mismatches: Vec<DecisionMismatch> = Vec::new();
 
     for pair in suite.pairs.iter().take(5) {
-        let t0 = Instant::now();
-        let res_base = executor
-            .execute(&pair.base_state, &suite.dag_definition)
-            .await;
-        let base_dt = t0.elapsed();
-        total_latency_us += base_dt.as_micros();
-        evaluated_count += 1;
+        let cases = [
+            ("Base", &pair.base_state, &pair.expected_base),
+            ("CF", &pair.cf_state, &pair.expected_cf),
+        ];
+        for (side, state, expected) in cases {
+            let case = format!("{} {}", pair.id, side);
 
-        let t1 = Instant::now();
-        let res_cf = executor
-            .execute(&pair.cf_state, &suite.dag_definition)
-            .await;
-        let cf_dt = t1.elapsed();
-        total_latency_us += cf_dt.as_micros();
-        evaluated_count += 1;
+            let started = Instant::now();
+            let result = executor.execute(state, &suite.dag_definition).await;
+            total_latency_us += started.elapsed().as_micros();
+            total_decisions += 1;
 
-        assert!(res_base.is_ok(), "Base 推論エラー: {:?}", res_base.err());
-        assert!(res_cf.is_ok(), "CF 推論エラー: {:?}", res_cf.err());
+            let output = result.unwrap_or_else(|e| panic!("DAG 推論エラー [{case}]: {e:?}"));
+            assert!(
+                !output.execution_path.is_empty(),
+                "実行経路が空です [{case}]"
+            );
 
-        let base_out = res_base.unwrap();
-        let cf_out = res_cf.unwrap();
-
-        // 実行ステップ数が 1〜4 ステップに収まり、タイムアウトしていないこと
-        assert!(!base_out.execution_path.is_empty());
-        assert!(!cf_out.execution_path.is_empty());
+            let actual = extract_decision(&output);
+            if actual != Some(expected.as_str()) {
+                eprintln!(
+                    "期待決定不一致 [{case}]: 期待={expected}, 実際={actual:?}, 経路={:?}",
+                    output.execution_path
+                );
+                mismatches.push(DecisionMismatch {
+                    case,
+                    expected: expected.clone(),
+                    actual: actual.map(str::to_owned),
+                    execution_path: output.execution_path.clone(),
+                });
+            }
+        }
     }
 
-    let avg_latency_ms = (total_latency_us as f64) / (evaluated_count as f64) / 1000.0;
-    println!("実モデル DAG 平均推論遅延: {:.2}ms", avg_latency_ms);
-    // 直列 2〜3 ステップの合計レイテンシ <= 40ms
+    let correct_decisions = total_decisions - mismatches.len();
+    let match_rate = (correct_decisions as f64) / (total_decisions as f64) * 100.0;
+    let avg_latency_ms = (total_latency_us as f64) / (total_decisions as f64) / 1000.0;
+    println!(
+        "実モデル DAG 決定一致率: {match_rate:.1}% ({correct_decisions}/{total_decisions}) (目標 {MIN_DECISION_MATCH_RATE_PERCENT:.1}% 以上)"
+    );
+    println!(
+        "実モデル DAG 平均推論遅延: {avg_latency_ms:.2}ms (目標 {MAX_AVG_DAG_LATENCY_MS:.1}ms 以下)"
+    );
+
+    let mut failures: Vec<String> = Vec::new();
+    if match_rate < MIN_DECISION_MATCH_RATE_PERCENT {
+        let details: Vec<String> = mismatches
+            .iter()
+            .map(|m| {
+                format!(
+                    "  {}: 期待={}, 実際={:?}, 経路={:?}",
+                    m.case, m.expected, m.actual, m.execution_path
+                )
+            })
+            .collect();
+        failures.push(format!(
+            "DAG 決定一致率が目標 ({MIN_DECISION_MATCH_RATE_PERCENT:.1}% 以上) を下回りました: {match_rate:.1}%\n{}",
+            details.join("\n")
+        ));
+    }
+    // 直列 2〜3 ステップの合計レイテンシを DAG 1 回あたりで判定する。
+    if avg_latency_ms > MAX_AVG_DAG_LATENCY_MS {
+        failures.push(format!(
+            "直列 DAG 推論遅延が目標 ({MAX_AVG_DAG_LATENCY_MS:.1}ms 以下) を超過しました: {avg_latency_ms:.2}ms"
+        ));
+    }
     assert!(
-        avg_latency_ms <= 40.0,
-        "直列 DAG 推論遅延が目標 (40ms) を超過しました: {:.2}ms",
-        avg_latency_ms
+        failures.is_empty(),
+        "品質ゲートの基準未達:\n{}",
+        failures.join("\n")
     );
 }

@@ -1,216 +1,229 @@
 //! # HTTP API サーバー起動コマンド
 //!
-//! TypeSafe AI Jev 互換 HTTP API サーバーを初期化し、
+//! TypeSafe AI の Jev を参考にした形式の HTTP API サーバーを初期化し、
 //! 指定されたモデルと Execution Provider でエンドポイントを提供する。
 
-use std::fs;
-use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
 
-use sokuto_core::contract::calibration::CalibrationConfig;
-use sokuto_runtime::engine::{
-    CacheCompressionMode, DualSessionEngine, ExecutionProvider, InferenceEngine, SessionConfig,
-    StateCacheManager,
+use crate::commands::session_config::SessionArgs;
+use crate::error::CliError;
+use sokuto_server::bootstrap::{
+    ServerBootstrapConfig, StateCacheConfig, resolve_model_description, resolve_model_name,
+    resolve_model_release_date, serve,
 };
-use sokuto_runtime::tokenizer::JevTokenizer;
-use sokuto_server::metrics::setup_metrics_recorder;
-use sokuto_server::state::AppState;
+use sokuto_server::cors::CorsConfig;
+use sokuto_server::env::parse_env_bool;
+use sokuto_server::state::{DEFAULT_MODEL_DESCRIPTION, DEFAULT_MODEL_NAME};
 
 /// サーバー起動オプション構造体。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, clap::Args, PartialEq, Eq)]
 pub struct ServeArgs {
     /// バインド先ホストアドレス。
+    #[arg(short = 'H', long, env = "SOKUTO_HOST", default_value = "0.0.0.0")]
     pub host: String,
+
     /// バインド先ポート番号。
+    #[arg(short, long, env = "SOKUTO_PORT", default_value_t = 3000)]
     pub port: u16,
+
     /// モデルファイル格納ディレクトリ。
+    #[arg(
+        short,
+        long,
+        env = "SOKUTO_MODEL_DIR",
+        default_value = "models/default"
+    )]
     pub model_dir: PathBuf,
-    /// セッションプールサイズ。
-    pub pool_size: usize,
-    /// 優先 Execution Provider (auto, coreml, cuda, tensorrt, cpu)。
-    pub provider: Option<String>,
-    /// 単一オペレータ内の並列スレッド数 (intra-op)。
-    pub intra_threads: Option<usize>,
-    /// 複数オペレータ間の並列スレッド数 (inter-op)。
-    pub inter_threads: Option<usize>,
+
+    /// 応答の `model` に返すモデル名。
+    ///
+    /// モデルディレクトリのパスとは独立に指定する。空白のみの場合は既定値を使う。
+    #[arg(long, env = "SOKUTO_MODEL_NAME", default_value = DEFAULT_MODEL_NAME)]
+    pub model_name: String,
+
+    /// `GET /v1/models` の `description` に返す説明文。
+    ///
+    /// 空白のみの場合は既定の説明文を使う。
+    #[arg(long, env = "SOKUTO_MODEL_DESCRIPTION", default_value = DEFAULT_MODEL_DESCRIPTION)]
+    pub model_description: String,
+
+    /// `GET /v1/models` の `release_date` に返す公開日(`YYYY-MM-DD`)。
+    ///
+    /// 未指定の場合、または日付として解釈できない場合は、応答から省略する。
+    #[arg(long, env = "SOKUTO_MODEL_RELEASE_DATE")]
+    pub model_release_date: Option<String>,
+
+    /// CORS で許可するオリジン(カンマ区切りまたは複数回指定、`*` で全許可)。
+    ///
+    /// 未指定の場合は CORS ヘッダを付与せず、同一オリジンからのアクセスのみを許す。
+    #[arg(
+        long = "cors-allowed-origin",
+        env = "SOKUTO_CORS_ALLOWED_ORIGINS",
+        value_delimiter = ','
+    )]
+    pub cors_allowed_origins: Vec<String>,
+
+    /// ONNX Runtime セッション構成引数。
+    #[command(flatten)]
+    pub session: SessionArgs,
 }
 
-/// 文字列から Execution Provider をパースする。
-pub fn parse_provider(name: &str) -> Result<ExecutionProvider, String> {
-    match name.to_lowercase().as_str() {
-        "auto" => Ok(ExecutionProvider::Auto),
-        "coreml" => Ok(ExecutionProvider::CoreML),
-        "cuda" => Ok(ExecutionProvider::CUDA),
-        "tensorrt" => Ok(ExecutionProvider::TensorRT),
-        "cpu" => Ok(ExecutionProvider::CPU),
-        other => Err(format!(
-            "未知の Execution Provider です: '{other}'。利用可能: auto, coreml, cuda, tensorrt, cpu。"
-        )),
-    }
-}
+/// 起動オプションからサーバー起動設定を構築する。
+///
+/// CLI 引数で表現できない `SOKUTO_AUTO_HIERARCHICAL` と `SOKUTO_STATE_CACHE_*` は環境変数から読む。
+///
+/// # 引数
+/// - `args`: サーバー起動構成パラメータ。
+///
+/// # エラー
+/// - CORS 許可オリジンの形式が不正な場合に [`CliError::Config`] を返す。
+fn build_bootstrap_config(args: &ServeArgs) -> Result<ServerBootstrapConfig, CliError> {
+    let cors_config = CorsConfig::new(&args.cors_allowed_origins)
+        .map_err(|err| CliError::Config(err.to_string()))?;
 
-/// モデルディレクトリの完全性を検証する。
-pub fn validate_model_dir(dir: &Path) -> Result<(), String> {
-    if !dir.exists() {
-        return Err(format!(
-            "モデルディレクトリが存在しません: {}。",
-            dir.display()
-        ));
-    }
-
-    let onnx_file = dir.join("model.onnx");
-    if !onnx_file.exists() {
-        return Err(format!(
-            "必須モデルファイルが見つかりません: {}。",
-            onnx_file.display()
-        ));
-    }
-
-    let tok_file = dir.join("tokenizer.json");
-    if !tok_file.exists() {
-        return Err(format!(
-            "必須トークナイザー定義ファイルが見つかりません: {}。",
-            tok_file.display()
-        ));
-    }
-
-    Ok(())
+    let mut config = ServerBootstrapConfig::new(&args.model_dir);
+    config.model_name = resolve_model_name(Some(&args.model_name));
+    config.model_description = resolve_model_description(Some(&args.model_description));
+    config.model_release_date = resolve_model_release_date(args.model_release_date.as_deref());
+    config.host = args.host.clone();
+    config.port = args.port;
+    config.session_config = args.session.build_config();
+    config.cors_config = cors_config;
+    config.auto_hierarchical = parse_env_bool(
+        "SOKUTO_AUTO_HIERARCHICAL",
+        std::env::var("SOKUTO_AUTO_HIERARCHICAL").ok().as_deref(),
+    )
+    .unwrap_or(false);
+    config.state_cache = StateCacheConfig::from_env();
+    Ok(config)
 }
 
 /// HTTP サーバー起動処理を実行する。
 ///
+/// モデルのロードからバインド先の解決、サーバー実行までは [`sokuto_server::bootstrap::serve`] に委ねる。
+///
 /// # 引数
 /// - `args`: サーバー起動構成パラメータ。
-pub async fn run_serve(args: ServeArgs) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "sokuto_server=info,tower_http=info".into()),
-        )
-        .init();
-
-    // 1. モデルディレクトリの検証 (Fast-Fail)
-    if let Err(err) = validate_model_dir(&args.model_dir) {
-        tracing::error!("{err}");
-        return Err(err.into());
-    }
-
-    // 2. セッション設定の構築
-    let mut session_config = SessionConfig {
-        pool_size: args.pool_size.max(1),
-        intra_threads: args.intra_threads,
-        inter_threads: args.inter_threads.or(Some(1)),
-        ..Default::default()
-    };
-
-    if let Some(ref provider_str) = args.provider {
-        let provider = parse_provider(provider_str)?;
-        session_config.preferred_providers = match provider {
-            ExecutionProvider::Auto => SessionConfig::default().preferred_providers,
-            other => vec![other, ExecutionProvider::CPU],
-        };
-    }
-
-    let onnx_path = args.model_dir.join("model.onnx");
-    let tok_path = args.model_dir.join("tokenizer.json");
-    let calib_path = args.model_dir.join("calibration.json");
+pub async fn run_serve(args: ServeArgs) -> Result<(), CliError> {
+    let config = build_bootstrap_config(&args)?;
 
     tracing::info!(
         "sokuto サーバーを起動します (モデル: {}, アドレス: {}:{}, セッションプール数: {})...",
         args.model_dir.display(),
         args.host,
         args.port,
-        args.pool_size
+        args.session.pool_size
     );
 
-    // 3. Prometheus レコーダーの初期化
-    let prometheus_handle = match setup_metrics_recorder() {
-        Ok(handle) => Some(handle),
-        Err(err) => {
-            tracing::warn!("Prometheus メトリクス初期化をスキップしました: {err}");
-            None
-        }
-    };
+    serve(config).await?;
+    Ok(())
+}
 
-    // 4. 推論エンジンとトークナイザーのロード
-    let engine = Arc::new(InferenceEngine::new(&onnx_path, session_config.clone())?);
-    let tokenizer = Arc::new(JevTokenizer::from_file(&tok_path)?);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let calib_config = if calib_path.exists() {
-        let calib_json = fs::read_to_string(&calib_path)?;
-        tracing::info!("較正温度設定をロードしました: {}", calib_path.display());
-        Arc::new(CalibrationConfig::from_json_str(&calib_json)?)
-    } else {
-        tracing::info!("較正設定ファイルが存在しないため、デフォルト温度設定を使用します。");
-        Arc::new(CalibrationConfig::default())
-    };
-
-    let mut state = AppState::new(engine, tokenizer, calib_config)
-        .load_hierarchical_mapping_from_dir(&args.model_dir);
-
-    // デュアルセッションモデル (state_encoder.onnx, query_evaluator.onnx) の検出と初期化
-    let state_model_path = args.model_dir.join("state_encoder.onnx");
-    let query_model_path = args.model_dir.join("query_evaluator.onnx");
-    if state_model_path.exists() && query_model_path.exists() {
-        tracing::info!(
-            "2 セッション分割型モデルを検出しました: State={}, Query={}",
-            state_model_path.display(),
-            query_model_path.display()
+    #[test]
+    fn test_serve_args_enable_mem_arena() {
+        let args_default = ServeArgs {
+            host: "0.0.0.0".to_string(),
+            port: 3000,
+            model_dir: PathBuf::from("models/default"),
+            model_name: DEFAULT_MODEL_NAME.to_string(),
+            model_description: DEFAULT_MODEL_DESCRIPTION.to_string(),
+            model_release_date: None,
+            cors_allowed_origins: Vec::new(),
+            session: SessionArgs {
+                pool_size: 1,
+                provider: None,
+                intra_threads: None,
+                inter_threads: None,
+                no_mem_arena: false,
+            },
+        };
+        assert!(
+            args_default.session.enable_mem_arena(),
+            "デフォルトでメモリアリーナが有効であることの検証に成功。"
         );
 
-        let cache_max_bytes = std::env::var("SOKUTO_STATE_CACHE_MAX_BYTES")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(512 * 1024 * 1024);
-
-        let cache_ttl_secs = std::env::var("SOKUTO_STATE_CACHE_TTL_SECS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(600);
-
-        let compression_mode = match std::env::var("SOKUTO_STATE_CACHE_COMPRESSION")
-            .unwrap_or_else(|_| "fp16".to_string())
-            .to_lowercase()
-            .as_str()
-        {
-            "none" | "fp32" => CacheCompressionMode::None,
-            "int8" => CacheCompressionMode::Int8Symmetric,
-            _ => CacheCompressionMode::Fp16,
+        let args_no_arena = ServeArgs {
+            session: SessionArgs {
+                no_mem_arena: true,
+                ..args_default.session
+            },
+            ..args_default
         };
+        assert!(
+            !args_no_arena.session.enable_mem_arena(),
+            "no_mem_arena 有効時にメモリアリーナが無効化されることの検証に成功。"
+        );
 
-        let cache_manager = Arc::new(StateCacheManager::new(
-            cache_max_bytes,
-            cache_ttl_secs,
-            compression_mode,
-        ));
-
-        match DualSessionEngine::new(
-            &state_model_path,
-            &query_model_path,
-            session_config,
-            Arc::clone(&cache_manager),
-        ) {
-            Ok(dual_engine) => {
-                tracing::info!(
-                    "DualSessionEngine を初期化しました (キャッシュ上限: {}MB, 圧縮: {:?})。",
-                    cache_max_bytes / (1024 * 1024),
-                    compression_mode
-                );
-                state = state.with_dual_engine(Arc::new(dual_engine), cache_manager);
-            }
-            Err(err) => {
-                tracing::warn!(
-                    "DualSessionEngine の構築に失敗したため、単一モデルモードで運用します: {err}"
-                );
-            }
-        }
+        let session_config = args_no_arena.session.build_config();
+        assert!(
+            !session_config.enable_mem_arena,
+            "SessionConfig にメモリアリーナ無効化が正しく伝播することの検証に成功。"
+        );
     }
 
-    let state = Arc::new(state);
-    let addr: SocketAddr = format!("{}:{}", args.host, args.port).parse()?;
+    #[test]
+    fn test_build_bootstrap_config_applies_model_name_and_defaults_blank() {
+        let args = ServeArgs {
+            host: "127.0.0.1".to_string(),
+            port: 3000,
+            model_dir: PathBuf::from("models/custom"),
+            model_name: " sokuto-ja-310m-int8 ".to_string(),
+            model_description: " 社内向けの判定モデル。 ".to_string(),
+            model_release_date: Some(" 2026-09-15 ".to_string()),
+            cors_allowed_origins: Vec::new(),
+            session: SessionArgs {
+                pool_size: 1,
+                provider: None,
+                intra_threads: None,
+                inter_threads: None,
+                no_mem_arena: false,
+            },
+        };
+        let config = build_bootstrap_config(&args).unwrap();
+        // モデルディレクトリのパスは名前に使わない。
+        assert_eq!(config.model_name, "sokuto-ja-310m-int8");
 
-    sokuto_server::run_server(addr, state, prometheus_handle).await?;
+        let blank = ServeArgs {
+            model_name: "  ".to_string(),
+            ..args
+        };
+        let config = build_bootstrap_config(&blank).unwrap();
+        assert_eq!(config.model_name, DEFAULT_MODEL_NAME);
+    }
 
-    Ok(())
+    #[test]
+    fn test_build_bootstrap_config_applies_model_description_and_release_date() {
+        let args = ServeArgs {
+            host: "127.0.0.1".to_string(),
+            port: 3000,
+            model_dir: PathBuf::from("models/custom"),
+            model_name: DEFAULT_MODEL_NAME.to_string(),
+            model_description: " 社内向けの判定モデル。 ".to_string(),
+            model_release_date: Some(" 2026-09-15 ".to_string()),
+            cors_allowed_origins: Vec::new(),
+            session: SessionArgs {
+                pool_size: 1,
+                provider: None,
+                intra_threads: None,
+                inter_threads: None,
+                no_mem_arena: false,
+            },
+        };
+        let config = build_bootstrap_config(&args).unwrap();
+        assert_eq!(config.model_description, "社内向けの判定モデル。");
+        assert_eq!(config.model_release_date.as_deref(), Some("2026-09-15"));
+
+        let fallback = ServeArgs {
+            model_description: "  ".to_string(),
+            model_release_date: Some("2026-02-30".to_string()),
+            ..args
+        };
+        let config = build_bootstrap_config(&fallback).unwrap();
+        assert_eq!(config.model_description, DEFAULT_MODEL_DESCRIPTION);
+        assert_eq!(config.model_release_date, None);
+    }
 }

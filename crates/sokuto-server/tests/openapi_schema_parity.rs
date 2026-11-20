@@ -38,8 +38,11 @@ fn test_openapi_spec_generation_and_components() {
         "ErrorResponse",
         "ErrorDetail",
         "HealthStatusResponse",
+        "ModelMetadata",
+        "ModelMetadataList",
         "DagRequest",
         "DagResponse",
+        "DagExecutionStatus",
         "DagDefinitionDto",
         "DagNodeDto",
         "DagNodeTypeDto",
@@ -57,10 +60,12 @@ fn test_openapi_spec_generation_and_components() {
         );
     }
 
-    assert!(
-        spec.paths.paths.contains_key("/v1/systemone/dag"),
-        "エンドポイント '/v1/systemone/dag' が OpenAPI 仕様書に含まれていません。"
-    );
+    for path in ["/v1/systemone/dag", "/v1/models"] {
+        assert!(
+            spec.paths.paths.contains_key(path),
+            "エンドポイント '{path}' が OpenAPI 仕様書に含まれていません。"
+        );
+    }
 }
 
 #[test]
@@ -94,6 +99,27 @@ fn test_decision_route_enum_casing_parity() {
         serde_json::to_string(&DecisionRoute::Fallback).unwrap(),
         "\"fallback\""
     );
+}
+
+#[test]
+fn test_dag_execution_status_enum_casing_parity() {
+    use sokuto_server::schema::dag::DagExecutionStatus;
+
+    let spec = generate_openapi_spec();
+    let spec_json = serde_json::to_value(&spec).expect("JSON シリアライズに成功すること。");
+
+    let enum_values = spec_json["components"]["schemas"]["DagExecutionStatus"]["enum"]
+        .as_array()
+        .expect("enum 定義が存在すること。");
+    let string_values: Vec<&str> = enum_values.iter().filter_map(|v| v.as_str()).collect();
+    assert_eq!(string_values, vec!["completed", "escalated"]);
+
+    for status in [DagExecutionStatus::Completed, DagExecutionStatus::Escalated] {
+        assert_eq!(
+            serde_json::to_string(&status).unwrap(),
+            format!("\"{}\"", status.as_str())
+        );
+    }
 }
 
 #[test]
@@ -183,6 +209,7 @@ fn test_systemone_response_schema_parity() {
     let resp_schema = &spec_json["components"]["schemas"]["SystemOneResponse"];
     let properties = &resp_schema["properties"];
 
+    assert!(properties.get("model").is_some());
     assert!(properties.get("answers").is_some());
     assert!(properties.get("usage").is_some());
 
@@ -192,15 +219,150 @@ fn test_systemone_response_schema_parity() {
         Answer::choice("opt_a", IndexMap::new(), 0.95),
     );
 
-    let resp = SystemOneResponse::new(answers, Usage::new(42));
+    let resp = SystemOneResponse::new("sokuto-test", answers, Usage::new(42));
     let resp_json = serde_json::to_value(&resp).unwrap();
 
     assert!(resp_json["answers"]["q1"].is_object());
     assert_eq!(resp_json["answers"]["q1"]["choice"], "opt_a");
     assert_eq!(resp_json["answers"]["q1"]["confidence"], 0.95);
-    assert_eq!(resp_json["usage"]["prompt_tokens"], 42);
-    assert_eq!(resp_json["usage"]["completion_tokens"], 0);
-    assert_eq!(resp_json["usage"]["total_tokens"], 42);
+    assert_eq!(resp_json["model"], "sokuto-test");
+    assert_eq!(resp_json["answers"]["q1"]["type"], "choice");
+    assert_eq!(
+        resp_json["usage"],
+        serde_json::json!({"input_tokens": 42, "output_tokens": 0})
+    );
+
+    // 実際の usage のキーが、OpenAPI スキーマのプロパティと一致すること。
+    let usage_properties = spec_json["components"]["schemas"]["Usage"]["properties"]
+        .as_object()
+        .expect("Usage スキーマにプロパティが定義されていること。");
+    let mut schema_keys: Vec<_> = usage_properties.keys().map(String::as_str).collect();
+    schema_keys.sort_unstable();
+    assert_eq!(schema_keys, ["input_tokens", "output_tokens"]);
+}
+
+#[test]
+fn test_state_batch_response_schema_parity() {
+    let spec = generate_openapi_spec();
+    let spec_json = serde_json::to_value(&spec).expect("JSON シリアライズに成功すること。");
+
+    let properties = &spec_json["components"]["schemas"]["StateBatchResponse"]["properties"];
+    for field in ["model", "answers", "usage", "cache_hit"] {
+        assert!(
+            properties.get(field).is_some(),
+            "StateBatchResponse スキーマにフィールド '{field}' が定義されていること。"
+        );
+    }
+
+    // 実際のシリアライズ結果のキーが、OpenAPI スキーマのプロパティに含まれること。
+    let resp = sokuto_core::schema::StateBatchResponse::new(
+        "sokuto-test",
+        IndexMap::new(),
+        Usage::new(7),
+        true,
+    );
+    let resp_json = serde_json::to_value(&resp).unwrap();
+    assert_eq!(resp_json["model"], "sokuto-test");
+    assert_eq!(
+        resp_json["usage"],
+        serde_json::json!({"input_tokens": 7, "output_tokens": 0})
+    );
+    for key in resp_json.as_object().unwrap().keys() {
+        assert!(
+            properties.get(key).is_some(),
+            "StateBatchResponse JSON のキー '{key}' が OpenAPI スキーマプロパティに含まれていること。"
+        );
+    }
+}
+
+#[test]
+fn test_answer_flat_schema_parity() {
+    let spec = generate_openapi_spec();
+    let spec_json = serde_json::to_value(&spec).expect("JSON シリアライズに成功すること。");
+
+    let schemas = &spec_json["components"]["schemas"];
+    let answer_schema = &schemas["Answer"];
+    assert!(
+        answer_schema.is_object(),
+        "Answer スキーマがオブジェクト定義として存在すること。"
+    );
+
+    let properties = &answer_schema["properties"];
+
+    // 内部直和型フィールド payload が露出していないことの検証
+    assert!(
+        properties.get("payload").is_none(),
+        "Answer スキーマに内部フィールド 'payload' が露出してはいけません。"
+    );
+    assert!(
+        !schemas.as_object().unwrap().contains_key("AnswerPayload"),
+        "内部実装 enum 'AnswerPayload' は OpenAPI コンポーネントに露出してはいけません。"
+    );
+
+    // フラット化された公開フィールド群の存在検証
+    let expected_fields = [
+        "type",
+        "choice",
+        "score",
+        "noul",
+        "legend",
+        "probabilities",
+        "confidence",
+        "gating",
+    ];
+    for field in expected_fields {
+        assert!(
+            properties.get(field).is_some(),
+            "Answer スキーマにフラットフィールド '{field}' が定義されていること。"
+        );
+    }
+
+    // 実際のシリアライズ結果との整合性検証 (Choice, Score, Noul)
+    let choice_ans = Answer::choice("cand_1", IndexMap::new(), 0.9);
+    let choice_val = serde_json::to_value(&choice_ans).unwrap();
+    for key in choice_val.as_object().unwrap().keys() {
+        assert!(
+            properties.get(key).is_some(),
+            "Choice JSON のキー '{key}' が OpenAPI スキーマプロパティに含まれていること。"
+        );
+    }
+
+    assert!(
+        answer_schema["required"]
+            .as_array()
+            .is_some_and(|required| required.iter().any(|name| name == "type")),
+        "Answer スキーマで 'type' が必須であること。"
+    );
+
+    let score_ans = Answer::score(
+        3.5,
+        IndexMap::from([("低".to_string(), 0.25), ("高".to_string(), 0.75)]),
+        0.85,
+    );
+    let score_val = serde_json::to_value(&score_ans).unwrap();
+    assert_eq!(
+        score_val["legend"],
+        serde_json::json!({"0": "低", "1": "高"})
+    );
+    assert_eq!(
+        score_val["probabilities"],
+        serde_json::json!({"0": 0.25, "1": 0.75})
+    );
+    for key in score_val.as_object().unwrap().keys() {
+        assert!(
+            properties.get(key).is_some(),
+            "Score JSON のキー '{key}' が OpenAPI スキーマプロパティに含まれていること。"
+        );
+    }
+
+    let noul_ans = Answer::noul(0.75);
+    let noul_val = serde_json::to_value(&noul_ans).unwrap();
+    for key in noul_val.as_object().unwrap().keys() {
+        assert!(
+            properties.get(key).is_some(),
+            "Noul JSON のキー '{key}' が OpenAPI スキーマプロパティに含まれていること。"
+        );
+    }
 }
 
 #[test]
@@ -214,22 +376,36 @@ fn test_criteria_untagged_schema_compatibility() {
         "Criteria スキーマがオブジェクト定義として存在すること。"
     );
 
-    // 空オブジェクトに縮退せず、oneOf としてバリアントが定義されていることを厳密に検証
+    // 空オブジェクトに縮退せず、oneOf として 2 バリアント(Map, List)が定義されていることを厳密に検証
     let one_of = criteria_schema["oneOf"]
         .as_array()
         .expect("Criteria は oneOf 配列として定義されている必要があります。");
     assert_eq!(
         one_of.len(),
-        3,
-        "Criteria は Map, List, None の 3 バリアントを持つ必要があります。"
+        2,
+        "Criteria は Map, List の 2 バリアントを持つ必要があります。"
     );
 
     // 1. Choice Map (object)
     assert!(one_of.iter().any(|s| s["type"] == "object"));
     // 2. Score List (array)
     assert!(one_of.iter().any(|s| s["type"] == "array"));
-    // 3. Noul None (null)
-    assert!(one_of.iter().any(|s| s["type"] == "null"));
+    // 3. null は Option<Criteria> 側で表現するため Criteria 自体には含まない
+    assert!(!one_of.iter().any(|s| s["type"] == "null"));
+
+    // Question.properties.criteria が null と Criteria 参照の 2 要素の oneOf になっていること
+    let question_criteria =
+        &spec_json["components"]["schemas"]["Question"]["properties"]["criteria"];
+    let q_one_of = question_criteria["oneOf"]
+        .as_array()
+        .expect("Question.criteria は oneOf 配列として定義されている必要があります。");
+    assert_eq!(q_one_of.len(), 2);
+    assert!(q_one_of.iter().any(|s| s["type"] == "null"));
+    assert!(
+        q_one_of
+            .iter()
+            .any(|s| s["$ref"] == "#/components/schemas/Criteria")
+    );
 
     // Map 形式
     let mut map = IndexMap::new();
@@ -242,11 +418,6 @@ fn test_criteria_untagged_schema_compatibility() {
     let c_list = Criteria::List(vec!["段階1".to_string(), "段階2".to_string()]);
     let json_list = serde_json::to_value(&c_list).unwrap();
     assert!(json_list.is_array());
-
-    // None 形式
-    let c_none = Criteria::None;
-    let json_none = serde_json::to_value(&c_none).unwrap();
-    assert!(json_none.is_null());
 }
 
 #[test]
@@ -347,7 +518,7 @@ fn test_system_routing_summary_schema_parity() {
 #[test]
 fn test_dag_schema_and_roundtrip_parity() {
     use sokuto_server::schema::dag::{
-        DagDefinitionDto, DagNodeDto, DagNodeTypeDto, DagRequest, DagResponse, DagUsageDto,
+        DagDefinitionDto, DagExecutionStatus, DagNodeDto, DagRequest, DagResponse, DagUsageDto,
         NodeConditionDto, NodeConditionOpDto,
     };
 
@@ -367,28 +538,20 @@ fn test_dag_schema_and_roundtrip_parity() {
     let mut nodes = indexmap::IndexMap::new();
     nodes.insert(
         "step1".to_string(),
-        DagNodeDto {
-            node_type: DagNodeTypeDto::Inference,
-            question: Some(Question::new_noul("テスト質問")),
+        DagNodeDto::Inference {
+            question: Question::new_noul("テスト質問"),
             conditions: vec![NodeConditionDto {
                 field: "answer".to_string(),
                 op: NodeConditionOpDto::Eq,
                 value: Some(serde_json::Value::Bool(true)),
                 target_node: "escalate".to_string(),
             }],
-            parallel_nodes: Vec::new(),
-            join_node: None,
             reason: None,
         },
     );
     nodes.insert(
         "escalate".to_string(),
-        DagNodeDto {
-            node_type: DagNodeTypeDto::Escalate,
-            question: None,
-            conditions: Vec::new(),
-            parallel_nodes: Vec::new(),
-            join_node: None,
+        DagNodeDto::Escalate {
             reason: Some("不確実性によるエスカレーション".to_string()),
         },
     );
@@ -412,7 +575,7 @@ fn test_dag_schema_and_roundtrip_parity() {
 
     let dag_res = DagResponse {
         dag_id: "test_dag_1".to_string(),
-        status: "completed".to_string(),
+        status: DagExecutionStatus::Completed,
         final_node: Some("step1".to_string()),
         final_decision: None,
         execution_path: vec!["step1".to_string()],
@@ -428,6 +591,6 @@ fn test_dag_schema_and_roundtrip_parity() {
     let serialized_res = serde_json::to_string(&dag_res).expect("シリアライズ成功すること。");
     let deserialized_res: DagResponse =
         serde_json::from_str(&serialized_res).expect("デシリアライズ成功すること。");
-    assert_eq!(deserialized_res.status, "completed");
+    assert_eq!(deserialized_res.status, DagExecutionStatus::Completed);
     assert_eq!(deserialized_res.usage.completion_tokens, 0);
 }

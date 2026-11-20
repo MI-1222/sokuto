@@ -28,7 +28,7 @@ $$T_{\text{intra}} = \max\left(1, \min\left(M_{\text{cap}}, \left\lfloor \frac{C
 ここで:
 
 - $C_{\text{phys}}$: `num_cpus::get_physical()` により取得される物理コア数 (ハイパースレッディングによる論理コアではなく実コア)
-- $P$: 同時実行可能な推論セッション数 (`SOKUTO_POOL_SIZE`、サーバー環境変数デフォルト: `2`、`SessionConfig` 単体デフォルト: `1`)
+- $P$: 同時実行可能な推論セッション数 (`SOKUTO_POOL_SIZE`、`sokuto serve` と `sokuto-server` の双方で既定値は `1`。Docker イメージは `2` を明示している)
 - $M_{\text{cap}}$: 単一セッションあたりのスレッド上限キャップ値 (Tier 1 推奨: `4`、Tier 2 / デフォルト: `8`)
 
 ```mermaid

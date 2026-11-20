@@ -261,11 +261,11 @@ def test_dag_synthesizer_deserialize_dag_response() -> None:
         "steps": {
             "eval_status": {
                 "node_id": "eval_status",
-                "answer": {"choice": "approved", "confidence": 0.95},
+                "answer": {"type": "choice", "choice": "approved", "confidence": 0.95},
             },
             "node_approved": {
                 "node_id": "node_approved",
-                "answer": {"score": 4.0, "confidence": 0.90},
+                "answer": {"type": "score", "score": 3.0, "confidence": 0.90},
             },
         },
     }
@@ -283,11 +283,11 @@ def test_dag_synthesizer_deserialize_dag_response() -> None:
         "steps": {
             "eval_status": {
                 "node_id": "eval_status",
-                "answer": {"choice": "rejected", "confidence": 0.92},
+                "answer": {"type": "choice", "choice": "rejected", "confidence": 0.92},
             },
             "node_rejected": {
                 "node_id": "node_rejected",
-                "answer": {"choice": "fraud", "confidence": 0.88},
+                "answer": {"type": "choice", "choice": "fraud", "confidence": 0.88},
             },
         },
     }
@@ -334,17 +334,20 @@ def test_deserialize_simple_decision() -> None:
 
     mock_response = {
         "answers": {
-            "test.is_verified": {"noul": 0.88},
+            "test.is_verified": {"type": "noul", "noul": 0.88},
             "test.priority": {
+                "type": "choice",
                 "choice": "HIGH",
                 "confidence": 0.92,
                 "probabilities": {"LOW": 0.02, "MEDIUM": 0.06, "HIGH": 0.92},
             },
             "test.risk_level": {
-                "score": 4.12,
+                "type": "score",
+                "score": 3.12,  # 0 起点の期待値。ge=1 のため round(3.12) + 1 = 4
                 "confidence": 0.85,
             },
             "test.action": {
+                "type": "choice",
                 "choice": "approve",
                 "confidence": 0.94,
             },
@@ -359,6 +362,95 @@ def test_deserialize_simple_decision() -> None:
     assert result.action == "approve"
 
 
+def test_deserialize_score_adds_lower_bound_to_zero_based_score() -> None:
+    """サーバーの 0 起点の score に、フィールドの下限値 ge を加えて元の範囲へ戻すことを検証する。"""
+
+    class ScoreRanges(BaseModel):
+        from_zero: Annotated[int, Field(ge=0, le=3, description="0 起点の評価。")]
+        from_one: Annotated[int, Field(ge=1, le=5, description="1 起点の評価。")]
+        from_ten: Annotated[int, Field(ge=10, le=12, description="10 起点の評価。")]
+
+    template = compile_schema(ScoreRanges, prefix="r")
+
+    def deserialize(scores: tuple[float, float, float]) -> ScoreRanges:
+        return template.deserialize(
+            {
+                "answers": {
+                    f"r.{name}": {"type": "score", "score": score, "confidence": 0.9}
+                    for name, score in zip(
+                        ("from_zero", "from_one", "from_ten"), scores, strict=True
+                    )
+                }
+            }
+        )
+
+    # 最小の段階 (添字 0) は、各フィールドの下限値になる。
+    lowest = deserialize((0.0, 0.0, 0.0))
+    assert (lowest.from_zero, lowest.from_one, lowest.from_ten) == (0, 1, 10)
+
+    # 最大の段階 (添字 = 段階数 - 1) は、各フィールドの上限値になる。
+    highest = deserialize((3.0, 4.0, 2.0))
+    assert (highest.from_zero, highest.from_one, highest.from_ten) == (3, 5, 12)
+
+
+def test_deserialize_score_probabilities_restores_labels_from_legend() -> None:
+    """Score の確率分布が添字キーで返っても、legend によりラベルのキーへ戻ることを検証する。"""
+    template = compile_schema(UncertainDecision, prefix="unc")
+
+    mock_response = {
+        "answers": {
+            "unc.is_fraud": {"type": "noul", "noul": 0.95},
+            "unc.severity": {
+                "type": "score",
+                "score": 1.8,
+                "legend": {"0": "Grade 1", "1": "Grade 2", "2": "Grade 3", "3": "Grade 4"},
+                "probabilities": {"0": 0.05, "1": 0.15, "2": 0.7, "3": 0.1},
+                "confidence": 0.82,
+            },
+            "unc.target_queue": {
+                "type": "choice",
+                "choice": "security",
+                "confidence": 0.89,
+                "probabilities": {"support": 0.05, "security": 0.89, "ops": 0.06},
+            },
+        }
+    }
+
+    result = template.deserialize(mock_response)
+
+    # Score: 添字ではなくラベルがキーになり、値と並びは変わらない。
+    assert result.severity.meta.probabilities == {
+        "Grade 1": 0.05,
+        "Grade 2": 0.15,
+        "Grade 3": 0.7,
+        "Grade 4": 0.1,
+    }
+    # Choice: legend を持たないため、候補ラベルのままである。
+    assert result.target_queue.meta.probabilities == {
+        "support": 0.05,
+        "security": 0.89,
+        "ops": 0.06,
+    }
+
+
+def test_sokuto_meta_keeps_keys_without_legend() -> None:
+    """legend が無い応答や、legend に無いキーは、そのまま保持されることを検証する。"""
+    without_legend = SokutoMeta.from_answer_dict(
+        {"score": 1.0, "confidence": 0.5, "probabilities": {"0": 0.4, "1": 0.6}}
+    )
+    assert without_legend.probabilities == {"0": 0.4, "1": 0.6}
+
+    partial_legend = SokutoMeta.from_answer_dict(
+        {
+            "score": 1.0,
+            "confidence": 0.5,
+            "legend": {"0": "低"},
+            "probabilities": {"0": 0.4, "1": 0.6},
+        }
+    )
+    assert partial_legend.probabilities == {"低": 0.4, "1": 0.6}
+
+
 def test_deserialize_uncertain_decision() -> None:
     """Uncertain[T] を含むモデルがメタデータを保持して復元されることを検証する。"""
     template = compile_schema(UncertainDecision, prefix="unc")
@@ -366,15 +458,18 @@ def test_deserialize_uncertain_decision() -> None:
     mock_response = {
         "answers": {
             "unc.is_fraud": {
+                "type": "noul",
                 "noul": 0.95,
                 "gating": {"energy": -1.8, "route": "auto_execute"},
             },
             "unc.severity": {
-                "score": 3.0,
+                "type": "score",
+                "score": 2.0,  # 0 起点の期待値。ge=1 のため 2 + 1 = 3
                 "confidence": 0.82,
                 "gating": {"energy": -1.2},
             },
             "unc.target_queue": {
+                "type": "choice",
                 "choice": "security",
                 "confidence": 0.89,
                 "probabilities": {
@@ -448,10 +543,10 @@ def test_uncertain_decision_fail_fast() -> None:
 
     mock_low_conf_response = {
         "answers": {
-            "test.is_verified": {"noul": 0.52},  # 尖り度 |2*0.52 - 1| = 0.04
-            "test.priority": {"choice": "LOW", "confidence": 0.40},
-            "test.risk_level": {"score": 1.0, "confidence": 0.50},
-            "test.action": {"choice": "reject", "confidence": 0.45},
+            "test.is_verified": {"type": "noul", "noul": 0.52},  # 尖り度 |2*0.52 - 1| = 0.04
+            "test.priority": {"type": "choice", "choice": "LOW", "confidence": 0.40},
+            "test.risk_level": {"type": "score", "score": 1.0, "confidence": 0.50},
+            "test.action": {"type": "choice", "choice": "reject", "confidence": 0.45},
         }
     }
 
@@ -474,8 +569,8 @@ def test_imperative_validators_client_boundary() -> None:
     # 1. フィールドバリデータ違反 (score == 3)
     mock_invalid_score = {
         "answers": {
-            "val.is_urgent": {"noul": 0.1},
-            "val.score": {"score": 3.0},
+            "val.is_urgent": {"type": "noul", "noul": 0.1},
+            "val.score": {"type": "score", "score": 2.0},  # 0 起点の 2 + ge=1 = 3
         }
     }
     with pytest.raises(ValueError) as exc_info:
@@ -485,8 +580,8 @@ def test_imperative_validators_client_boundary() -> None:
     # 2. モデルバリデータ違反 (is_urgent=True かつ score < 4)
     mock_inconsistent = {
         "answers": {
-            "val.is_urgent": {"noul": 0.9},
-            "val.score": {"score": 2.0},
+            "val.is_urgent": {"type": "noul", "noul": 0.9},
+            "val.score": {"type": "score", "score": 1.0},  # 0 起点の 1 + ge=1 = 2
         }
     }
     with pytest.raises(ValueError) as exc_info:
@@ -496,8 +591,8 @@ def test_imperative_validators_client_boundary() -> None:
     # 3. 正常系
     mock_valid = {
         "answers": {
-            "val.is_urgent": {"noul": 0.9},
-            "val.score": {"score": 4.8},  # round -> 5
+            "val.is_urgent": {"type": "noul", "noul": 0.9},
+            "val.score": {"type": "score", "score": 3.8},  # round -> 4、ge=1 を加えて 5
         }
     }
     instance = template.deserialize(mock_valid)
@@ -518,12 +613,12 @@ def test_sokuto_client_mock() -> None:
 
         resp_data = {
             "answers": {
-                "test.is_verified": {"noul": 0.95},
-                "test.priority": {"choice": "HIGH", "confidence": 0.90},
-                "test.risk_level": {"score": 2.0, "confidence": 0.88},
-                "test.action": {"choice": "approve", "confidence": 0.95},
+                "test.is_verified": {"type": "noul", "noul": 0.95},
+                "test.priority": {"type": "choice", "choice": "HIGH", "confidence": 0.90},
+                "test.risk_level": {"type": "score", "score": 2.0, "confidence": 0.88},
+                "test.action": {"type": "choice", "choice": "approve", "confidence": 0.95},
             },
-            "usage": {"prompt_tokens": 42, "completion_tokens": 0},
+            "usage": {"input_tokens": 42, "output_tokens": 0},
         }
         return httpx.Response(200, content=orjson.dumps(resp_data))
 
@@ -543,12 +638,12 @@ def test_async_sokuto_client_mock() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         resp_data = {
             "answers": {
-                "test.is_verified": {"noul": 0.99},
-                "test.priority": {"choice": "LOW", "confidence": 0.90},
-                "test.risk_level": {"score": 1.0, "confidence": 0.95},
-                "test.action": {"choice": "review", "confidence": 0.85},
+                "test.is_verified": {"type": "noul", "noul": 0.99},
+                "test.priority": {"type": "choice", "choice": "LOW", "confidence": 0.90},
+                "test.risk_level": {"type": "score", "score": 1.0, "confidence": 0.95},
+                "test.action": {"type": "choice", "choice": "review", "confidence": 0.85},
             },
-            "usage": {"prompt_tokens": 30, "completion_tokens": 0},
+            "usage": {"input_tokens": 30, "output_tokens": 0},
         }
         return httpx.Response(200, content=orjson.dumps(resp_data))
 
@@ -587,14 +682,14 @@ def test_sokuto_client_execute_dag_with_synthesizer() -> None:
             "steps": {
                 "eval_status": {
                     "node_id": "eval_status",
-                    "answer": {"choice": "approved", "confidence": 0.98},
+                    "answer": {"type": "choice", "choice": "approved", "confidence": 0.98},
                 },
                 "node_approved": {
                     "node_id": "node_approved",
-                    "answer": {"score": 5.0, "confidence": 0.95},
+                    "answer": {"type": "score", "score": 4.0, "confidence": 0.95},
                 },
             },
-            "usage": {"prompt_tokens": 50, "completion_tokens": 0},
+            "usage": {"input_tokens": 50, "output_tokens": 0},
         }
         return httpx.Response(200, content=orjson.dumps(resp_data))
 
@@ -627,20 +722,22 @@ def test_microbenchmark_and_type_integrity() -> None:
     # モックレスポンスの準備
     mock_response = {
         "answers": {
-            "bench.f1_bool": {"noul": 0.8},
-            "bench.f2_bool": {"noul": 0.2},
-            "bench.f3_literal": {"choice": "B", "confidence": 0.9},
-            "bench.f4_literal": {"choice": "Y", "confidence": 0.85},
-            "bench.f5_enum": {"choice": "HIGH", "confidence": 0.95},
-            "bench.f6_score": {"score": 4.0, "confidence": 0.88},
-            "bench.f7_score": {"score": 2.0, "confidence": 0.92},
-            "bench.f8_uncertain_bool": {"noul": 0.9, "gating": {"energy": -1.5}},
+            "bench.f1_bool": {"type": "noul", "noul": 0.8},
+            "bench.f2_bool": {"type": "noul", "noul": 0.2},
+            "bench.f3_literal": {"type": "choice", "choice": "B", "confidence": 0.9},
+            "bench.f4_literal": {"type": "choice", "choice": "Y", "confidence": 0.85},
+            "bench.f5_enum": {"type": "choice", "choice": "HIGH", "confidence": 0.95},
+            "bench.f6_score": {"type": "score", "score": 4.0, "confidence": 0.88},
+            "bench.f7_score": {"type": "score", "score": 2.0, "confidence": 0.92},
+            "bench.f8_uncertain_bool": {"type": "noul", "noul": 0.9, "gating": {"energy": -1.5}},
             "bench.f9_uncertain_literal": {
+                "type": "choice",
                 "choice": "opt2",
                 "confidence": 0.87,
                 "gating": {"margin": 0.4},
             },
             "bench.f10_uncertain_score": {
+                "type": "score",
                 "score": 3.0,
                 "confidence": 0.80,
                 "gating": {"entropy": 0.2},

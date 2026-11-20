@@ -5,13 +5,17 @@
 //! 検知時は Gating 安全弁を作動させ、誤った自動実行 (AutoExecute) を防止して
 //! `ConfirmOrEscalate` へ強制降格する。
 
+use std::borrow::Borrow;
+
 use indexmap::IndexMap;
 use sokuto_core::error::Result;
-use sokuto_core::gating::DecisionRoute;
+use sokuto_core::gating::{DecisionRoute, build_escalation_context};
 use sokuto_core::math::{
     bimodality_coefficient, expected_score, score_variance, score_variance_ratio,
 };
 use sokuto_core::schema::{Answer, Question, QuestionType};
+
+use crate::guardrails::validation::ensure_unit_interval;
 
 /// 二峰性分布検出設定構造体。
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +38,27 @@ impl Default for BimodalConfig {
             var_ratio_threshold: 0.35,
             min_categories: 3,
         }
+    }
+}
+
+impl BimodalConfig {
+    /// 設定値の整合性を検証する。
+    ///
+    /// 閾値は有限の `[0.0, 1.0]` でなければならず、二峰性は 2 段階以上でしか成立しないため
+    /// `min_categories` は 2 以上とする。
+    ///
+    /// # エラー
+    /// 不正なフィールドと理由を含む文字列を返す。
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        ensure_unit_interval("bc_threshold", self.bc_threshold)?;
+        ensure_unit_interval("var_ratio_threshold", self.var_ratio_threshold)?;
+        if self.min_categories < 2 {
+            return Err(format!(
+                "min_categories は 2 以上でなければならない (現在値: {})。",
+                self.min_categories
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -142,6 +167,45 @@ impl BimodalDetector {
             expected_score: mean,
         })
     }
+
+    /// 任意の確率値イテレータを検査し、二峰性レポートを生成する。
+    ///
+    /// # 備考
+    /// - スタックバッファを活用し、Score 型の通常スコープ ($M \le 10$) において
+    ///   ヒープアロケーションなしで二峰性を検査する。
+    pub fn detect_iter<I>(&self, iter: I) -> Result<BimodalReport>
+    where
+        I: IntoIterator,
+        I::Item: Borrow<f64>,
+    {
+        const STACK_CAPACITY: usize = 16;
+        let mut stack_buf = [0.0; STACK_CAPACITY];
+        let mut heap_buf: Option<Vec<f64>> = None;
+        let mut m = 0;
+
+        for item in iter {
+            let p = *item.borrow();
+            if m < STACK_CAPACITY {
+                stack_buf[m] = p;
+            } else {
+                let vec = heap_buf.get_or_insert_with(|| {
+                    let mut v = Vec::with_capacity(32);
+                    v.extend_from_slice(&stack_buf);
+                    v
+                });
+                vec.push(p);
+            }
+            m += 1;
+        }
+
+        let slice = if let Some(ref v) = heap_buf {
+            v.as_slice()
+        } else {
+            &stack_buf[..m]
+        };
+
+        self.detect(slice)
+    }
 }
 
 impl Default for BimodalDetector {
@@ -156,6 +220,8 @@ impl Default for BimodalDetector {
 /// - Score 型の質問であり、かつ確率分布が存在する場合に二峰性判定を実施する。
 /// - 二峰性対立が検知された場合：
 ///   - Gating ルートが `AutoExecute` であれば、`ConfirmOrEscalate` へ強制降格する。
+///   - 降格後に `escalation` が未付与であれば、`EscalationContext` (上位候補・理由・プロンプト案) を構築して付与し、
+///     `AutoExecute` 以外では `EscalationContext` が必須であるという契約を維持する。
 ///   - 確信度 (`confidence`) を抑制し、安全マージンを確保する。
 ///   - 監査理由 (`reason`) に二峰性検出ログを付加する。
 pub fn verify_and_adjust_bimodal(
@@ -176,12 +242,11 @@ pub fn verify_and_adjust_bimodal(
             continue;
         }
 
-        let Some(ref probs_map) = answer.probabilities else {
+        let Some(probs_map) = answer.probabilities() else {
             continue;
         };
 
-        let probs_vec: Vec<f64> = probs_map.values().copied().collect();
-        let Ok(report) = detector.detect(&probs_vec) else {
+        let Ok(report) = detector.detect_iter(probs_map.values()) else {
             continue;
         };
 
@@ -195,6 +260,32 @@ pub fn verify_and_adjust_bimodal(
             );
 
             // Gating メタデータへの介入 (安全弁降格と確信度抑制)
+            let bimodal_reason = format!(
+                "[Bimodal Contradiction] 意見二極化(バイモーダル分布)を検出したため二次検証を要求 (BC: {:.3} > {:.3}, VarRatio: {:.3} > {:.3})。",
+                report.bc,
+                detector.config.bc_threshold,
+                report.var_ratio,
+                detector.config.var_ratio_threshold
+            );
+
+            // 降格後ルートは非 AutoExecute となるため、未付与の場合に限り EscalationContext を構築する。
+            // 不変借用 (`answer`) を伴うため、`gating` の可変借用より前に生成する。
+            let needs_escalation = answer
+                .gating
+                .as_ref()
+                .is_some_and(|g| g.escalation.is_none());
+            let escalation = needs_escalation.then(|| {
+                let margin = answer.gating.as_ref().and_then(|g| g.margin);
+                build_escalation_context(
+                    answer,
+                    Some(qid.as_str()),
+                    Some(question),
+                    margin,
+                    &bimodal_reason,
+                    true,
+                )
+            });
+
             if let Some(ref mut gating) = answer.gating {
                 gating.confidence = gating.confidence.min(0.20);
 
@@ -202,13 +293,9 @@ pub fn verify_and_adjust_bimodal(
                     gating.route = DecisionRoute::ConfirmOrEscalate;
                 }
 
-                let bimodal_reason = format!(
-                    "[Bimodal Contradiction] 意見二極化(バイモーダル分布)を検出したため二次検証を要求 (BC: {:.3} > {:.3}, VarRatio: {:.3} > {:.3})。",
-                    report.bc,
-                    detector.config.bc_threshold,
-                    report.var_ratio,
-                    detector.config.var_ratio_threshold
-                );
+                if gating.escalation.is_none() {
+                    gating.escalation = escalation;
+                }
 
                 if gating.reason.is_empty() {
                     gating.reason = bimodal_reason;
@@ -303,6 +390,16 @@ mod tests {
         assert_eq!(gating.route, DecisionRoute::ConfirmOrEscalate);
         assert_eq!(gating.confidence, 0.20);
         assert!(gating.reason.contains("[Bimodal Contradiction]"));
-        assert_eq!(adjusted.confidence, Some(0.95));
+
+        // 降格後は EscalationContext が付与されていること
+        let esc = gating
+            .escalation
+            .as_ref()
+            .expect("降格時は escalation が必須。");
+        assert!(!esc.top_candidates.is_empty());
+        assert!(esc.top_candidates.len() <= 3);
+        assert!(esc.uncertainty_reason.contains("[Bimodal Contradiction]"));
+        assert!(esc.prompt_template.is_some());
+        assert_eq!(adjusted.confidence(), Some(0.95));
     }
 }

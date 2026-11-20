@@ -1,10 +1,12 @@
 //! # プロンプト書式化モジュール
 //!
-//! Jev 互換の質問仕様 (`Question`) から、Python 学習パイプラインと
+//! Jev を参考にした形式の質問仕様 (`Question`) から、Python 学習パイプラインと
 //! 完全一致するプロンプトパーツおよび候補キー列を構築する。
 
-use sokuto_core::contract::model_spec::TOKEN_OPTION_MARKER;
-use sokuto_core::schema::{Criteria, Question, QuestionType};
+use sokuto_core::contract::model_spec::{
+    MAX_NUM_OPTIONS, MAX_SCORE_LEVELS, MIN_NUM_OPTIONS, MIN_SCORE_LEVELS, TOKEN_OPTION_MARKER,
+};
+use sokuto_core::schema::{Criteria, Question, QuestionType, choice_description};
 
 use crate::error::{Result, RuntimeError};
 
@@ -25,7 +27,7 @@ pub struct FormattedPrompt {
 /// 質問仕様からフォーマット済みプロンプトパーツを生成する。
 ///
 /// # 挙動仕様
-/// - **Choice 型**: `Criteria::Map` の要素順序を保持し、各記述の先頭に `[OP]` を付与して半角スペースで結合する。
+/// - **Choice 型**: `Criteria::Map` の要素順序を保持し、各記述の先頭に `[OP]` を付与して半角スペースで結合する。説明文が空の候補は、候補識別子を記述として用いる。
 /// - **Score 型**: `Criteria::List` の段階順序を保持し、各段階の先頭に `[OP]` を付与して半角スペースで結合する。候補キーは `"0"`, `"1"`, ... とする。
 /// - **Noul 型**: 暗黙の真偽2候補 `"[OP] 真 (True) [OP] 偽 (False)"` を展開し、候補キーは `["true", "false"]` とする。
 ///
@@ -50,9 +52,9 @@ pub fn format_prompt(question: &Question) -> Result<FormattedPrompt> {
             };
 
             let count = map.len();
-            if count == 0 || count > 255 {
+            if !(MIN_NUM_OPTIONS..=MAX_NUM_OPTIONS).contains(&count) {
                 return Err(RuntimeError::InvalidQuestion(format!(
-                    "Choice 型の候補数は 1〜255 件である必要がありますが、{count} 件指定されました。"
+                    "Choice 型の候補数は {MIN_NUM_OPTIONS}〜{MAX_NUM_OPTIONS} 件である必要がありますが、{count} 件指定されました。"
                 )));
             }
 
@@ -61,7 +63,10 @@ pub fn format_prompt(question: &Question) -> Result<FormattedPrompt> {
 
             for (key, desc) in map {
                 option_keys.push(key.clone());
-                criteria_parts.push(format!("{TOKEN_OPTION_MARKER} {desc}"));
+                criteria_parts.push(format!(
+                    "{TOKEN_OPTION_MARKER} {}",
+                    choice_description(key, desc)
+                ));
             }
 
             let criteria_text = criteria_parts.join(" ");
@@ -93,9 +98,9 @@ pub fn format_prompt(question: &Question) -> Result<FormattedPrompt> {
             };
 
             let count = list.len();
-            if !(2..=10).contains(&count) {
+            if !(MIN_SCORE_LEVELS..=MAX_SCORE_LEVELS).contains(&count) {
                 return Err(RuntimeError::InvalidQuestion(format!(
-                    "Score 型の段階数は 2〜10 段階である必要がありますが、{count} 段階指定されました。"
+                    "Score 型の段階数は {MIN_SCORE_LEVELS}〜{MAX_SCORE_LEVELS} 段階である必要がありますが、{count} 段階指定されました。"
                 )));
             }
 
@@ -158,6 +163,24 @@ mod tests {
             formatted
                 .suffix
                 .contains("Criteria: [OP] カードの有効化 [OP] 配送状況の確認")
+        );
+    }
+
+    #[test]
+    fn test_format_prompt_choice_uses_key_for_empty_description() {
+        let mut criteria = IndexMap::new();
+        criteria.insert("activate".to_string(), "カードの有効化".to_string());
+        criteria.insert("status".to_string(), String::new());
+        criteria.insert("other".to_string(), "  ".to_string());
+
+        let question = Question::new_choice("意図を分類せよ。", criteria);
+        let formatted = format_prompt(&question).unwrap();
+
+        assert_eq!(formatted.option_keys, vec!["activate", "status", "other"]);
+        assert!(
+            formatted
+                .suffix
+                .contains("Criteria: [OP] カードの有効化 [OP] status [OP] other")
         );
     }
 

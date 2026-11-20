@@ -34,7 +34,10 @@ class GatingConfig(BaseModel):
     Attributes:
         margin_threshold (float): Top-Margin 閾値。上位2候補の確率差がこの値未満のときエスカレーションする。
         entropy_threshold (float): 正規化シャノンエントロピー上限。この値を超過したときエスカレーションする。
-        energy_threshold (float): ヘルムホルツ自由エネルギー上限。この値を超過したとき OOD とみなしエスカレーションする。
+        energy_threshold (float | None): ヘルムホルツ自由エネルギー上限。この値を超過したとき OOD とみなしエスカレーションする。
+            指定した場合は、サーバーの `gating.is_ood` に加えて常に適用する(どちらかが OOD を示せば OOD)。
+            未指定(None)の場合は、サーバーの応答に `gating.is_ood` があればその判定だけを使い、
+            無い場合のみ -1.0 で判定する。
         score_var_threshold (float): Score 型判定の正規化分散上限。
         bimodality_threshold (float): Score 型判定の双峰性係数限界。二極対立を検知したときエスカレーションする。
         energy_temperature (float | None): 自由エネルギー計算時に使用する温度。
@@ -54,9 +57,13 @@ class GatingConfig(BaseModel):
         le=1.0,
         description="正規化シャノンエントロピー上限値。",
     )
-    energy_threshold: float = Field(
-        default=-1.0,
-        description="正規化ヘルムホルツ自由エネルギー上限値 (OOD 安全弁)。",
+    energy_threshold: float | None = Field(
+        default=None,
+        description=(
+            "正規化ヘルムホルツ自由エネルギー上限値 (OOD 安全弁)。"
+            "指定するとサーバーの gating.is_ood に加えて常に適用する。"
+            "未指定ならサーバーの is_ood を使い、is_ood が無い場合のみ -1.0 で判定する。"
+        ),
     )
     score_var_threshold: float = Field(
         default=0.50,
@@ -137,7 +144,8 @@ class CascadeResult[T](BaseModel):
         latency_ms (float): 全体所要時間 (ミリ秒)。
         escalation_reason (str | None): System 2 への委任理由。
         system2_thinking (str | None): System 2 が出力した思考連鎖 (CoT)。
-        model_name (str | None): 推論を担当したモデル識別子。
+        model_name (str | None): 推論を担当したモデル識別子。System 1 で確定した場合にのみ設定され、
+            System 2 へエスカレーションした場合は None となる。
         raw_s1_response (dict[str, Any] | None): System 1 の生レスポンス。
         raw_s2_response (dict[str, Any] | None): System 2 の生レスポンス。
     """
@@ -150,7 +158,10 @@ class CascadeResult[T](BaseModel):
     latency_ms: float = Field(default=0.0, description="処理所要時間 (ms)。")
     escalation_reason: str | None = Field(default=None, description="委任根拠理由。")
     system2_thinking: str | None = Field(default=None, description="System 2 の推論過程。")
-    model_name: str | None = Field(default=None, description="モデル識別子。")
+    model_name: str | None = Field(
+        default=None,
+        description="System 1 で確定した場合のモデル識別子。System 2 へエスカレーションした場合は None。",
+    )
     triage_prompt: TriagePrompt | None = Field(
         default=None,
         description="エスカレーション時に手元の State で再構成された対比型プロンプト。",

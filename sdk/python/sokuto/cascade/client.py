@@ -216,7 +216,7 @@ class SokutoCascadeClient:
                 source=CascadeSource.SYSTEM1,
                 gating=gating,
                 latency_ms=elapsed_ms,
-                model_name=s1_result.get("model_name"),
+                model_name=s1_result.get("model"),
                 raw_s1_response=s1_result,
             )
 
@@ -390,7 +390,7 @@ class SokutoCascadeClient:
                     source=CascadeSource.SYSTEM1,
                     gating=g,
                     latency_ms=elapsed_ms,
-                    model_name=s1_result.get("model_name"),
+                    model_name=s1_result.get("model"),
                     raw_s1_response={"answer": ans, "batch_usage": s1_result.get("usage")},
                 )
 
@@ -558,7 +558,7 @@ class SokutoCascadeClient:
                 source=CascadeSource.SYSTEM1,
                 gating=final_gating,
                 latency_ms=elapsed_ms,
-                model_name=s1_result.get("model_name"),
+                model_name=s1_result.get("model"),
                 raw_s1_response=s1_result,
             )
 

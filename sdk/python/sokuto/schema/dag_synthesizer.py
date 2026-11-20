@@ -200,7 +200,6 @@ class DagSynthesizer:
                     "node_type": "parallel",
                     "parallel_nodes": sub_parallel_node_ids,
                     "join_node": join_node_id,
-                    "conditions": [],
                 }
 
         # 4. DagDefinition スキーマ辞書の構築

@@ -2,6 +2,10 @@
 //!
 //! レイテンシパーセンタイル (p50, p90, p95, p99) 集計、スループット (RPS, DPS) 計算、
 //! テスト用サーバー起動、および代表ベンチマークシナリオのペイロード構築を提供する。
+//! 統合テスト間で共有するモデル読み込みと `AppState` 初期化ヘルパーもここに集約する。
+
+// テストクレートごとに利用するヘルパーが異なるため、未使用警告を抑止する。
+#![allow(dead_code)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,6 +16,7 @@ use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::schema::{Question, SystemOneRequest};
 use sokuto_runtime::engine::{CoarseToFineConfig, InferenceEngine, SessionConfig};
 use sokuto_runtime::tokenizer::JevTokenizer;
+use sokuto_server::guardrails::GuardrailConfig;
 use sokuto_server::state::AppState;
 
 /// ワークスペースのルートディレクトリを取得する。
@@ -28,14 +33,34 @@ pub fn default_model_dir() -> PathBuf {
     workspace_root().join("models").join("default")
 }
 
-/// テスト用 `AppState` を指定パラメータで初期化する。
-pub fn init_benchmark_app_state(max_questions: usize, pool_size: usize) -> Option<Arc<AppState>> {
+/// 配布モデルから読み込んだ、`AppState` 構築用の部品一式。
+pub struct ModelParts {
+    /// 配布モデルディレクトリ。
+    pub model_dir: PathBuf,
+    /// 推論セッション構成。
+    pub session_config: SessionConfig,
+    /// 推論エンジン。
+    pub engine: Arc<InferenceEngine>,
+    /// トークナイザー。
+    pub tokenizer: Arc<JevTokenizer>,
+    /// 較正設定。`calibration.json` が無い、または不正な場合は既定値となる。
+    pub calib_config: CalibrationConfig,
+}
+
+/// 配布モデルを読み込み、`AppState` 構築用の部品一式を返す。
+///
+/// モデルまたはトークナイザーが存在しない、もしくは読み込みに失敗した場合は `None` を返す。
+/// 呼び出し側は `None` を受けてテストを安全にスキップする。
+pub fn load_model_parts(pool_size: usize) -> Option<ModelParts> {
     let model_dir = default_model_dir();
     let onnx_path = model_dir.join("model.onnx");
     let tok_path = model_dir.join("tokenizer.json");
     let calib_path = model_dir.join("calibration.json");
 
     if !onnx_path.exists() || !tok_path.exists() {
+        eprintln!(
+            "モデルファイルが存在しないためスキップします: ONNX={onnx_path:?}, Tok={tok_path:?}"
+        );
         return None;
     }
 
@@ -44,7 +69,7 @@ pub fn init_benchmark_app_state(max_questions: usize, pool_size: usize) -> Optio
         ..Default::default()
     };
 
-    let engine = Arc::new(InferenceEngine::new(&onnx_path, session_config).ok()?);
+    let engine = Arc::new(InferenceEngine::new(&onnx_path, session_config.clone()).ok()?);
     let tokenizer = Arc::new(JevTokenizer::from_file(&tok_path).ok()?);
     let calib_config = if calib_path.exists() {
         std::fs::read_to_string(&calib_path)
@@ -55,15 +80,85 @@ pub fn init_benchmark_app_state(max_questions: usize, pool_size: usize) -> Optio
         CalibrationConfig::default()
     };
 
-    let state = AppState::with_options(
+    Some(ModelParts {
+        model_dir,
+        session_config,
         engine,
         tokenizer,
-        Arc::new(calib_config),
+        calib_config,
+    })
+}
+
+/// テスト用 `AppState` を `AppState::with_options` で初期化する。
+///
+/// 確信度ゲーティングは既定の無効のままとなる。
+pub fn init_app_state(
+    max_questions: usize,
+    pool_size: usize,
+    chunk_size: usize,
+) -> Option<Arc<AppState>> {
+    let parts = load_model_parts(pool_size)?;
+    let state = AppState::with_options(
+        parts.engine,
+        parts.tokenizer,
+        Arc::new(parts.calib_config),
+        CoarseToFineConfig::default(),
+        max_questions,
+        chunk_size,
+    )
+    .expect("テスト用のガードレール設定が検証を通ること。");
+    Some(Arc::new(state))
+}
+
+/// 一般的な API テスト用 `AppState` を初期化する (セッションプール 1、チャンクサイズ 16)。
+pub fn init_test_app_state(max_questions: usize) -> Option<Arc<AppState>> {
+    init_app_state(max_questions, 1, 16)
+}
+
+/// ガードレール設定を指定したテスト用 `AppState` を初期化する (セッションプール 1)。
+pub fn init_app_state_with_guardrails(
+    guardrail_config: GuardrailConfig,
+    chunk_size: usize,
+) -> Option<Arc<AppState>> {
+    let parts = load_model_parts(1)?;
+    let state = AppState::with_guardrails(
+        parts.engine,
+        parts.tokenizer,
+        Arc::new(parts.calib_config),
+        CoarseToFineConfig::default(),
+        chunk_size,
+        guardrail_config,
+    )
+    .expect("テスト用のガードレール設定が検証を通ること。");
+    Some(Arc::new(state))
+}
+
+/// ベンチマーク用 `AppState` を指定パラメータで初期化する。
+pub fn init_benchmark_app_state(max_questions: usize, pool_size: usize) -> Option<Arc<AppState>> {
+    init_app_state(max_questions, pool_size, 16)
+}
+
+/// 本番起動と同じ構成のベンチマーク用 `AppState` を初期化する。
+///
+/// `bootstrap` と同様に、較正設定から導出した確信度ゲーティング設定 (`enabled == true`) を適用する。
+/// ゲーティング、OOD エネルギー算出、エスカレーション生成、ルーティングメトリクス記録のコストを
+/// 計測に含めるため、レイテンシ計測にはこちらを用いる。
+pub fn init_production_like_app_state(
+    max_questions: usize,
+    pool_size: usize,
+) -> Option<Arc<AppState>> {
+    let parts = load_model_parts(pool_size)?;
+    let gating_config = parts.calib_config.gating_config();
+    let state = AppState::with_options(
+        parts.engine,
+        parts.tokenizer,
+        Arc::new(parts.calib_config),
         CoarseToFineConfig::default(),
         max_questions,
         16,
-    );
-
+    )
+    .expect("テスト用のガードレール設定が検証を通ること。")
+    .with_gating_config(gating_config);
     Some(Arc::new(state))
 }
 

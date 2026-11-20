@@ -24,7 +24,10 @@ export interface GatingConfig {
   marginThreshold?: number;
   /** 正規化シャノンエントロピー上限値 (デフォルト: 0.65)。 */
   entropyThreshold?: number;
-  /** ヘルムホルツ自由エネルギー上限値 (デフォルト: -1.0)。 */
+  /**
+   * ヘルムホルツ自由エネルギー上限値 (デフォルト: -1.0)。
+   * サーバーの応答に `gating.is_ood` がある場合はサーバーの判定を優先し、この値は使わない。
+   */
   energyThreshold?: number;
   /** Score 型における許容正規化分散上限値 (デフォルト: 0.50)。 */
   scoreVarThreshold?: number;

@@ -190,12 +190,22 @@ def evaluate_gating(
         labels (list[str] | None): 候補ラベル名列。
         noul_probability (float | None): Noul 型の P(true) 確率。
         server_gating (dict[str, Any] | None): sokuto-server から返却された既存ゲーティングメタデータ。
+            Choice の OOD 判定は、`is_ood` が真偽値で含まれる場合にその値を採用する。
+            サーバーはモデルの較正値(2 段階の閾値を含む)で判定しているため、
+            SDK の `GatingConfig.energy_threshold` は適用しない。
 
     Returns:
         GatingDecision: ルーティング判定結果および診断詳細。
     """
     cfg = config or GatingConfig()
     qtype = question_type.lower()
+
+    # サーバー側で判定された OOD の反映。真偽値以外(欠落や null)は未指定として扱う
+    server_is_ood: bool | None = None
+    if server_gating is not None:
+        raw_is_ood = server_gating.get("is_ood")
+        if isinstance(raw_is_ood, bool):
+            server_is_ood = raw_is_ood
 
     # サーバー側で算出された自由エネルギーの反映
     if free_energy is None and server_gating is not None:
@@ -343,8 +353,22 @@ def evaluate_gating(
     top_candidates = sorted_candidates[:3]
     top_conf = sorted_candidates[0][1] if sorted_candidates else 0.0
 
-    # OOD 自由エネルギー検査
-    if free_energy is not None and free_energy > cfg.energy_threshold:
+    # OOD 検査。サーバーの判定があればそれに従い、無い場合のみ SDK の閾値で判定する
+    if server_is_ood is not None:
+        if server_is_ood:
+            energy_note = f" (F={free_energy:.3f})" if free_energy is not None else ""
+            return GatingDecision(
+                route=DecisionRoute.FALLBACK,
+                escalate=True,
+                confidence=top_conf,
+                top_margin=margin,
+                normalized_entropy=h_norm,
+                free_energy=free_energy,
+                is_ood=True,
+                reason=f"サーバーの OOD 判定を検知{energy_note}。",
+                top_candidates=top_candidates,
+            )
+    elif free_energy is not None and free_energy > cfg.energy_threshold:
         return GatingDecision(
             route=DecisionRoute.FALLBACK,
             escalate=True,

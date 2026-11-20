@@ -204,6 +204,11 @@ export function evaluateGating(params: {
 
   const qtype = (params.questionType ?? "choice").toLowerCase();
 
+  // サーバー側で判定された OOD。真偽値以外(欠落や null)は未指定として扱う
+  const rawServerIsOod: unknown = params.serverGating?.is_ood;
+  const serverIsOod =
+    typeof rawServerIsOod === "boolean" ? rawServerIsOod : undefined;
+
   let resolvedFreeEnergy = params.freeEnergy;
   if (resolvedFreeEnergy === undefined || resolvedFreeEnergy === null) {
     const serverEnergy =
@@ -377,8 +382,26 @@ export function evaluateGating(params: {
   const topCandidates: Array<[string, number]> = sortedCandidates.slice(0, 3);
   const topConf = topCandidates.length > 0 ? topCandidates[0][1] : 0.0;
 
-  // 自由エネルギーによる OOD 評価
-  if (
+  // OOD 評価。サーバーの判定があればそれに従い、無い場合のみ SDK の閾値で判定する
+  if (serverIsOod !== undefined) {
+    if (serverIsOod) {
+      const energyNote =
+        resolvedFreeEnergy !== undefined && resolvedFreeEnergy !== null
+          ? ` (F=${resolvedFreeEnergy.toFixed(3)})`
+          : "";
+      return {
+        route: "fallback",
+        escalate: true,
+        confidence: topConf,
+        topMargin: margin,
+        normalizedEntropy: hNorm,
+        freeEnergy: resolvedFreeEnergy ?? undefined,
+        isOod: true,
+        reason: `サーバーの OOD 判定を検知${energyNote}。`,
+        topCandidates,
+      };
+    }
+  } else if (
     resolvedFreeEnergy !== undefined &&
     resolvedFreeEnergy !== null &&
     resolvedFreeEnergy > energyThreshold

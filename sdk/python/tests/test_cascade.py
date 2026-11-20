@@ -103,6 +103,47 @@ def test_gating_choice_ood_fallback() -> None:
     assert "OOD 検知" in decision.reason
 
 
+def test_gating_choice_server_is_ood_false_overrides_energy_threshold() -> None:
+    """サーバーが is_ood=false と判定した場合、energy が SDK の閾値を超えても OOD としないことを検証する。"""
+    decision = evaluate_gating(
+        probabilities={"A": 0.94, "B": 0.06},
+        question_type="choice",
+        server_gating={"energy": 0.646, "is_ood": False},
+    )
+
+    assert decision.route == DecisionRoute.AUTO_EXECUTE
+    assert decision.escalate is False
+    assert decision.is_ood is False
+    assert decision.free_energy == pytest.approx(0.646)
+
+
+def test_gating_choice_server_is_ood_true_escalates_below_energy_threshold() -> None:
+    """サーバーが is_ood=true と判定した場合、energy が SDK の閾値以下でも OOD として扱うことを検証する。"""
+    decision = evaluate_gating(
+        probabilities={"A": 0.94, "B": 0.06},
+        question_type="choice",
+        server_gating={"energy": -3.0, "is_ood": True},
+    )
+
+    assert decision.route == DecisionRoute.FALLBACK
+    assert decision.escalate is True
+    assert decision.is_ood is True
+    assert "サーバーの OOD 判定" in decision.reason
+
+
+def test_gating_choice_server_without_is_ood_falls_back_to_energy_threshold() -> None:
+    """サーバーの応答に is_ood が無い場合、SDK の energy 閾値で判定することを検証する。"""
+    decision = evaluate_gating(
+        probabilities={"A": 0.94, "B": 0.06},
+        question_type="choice",
+        server_gating={"energy": 0.646},
+    )
+
+    assert decision.route == DecisionRoute.FALLBACK
+    assert decision.is_ood is True
+    assert "自由エネルギー超過" in decision.reason
+
+
 def test_gating_noul_primitive() -> None:
     """Noul (真偽値) プリミティブにおけるマージンとエントロピー評価を検証する。"""
     # 高確信度 True (P=0.95 -> Margin = 0.90 >= 0.15)

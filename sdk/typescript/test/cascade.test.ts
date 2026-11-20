@@ -82,6 +82,44 @@ describe("3軸 Pareto 最適ゲーティングエンジン", () => {
     assert.ok(decision.reason.includes("OOD 検知"));
   });
 
+  it("サーバーが is_ood=false と判定した場合は energy が閾値を超えても OOD としないこと", () => {
+    const decision = evaluateGating({
+      probabilities: { A: 0.94, B: 0.06 },
+      questionType: "choice",
+      serverGating: { energy: 0.646, is_ood: false },
+    });
+
+    assert.equal(decision.route, "auto_execute");
+    assert.equal(decision.escalate, false);
+    assert.equal(decision.isOod, false);
+    assert.ok(Math.abs((decision.freeEnergy ?? 0) - 0.646) < 1e-9);
+  });
+
+  it("サーバーが is_ood=true と判定した場合は energy が閾値以下でも OOD として fallback すること", () => {
+    const decision = evaluateGating({
+      probabilities: { A: 0.94, B: 0.06 },
+      questionType: "choice",
+      serverGating: { energy: -3.0, is_ood: true },
+    });
+
+    assert.equal(decision.route, "fallback");
+    assert.equal(decision.escalate, true);
+    assert.equal(decision.isOod, true);
+    assert.ok(decision.reason.includes("サーバーの OOD 判定"));
+  });
+
+  it("サーバーの応答に is_ood が無い場合は SDK の energy 閾値で判定すること", () => {
+    const decision = evaluateGating({
+      probabilities: { A: 0.94, B: 0.06 },
+      questionType: "choice",
+      serverGating: { energy: 0.646 },
+    });
+
+    assert.equal(decision.route, "fallback");
+    assert.equal(decision.isOod, true);
+    assert.ok(decision.reason.includes("自由エネルギー超過"));
+  });
+
   it("Noul (真偽値) プリミティブにおける判定", () => {
     // 高確信度
     const dConfident = evaluateGating({

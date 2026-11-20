@@ -35,6 +35,7 @@ class GatingConfig(BaseModel):
         margin_threshold (float): Top-Margin 閾値。上位2候補の確率差がこの値未満のときエスカレーションする。
         entropy_threshold (float): 正規化シャノンエントロピー上限。この値を超過したときエスカレーションする。
         energy_threshold (float): ヘルムホルツ自由エネルギー上限。この値を超過したとき OOD とみなしエスカレーションする。
+            サーバーの応答に `gating.is_ood` がある場合はサーバーの判定を優先し、この値は使わない。
         score_var_threshold (float): Score 型判定の正規化分散上限。
         bimodality_threshold (float): Score 型判定の双峰性係数限界。二極対立を検知したときエスカレーションする。
         energy_temperature (float | None): 自由エネルギー計算時に使用する温度。
@@ -56,7 +57,10 @@ class GatingConfig(BaseModel):
     )
     energy_threshold: float = Field(
         default=-1.0,
-        description="正規化ヘルムホルツ自由エネルギー上限値 (OOD 安全弁)。",
+        description=(
+            "正規化ヘルムホルツ自由エネルギー上限値 (OOD 安全弁)。"
+            "サーバー応答の gating.is_ood が無い場合のフォールバックとして使う。"
+        ),
     )
     score_var_threshold: float = Field(
         default=0.50,

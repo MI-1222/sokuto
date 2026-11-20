@@ -1,6 +1,8 @@
 # POST /v1/systemone 推論 API 仕様
 
-`POST /v1/systemone` は、TypeSafe AI Jev 互換の非自己回帰型判断推論エンドポイントです。
+`POST /v1/systemone` は、TypeSafe AI の Jev を参考にした形式の、非自己回帰型判断推論エンドポイントです。
+
+Jev とは完全な互換ではありません。`box`、`assets`(画像入力)、エラーレスポンスの形式などが異なります。差分の一覧は [API 共通仕様](index.md) の「2. Jev 互換性とインターフェース特性」を参照してください。
 
 共通のコンテキスト(`state`)と複数の質問群(`questions`)を受け取り、単一のフォワードパスで型付き確率決定(Choice, Score, Noul)を一括導出して返却します。
 

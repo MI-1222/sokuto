@@ -58,6 +58,7 @@ Jev とは完全な互換ではありません。`box`、`assets`(画像入力)�
 | `questions.<id>.instructions` | 文字列 / オブジェクト / 配列 | **必須** | モデルに対する自然言語の評価指示文。オブジェクトと配列は、キーを辞書順に整列した JSON 文字列として扱います。 |
 | `questions.<id>.criteria`     | マップ / 配列         | 条件付き | 評価基準。`choice` 型は候補キーと説明のマップ、`score` 型は段階基準の配列、`noul` 型は省略可能です(指定しても推論には使われません)。   |
 | `gating`                      | オブジェクト          |   任意   | 確信度ゲーティング(AutoExecute / ConfirmOrEscalate / Fallback)の閾値制御パラメータ(未指定時は無効)。 |
+| `include_logits`              | 真偽値                |   任意   | `true` で、各回答に温度適用前の生ロジット(`logits`)を含めます(既定は `false`)。較正や評価のための項目で、候補の粗密絞り込みを経た回答と、State キャッシュを使う構成の回答には含まれません。 |
 
 #### GatingConfig パラメータ詳細
 
@@ -211,6 +212,7 @@ Jev とは完全な互換ではありません。`box`、`assets`(画像入力)�
 | `answers.<id>.probabilities` | マップ       | 全候補・全段階の事後較正済み確率分布(合計 1.0)。キーは、Choice 型では候補ラベル、Score 型では `legend` と同じ添字。 |
 | `answers.<id>.confidence`    | 数値         | 分布の尖り度に基づく正規化確信度スコア(0.0 〜 1.0)。                                                 |
 | `answers.<id>.gating`        | オブジェクト | ゲーティング有効時の単一回答ルーティング詳細(ルート、確信度、マージン、OOD、理由など)。              |
+| `answers.<id>.logits`        | 配列         | 温度適用前の生ロジット(候補・段階の出現順)。リクエストで `include_logits: true` を指定した場合のみ返却されます。 |
 | `usage.input_tokens`         | 整数         | 入力コンテキスト(State + Questions)のトークン総数。                                                  |
 | `usage.output_tokens`        | 整数         | **常に 0**(文章生成を行わないため)。                                                                 |
 | `routing`                    | オブジェクト | リクエスト全体の集約ルーティングサマリー(ゲーティング有効時のみ返却)。                               |

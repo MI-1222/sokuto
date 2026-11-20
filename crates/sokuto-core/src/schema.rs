@@ -463,6 +463,14 @@ pub struct SystemOneRequest {
     /// `State` 中間特徴量キャッシュのキー識別子 (`xxHash3` 16進文字列、任意)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_hash: Option<String>,
+
+    /// 各回答に、温度適用前の生ロジット (`logits`) を含めるかどうか (任意、既定は含めない)。
+    ///
+    /// # 備考
+    /// 較正や評価のために、モデルの生の出力を取り出す用途である。
+    /// 候補の粗密絞り込み (階層ルーティング) を経た回答と、`State` キャッシュを使う構成の回答には含まれない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_logits: Option<bool>,
 }
 
 impl SystemOneRequest {
@@ -475,6 +483,7 @@ impl SystemOneRequest {
             gating: None,
             auto_hierarchical: None,
             state_hash: None,
+            include_logits: None,
         }
     }
 
@@ -499,6 +508,12 @@ impl SystemOneRequest {
     /// `State` キャッシュキーを指定してリクエストを作成する。
     pub fn with_state_hash(mut self, state_hash: impl Into<String>) -> Self {
         self.state_hash = Some(state_hash.into());
+        self
+    }
+
+    /// 生ロジットを回答に含めるかどうかを指定してリクエストを作成する。
+    pub fn with_include_logits(mut self, include_logits: bool) -> Self {
+        self.include_logits = Some(include_logits);
         self
     }
 
@@ -663,6 +678,9 @@ pub struct Answer {
 
     /// 確信度ゲーティングによるルーティングおよび監査メタデータ(任意)。
     pub gating: Option<GatingMetadata>,
+
+    /// 温度適用前の生ロジット(任意)。リクエストで要求された場合に限り、候補の出現順に格納される。
+    pub logits: Option<Vec<f64>>,
 }
 
 /// OpenAPI 仕様書向け `Answer` フラットスキーマ定義ヘルパー。
@@ -703,6 +721,9 @@ struct AnswerFlatSchema {
 
     /// 確信度ゲーティングによるルーティングおよび監査メタデータ(任意)。
     gating: Option<GatingMetadata>,
+
+    /// 温度適用前の生ロジット(任意)。リクエストで `include_logits` を指定した場合に限り、候補の出現順に出力される。
+    logits: Option<Vec<f64>>,
 }
 
 #[cfg(feature = "openapi")]
@@ -761,7 +782,7 @@ impl Serialize for Answer {
     where
         S: Serializer,
     {
-        let mut state = serializer.serialize_struct("Answer", 7)?;
+        let mut state = serializer.serialize_struct("Answer", 8)?;
         state.serialize_field("type", &self.payload.question_type())?;
         match &self.payload {
             AnswerPayload::Choice {
@@ -802,6 +823,9 @@ impl Serialize for Answer {
         if let Some(ref gating) = self.gating {
             state.serialize_field("gating", gating)?;
         }
+        if let Some(ref logits) = self.logits {
+            state.serialize_field("logits", logits)?;
+        }
         state.end()
     }
 }
@@ -824,6 +848,8 @@ struct AnswerFlatHelper {
     confidence: Option<f64>,
     #[serde(default)]
     gating: Option<GatingMetadata>,
+    #[serde(default)]
+    logits: Option<Vec<f64>>,
 }
 
 /// 添字をキーとする Score 型の確率分布を、`legend` を使ってラベルをキーとする分布へ戻す。
@@ -896,6 +922,7 @@ impl<'de> Deserialize<'de> for Answer {
         Ok(Answer {
             payload,
             gating: helper.gating,
+            logits: helper.logits,
         })
     }
 }
@@ -914,6 +941,7 @@ impl Answer {
                 confidence,
             },
             gating: None,
+            logits: None,
         }
     }
 
@@ -926,6 +954,7 @@ impl Answer {
                 confidence,
             },
             gating: None,
+            logits: None,
         }
     }
 
@@ -934,12 +963,19 @@ impl Answer {
         Self {
             payload: AnswerPayload::Noul { probability },
             gating: None,
+            logits: None,
         }
     }
 
     /// ゲーティングメタデータを付与して自身を返却する。
     pub fn with_gating(mut self, gating: GatingMetadata) -> Self {
         self.gating = Some(gating);
+        self
+    }
+
+    /// 温度適用前の生ロジットを付与して自身を返却する。
+    pub fn with_logits(mut self, logits: Vec<f64>) -> Self {
+        self.logits = Some(logits);
         self
     }
 
@@ -1365,6 +1401,44 @@ mod tests {
         // legend を使って、内部表現のラベルキーへ戻る。
         let restored: Answer = serde_json::from_value(value).unwrap();
         assert_eq!(restored, answer);
+    }
+
+    #[test]
+    fn test_answer_logits_roundtrip_through_json() {
+        // 生ロジットを持たない回答は、`logits` を出力しない。
+        let plain = Answer::noul(0.9);
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("logits")
+                .is_none()
+        );
+
+        let with_logits = Answer::noul(0.9).with_logits(vec![2.5, -1.0]);
+        let value = serde_json::to_value(&with_logits).unwrap();
+        assert_eq!(value["logits"], serde_json::json!([2.5, -1.0]));
+
+        let restored: Answer = serde_json::from_value(value).unwrap();
+        assert_eq!(restored, with_logits);
+    }
+
+    #[test]
+    fn test_system_one_request_include_logits_default_and_explicit() {
+        let questions = IndexMap::from([("q".to_string(), Question::new_noul("真か。"))]);
+        let request = SystemOneRequest::new("入力", questions);
+        assert_eq!(request.include_logits, None);
+        assert!(
+            serde_json::to_value(&request)
+                .unwrap()
+                .get("include_logits")
+                .is_none()
+        );
+
+        let enabled = request.with_include_logits(true);
+        let value = serde_json::to_value(&enabled).unwrap();
+        assert_eq!(value["include_logits"], serde_json::json!(true));
+        let restored: SystemOneRequest = serde_json::from_value(value).unwrap();
+        assert_eq!(restored.include_logits, Some(true));
     }
 
     #[test]

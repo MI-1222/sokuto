@@ -1,6 +1,9 @@
 //! # エラーハンドリングモジュール
 //!
-//! HTTP レスポンスへのマッピングおよび Jev 互換 JSON エラーペイロードを定義する。
+//! HTTP レスポンスへのマッピングおよび JSON エラーペイロードを定義する。
+//!
+//! 本文の形式は sokuto 独自の `{"error": {"message", "type", "code"}}` であり、
+//! Jev の `{"detail": ...}` とは異なる。クライアントは `code` で分岐できる。
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -9,7 +12,7 @@ use sokuto_core::error::CoreError;
 use sokuto_runtime::error::RuntimeError;
 use utoipa::ToSchema;
 
-/// Jev 互換のエラー詳細情報。
+/// エラー詳細情報。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ErrorDetail {
     /// エラー内容の人間向け説明文。
@@ -21,7 +24,9 @@ pub struct ErrorDetail {
     pub code: String,
 }
 
-/// Jev 互換エラーレスポンス構造体。
+/// エラーレスポンス構造体。
+///
+/// Jev の `{"detail": ...}` とは異なる、sokuto 独自の形式である。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ErrorResponse {
     /// エラー詳細ペイロード。

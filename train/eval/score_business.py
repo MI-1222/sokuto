@@ -20,10 +20,14 @@ API の `criteria` は文字列の配列で `null` を受け付けないため�
 また、サーバーは前後の空白を除いた説明文の重複を拒否するため、説明文が重複する形式は作らない。
 添字は、ランタイムが段階に振る候補キー (`"0"`、`"1"`、...) と同じ書き方である。
 
+`--reversal` を付けると、各質問に、説明文の並びを逆にした対 (正解は `M-1-正解`) を加えて推論し、
+期待値が逆向きに動くかを測る。逆順は、できあがった説明文の配列の反転である。
+
 使い方は次のとおり。
     ```bash
     target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
     uv run python -m eval.score_business --base-url http://127.0.0.1:18080 --output-dir runs/eval/score_business
+    uv run python -m eval.score_business --reversal --base-url http://127.0.0.1:18080 --output-dir runs/eval/score_reversal
     ```
 """
 
@@ -33,9 +37,12 @@ import argparse
 import json
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
+
+import numpy as np
+from scipy import stats
 
 from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.collect_model_outputs import (
@@ -71,6 +78,19 @@ DEFAULT_SETS_PATH = Path(__file__).parent / "score_sets" / "business.json"
 
 PROGRESS_INTERVAL = 200
 """進捗を表示する件数の間隔。"""
+
+REVERSAL_SPEARMAN_THRESHOLD = -0.70
+"""段階の順序を逆にしたときの合格基準 (暫定)。
+
+元の期待値と逆順の期待値の Spearman 順位相関が、この値以下なら「期待値が逆向きに動く」とみなす。
+絶対値は、業務 Score の耐性の基準 (Spearman 0.70 以上) と揃えた。
+"""
+
+DIRECTION_ORIGINAL = "original"
+"""元の順序 (低い段階から高い段階) を表す `meta["direction"]` の値。"""
+
+DIRECTION_REVERSED = "reversed"
+"""段階の順序を逆にした入力を表す `meta["direction"]` の値。"""
 
 
 @dataclass(frozen=True)
@@ -451,6 +471,269 @@ def format_business_summary(summary: Mapping[str, ScoreMetrics]) -> str:
     return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class ReversalSummary:
+    """段階の順序を逆にしたときの、期待値の動きの集計結果。
+
+    期待値は、予測分布の確率加重平均 (添字は説明文の並びの位置) である。
+    順序を逆にすると正解は `M - 1 - 元の正解` に移るため、期待値も `M - 1 - 元の期待値` に近づくはずである。
+
+    Attributes:
+        num_levels (int): 段階数 M。
+        count_pairs (int): 集計に使った組の数 (元の入力と逆順の入力が、どちらも成功した組)。
+        failed_pairs (int): 推論の失敗または記録の不足で、集計から外した組の数。
+        mean_mirror_error (float): `|E_元 + E_逆 - (M-1)|` の平均。0 に近いほど、期待値が鏡のように動く。
+        argmax_mirror_rate (float): 最大確率の段階が `M - 1 - 元の最大確率の段階` に一致した組の割合。
+        spearman (float | None): 元の期待値と逆順の期待値の Spearman 順位相関。
+            逆向きに動くなら -1 に近づく。どちらかが定数の場合と、組が 1 つしか無い場合は None。
+        threshold (float): 合格とする Spearman の上限。
+        passed (bool): `spearman` が定義でき、かつ `threshold` 以下か。
+    """
+
+    num_levels: int
+    count_pairs: int
+    failed_pairs: int
+    mean_mirror_error: float
+    argmax_mirror_rate: float
+    spearman: float | None
+    threshold: float
+    passed: bool
+
+
+def build_reversal_items(items: Sequence[EvalItem]) -> list[EvalItem]:
+    """各項目に、段階の説明文の並びを逆にした対の項目を添える。
+
+    対の項目は、説明文の並びだけを逆にし、State と指示文は変えない。
+    正解は `M - 1 - 元の正解` に移る。項目は「元、逆順」の順に並べる。
+
+    Args:
+        items (Sequence[EvalItem]): `build_business_items` が作った評価項目。
+
+    Returns:
+        list[EvalItem]: 元の項目と逆順の項目。`meta` に `base_id` (元の項目の識別子)
+            と `direction` (`DIRECTION_ORIGINAL` または `DIRECTION_REVERSED`) を足す。
+            逆順の項目の識別子は、元の識別子に `-reversed` を付けたもの。
+
+    Raises:
+        ValueError: 項目が Score でない場合、`meta` の `num_levels` と `form` が無い、
+            または `num_levels` が説明文の数と違う場合、正解が段階の範囲外の場合、
+            識別子が重複する場合、または逆順の識別子が既存の識別子と衝突する場合。
+    """
+    item_ids = {item.item_id for item in items}
+    if len(item_ids) != len(items):
+        raise ValueError("項目の識別子が重複しています。")
+    if any(f"{item_id}-reversed" in item_ids for item_id in item_ids):
+        raise ValueError("逆順の項目の識別子が、既存の識別子と衝突します。")
+    result: list[EvalItem] = []
+    for item in items:
+        criteria = item.question.get("criteria")
+        if item.question.get("type") != "score" or not isinstance(criteria, list):
+            raise ValueError(f"{item.item_id}: Score の質問ではありません。")
+        num_levels = len(criteria)
+        if item.meta.get("num_levels") != num_levels or "form" not in item.meta:
+            raise ValueError(
+                f"{item.item_id}: meta の num_levels (説明文の数と同じ) と form が必要です。"
+            )
+        label = item.label
+        if (
+            not isinstance(label, int)
+            or isinstance(label, bool)
+            or not 0 <= label < num_levels
+        ):
+            raise ValueError(f"{item.item_id}: 正解が段階の範囲外です: {label!r}。")
+        result.append(
+            replace(
+                item,
+                meta={
+                    **item.meta,
+                    "base_id": item.item_id,
+                    "direction": DIRECTION_ORIGINAL,
+                },
+            )
+        )
+        result.append(
+            replace(
+                item,
+                item_id=f"{item.item_id}-reversed",
+                question={**item.question, "criteria": list(reversed(criteria))},
+                label=num_levels - 1 - label,
+                meta={
+                    **item.meta,
+                    "base_id": item.item_id,
+                    "direction": DIRECTION_REVERSED,
+                },
+            )
+        )
+    return result
+
+
+def _expectation(record: Mapping[str, Any]) -> float:
+    """記録の予測分布から、段階の添字の期待値を求める。"""
+    probabilities = np.asarray(record["probabilities"], dtype=np.float64)
+    return float(probabilities @ np.arange(probabilities.size, dtype=np.float64))
+
+
+def _summarize_pairs(
+    num_levels: int,
+    pairs: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]],
+    failed: int,
+    threshold: float,
+) -> ReversalSummary:
+    """成功した (元、逆順) の組を集計する。"""
+    original_values = np.asarray([_expectation(o) for o, _ in pairs])
+    reversed_values = np.asarray([_expectation(r) for _, r in pairs])
+    top = num_levels - 1
+    mirror_error = float(np.abs(original_values + reversed_values - top).mean())
+    mirrored = [
+        int(np.argmax(o["probabilities"])) + int(np.argmax(r["probabilities"])) == top
+        for o, r in pairs
+    ]
+    spearman: float | None = None
+    if np.unique(original_values).size > 1 and np.unique(reversed_values).size > 1:
+        coefficient = float(stats.spearmanr(original_values, reversed_values).statistic)
+        spearman = None if np.isnan(coefficient) else coefficient
+    return ReversalSummary(
+        num_levels=num_levels,
+        count_pairs=len(pairs),
+        failed_pairs=failed,
+        mean_mirror_error=mirror_error,
+        argmax_mirror_rate=sum(mirrored) / len(mirrored),
+        spearman=spearman,
+        threshold=threshold,
+        passed=spearman is not None and spearman <= threshold,
+    )
+
+
+def summarize_reversal(
+    records: Sequence[dict[str, Any]],
+    threshold: float = REVERSAL_SPEARMAN_THRESHOLD,
+) -> dict[str, ReversalSummary]:
+    """元の入力と逆順の入力の記録を突き合わせ、期待値の動きを集計する。
+
+    段階数が異なる記録は 1 つにまとめられないため、`M=5` や `M=5/short` の名前で、
+    段階数ごと、段階数 × 形式ごとに分ける。組のどちらかが失敗した、または片方の記録が無い場合は、
+    その組を `failed_pairs` に数える。成功した組が 1 つも無い集計名は、結果に含めない。
+
+    Args:
+        records (Sequence[dict[str, Any]]): `build_reversal_items` の項目を推論した記録。
+        threshold (float): 合格とする Spearman の上限。
+
+    Returns:
+        dict[str, ReversalSummary]: 集計名から集計結果への対応。
+
+    Raises:
+        ValueError: `meta` に `base_id`、`direction`、`num_levels`、`form` が無い記録がある場合、
+            向きが未知の場合、`num_levels` が 2 未満または整数でない場合、成功した記録の確率の数が
+            `num_levels` と一致しない場合、同じ組で元と逆順の `num_levels` または `form` が異なる場合、
+            または同じ組に同じ向きの記録が複数ある場合。
+    """
+    pairs: dict[str, dict[str, dict[str, Any]]] = {}
+    for record in records:
+        meta = record.get("meta") or {}
+        if any(
+            key not in meta for key in ("base_id", "direction", "num_levels", "form")
+        ):
+            raise ValueError(
+                "記録に meta の base_id、direction、num_levels、form がありません。"
+            )
+        if meta["direction"] not in (DIRECTION_ORIGINAL, DIRECTION_REVERSED):
+            raise ValueError(f"未知の向きです: {meta['direction']!r}。")
+        num_levels = meta["num_levels"]
+        if (
+            not isinstance(num_levels, int)
+            or isinstance(num_levels, bool)
+            or num_levels < MIN_LEVELS
+        ):
+            raise ValueError(
+                f"{record.get('id')}: num_levels が不正です: {num_levels!r}。"
+            )
+        if record.get("status", "ok") == "ok" and (
+            len(record.get("probabilities") or []) != num_levels
+        ):
+            raise ValueError(
+                f"{record.get('id')}: 確率の数が段階数 {num_levels} と一致しません。"
+            )
+        sides = pairs.setdefault(meta["base_id"], {})
+        if meta["direction"] in sides:
+            raise ValueError(
+                f"組 {meta['base_id']} に同じ向きの記録が複数あります: {meta['direction']}。"
+            )
+        sides[meta["direction"]] = record
+
+    groups: dict[str, tuple[int, list[tuple[Any, Any]], list[int]]] = {}
+    for sides in pairs.values():
+        reference = sides.get(DIRECTION_ORIGINAL) or sides[DIRECTION_REVERSED]
+        num_levels = reference["meta"]["num_levels"]
+        form = reference["meta"]["form"]
+        original = sides.get(DIRECTION_ORIGINAL)
+        flipped = sides.get(DIRECTION_REVERSED)
+        if original is not None and flipped is not None:
+            for key in ("num_levels", "form"):
+                if original["meta"][key] != flipped["meta"][key]:
+                    raise ValueError(
+                        f"組 {original['meta']['base_id']} の {key} が、元と逆順で異なります。"
+                    )
+        valid = (
+            original is not None
+            and flipped is not None
+            and original.get("status", "ok") == "ok"
+            and flipped.get("status", "ok") == "ok"
+        )
+        for name in (f"M={num_levels}", f"M={num_levels}/{form}"):
+            entry = groups.setdefault(name, (num_levels, [], [0]))
+            if valid:
+                entry[1].append((original, flipped))
+            else:
+                entry[2][0] += 1
+    return {
+        name: _summarize_pairs(num_levels, valid_pairs, failed[0], threshold)
+        for name, (num_levels, valid_pairs, failed) in groups.items()
+        if valid_pairs
+    }
+
+
+def run_reversal_diagnostic(
+    query: QueryFn, items: Sequence[EvalItem]
+) -> tuple[list[EvalItem], list[dict[str, Any]], dict[str, ReversalSummary]]:
+    """元の入力と逆順の入力を推論し、期待値の動きを集計する。
+
+    Args:
+        query (QueryFn): 推論呼び出し関数。
+        items (Sequence[EvalItem]): `build_business_items` が作った評価項目。
+
+    Returns:
+        tuple: 評価項目 (元と逆順)、記録、集計。
+    """
+    reversal_items = build_reversal_items(items)
+    records: list[dict[str, Any]] = []
+    for record in collect_outputs(query, reversal_items, batch_size=1):
+        records.append(record)
+        if len(records) % PROGRESS_INTERVAL == 0:
+            print(f"{len(records)}/{len(reversal_items)}", file=sys.stderr, flush=True)
+    return reversal_items, records, summarize_reversal(records)
+
+
+def format_reversal_summary(summary: Mapping[str, ReversalSummary]) -> str:
+    """順序の反転の集計を表示用の表にする。"""
+    lines = ["集計名\t組数\t失敗\t鏡像誤差\t最大確率の鏡像率\tSpearman\t判定"]
+    for name, result in summary.items():
+        spearman = "算出不能" if result.spearman is None else f"{result.spearman:.3f}"
+        lines.append(
+            "\t".join(
+                [
+                    name,
+                    str(result.count_pairs),
+                    str(result.failed_pairs),
+                    f"{result.mean_mirror_error:.3f}",
+                    f"{result.argmax_mirror_rate:.3f}",
+                    spearman,
+                    "合格" if result.passed else "不合格",
+                ]
+            )
+        )
+    return "\n".join(lines)
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """コマンドライン引数を解析する。"""
     parser = argparse.ArgumentParser(description="業務 Score の診断用評価を実行する。")
@@ -461,6 +744,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--scale-sizes", type=int, nargs="+", default=list(SCALE_SIZES))
     parser.add_argument("--forms", nargs="+", choices=FORMS, default=list(FORMS))
+    parser.add_argument(
+        "--reversal",
+        action="store_true",
+        help="段階の説明文の並びを逆にした入力も推論し、期待値が逆向きに動くかを測る。",
+    )
     parser.add_argument("--output-dir", type=Path, default=None)
     return parser.parse_args(argv)
 
@@ -474,8 +762,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         load_business_topics(args.sets), tuple(args.scale_sizes), tuple(args.forms)
     )
     query = http_query_fn(args.base_url, args.timeout)
-    records, summary = run_business_diagnostic(query, items)
-    print(format_business_summary(summary))
+    saved: Mapping[str, Any]
+    if args.reversal:
+        items, records, reversal_summary = run_reversal_diagnostic(query, items)
+        print(format_reversal_summary(reversal_summary))
+        saved = reversal_summary
+    else:
+        records, summary = run_business_diagnostic(query, items)
+        print(format_business_summary(summary))
+        saved = summary
     if args.output_dir is not None:
         args.output_dir.mkdir(parents=True)
         write_jsonl(
@@ -494,7 +789,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         write_jsonl(args.output_dir / "records.jsonl", records)
         (args.output_dir / "summary.json").write_text(
             json.dumps(
-                {name: asdict(metrics) for name, metrics in summary.items()},
+                {name: asdict(metrics) for name, metrics in saved.items()},
                 ensure_ascii=False,
                 indent=2,
             ),

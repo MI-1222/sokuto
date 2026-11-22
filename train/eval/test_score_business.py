@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from eval import score_business
+from eval.collect_model_outputs import EvalItem
 from eval.score_business import (
     FORMS,
     LADDER_SIZE,
@@ -19,12 +20,16 @@ from eval.score_business import (
     build_business_items,
     build_business_question,
     build_descriptions,
+    build_reversal_items,
+    format_reversal_summary,
     gold_level,
     load_business_topics,
     parse_topics,
     run_business_diagnostic,
+    run_reversal_diagnostic,
     select_ladder_steps,
     summarize_business,
+    summarize_reversal,
 )
 
 
@@ -532,3 +537,394 @@ def test_main_saves_three_output_files(
     ]
     summary = json.loads((output_dir / "summary.json").read_text("utf-8"))
     assert set(summary) == {"M=3", "M=3/short"}
+
+
+def make_pair_records(
+    base_id: str,
+    num_levels: int,
+    original: list[float],
+    flipped: list[float],
+    form: str = "short",
+) -> list[dict]:
+    """元の入力と逆順の入力の疑似の記録を、確率を直接指定して作る。"""
+    records = []
+    for direction, probabilities in (
+        ("original", original),
+        ("reversed", flipped),
+    ):
+        records.append(
+            {
+                "id": base_id if direction == "original" else f"{base_id}-reversed",
+                "type": "score",
+                "status": "ok",
+                "label": 0,
+                "meta": {
+                    "base_id": base_id,
+                    "direction": direction,
+                    "num_levels": num_levels,
+                    "form": form,
+                },
+                "candidates": [str(i) for i in range(num_levels)],
+                "probabilities": probabilities,
+            }
+        )
+    return records
+
+
+META = {"num_levels": 2, "form": "short"}
+"""`build_reversal_items` の検証用の `meta`。"""
+
+
+def test_build_reversal_items_adds_reversed_twin() -> None:
+    """各項目の直後に、説明文の並びと正解だけが逆になった対が並ぶことの確認。"""
+    items = build_business_items([make_topic()], scale_sizes=(3,), forms=("short",))
+    result = build_reversal_items(items)
+    assert len(result) == 2 * len(items)
+    original, flipped = result[0], result[1]
+    assert original.meta["direction"] == "original"
+    assert flipped.meta["direction"] == "reversed"
+    assert flipped.meta["base_id"] == original.item_id == original.meta["base_id"]
+    assert flipped.item_id == f"{original.item_id}-reversed"
+    assert flipped.question["criteria"] == original.question["criteria"][::-1]
+    assert flipped.question["instructions"] == original.question["instructions"]
+    assert flipped.state == original.state
+    assert flipped.label == 2 - original.label
+
+
+def test_build_reversal_items_reverses_every_form() -> None:
+    """全形式で、逆順の説明文が元の説明文を反転したものになることの確認。"""
+    items = build_business_items([make_topic()], scale_sizes=(5,))
+    for original, flipped in zip(
+        build_reversal_items(items)[::2], build_reversal_items(items)[1::2]
+    ):
+        assert flipped.question["criteria"][::-1] == original.question["criteria"]
+
+
+def test_build_reversal_items_empty_returns_empty() -> None:
+    """空の入力に対して空を返すことの確認。"""
+    assert build_reversal_items([]) == []
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        EvalItem("x", "s", {"type": "choice", "criteria": ["a", "b"]}, 0, META),
+        EvalItem("x", "s", {"type": "score", "criteria": ["a", "b"]}, 2, META),
+        EvalItem("x", "s", {"type": "score", "criteria": ["a", "b"]}, None, META),
+        EvalItem("x", "s", {"type": "score", "criteria": ["a", "b"]}, True, META),
+        EvalItem("x", "s", {"type": "score", "criteria": ["a", "b"]}, 0),
+        EvalItem(
+            "x", "s", {"type": "score", "criteria": ["a", "b"]}, 0, {"form": "short"}
+        ),
+        EvalItem(
+            "x",
+            "s",
+            {"type": "score", "criteria": ["a", "b"]},
+            0,
+            {"num_levels": 3, "form": "short"},
+        ),
+    ],
+    ids=[
+        "not_score",
+        "label_out_of_range",
+        "label_missing",
+        "label_bool",
+        "meta_missing",
+        "num_levels_missing",
+        "num_levels_mismatch",
+    ],
+)
+def test_build_reversal_items_rejects_invalid_item(broken: EvalItem) -> None:
+    """Score でない項目と、正解が範囲外または無い項目を拒否することの確認。"""
+    with pytest.raises(ValueError):
+        build_reversal_items([broken])
+
+
+def test_build_reversal_items_rejects_duplicate_ids() -> None:
+    """項目の識別子の重複を拒否することの確認。"""
+    item = EvalItem("x", "s", {"type": "score", "criteria": ["a", "b"]}, 0, META)
+    with pytest.raises(ValueError, match="重複"):
+        build_reversal_items([item, item])
+
+
+def test_build_reversal_items_rejects_reversed_id_collision() -> None:
+    """逆順の識別子が、既存の識別子と衝突する場合に拒否することの確認。"""
+    question = {"type": "score", "criteria": ["a", "b"]}
+    items = [
+        EvalItem("x", "s", question, 0, META),
+        EvalItem("x-reversed", "s", question, 0, META),
+    ]
+    with pytest.raises(ValueError, match="衝突"):
+        build_reversal_items(items)
+
+
+def test_summarize_reversal_perfect_mirror_passes() -> None:
+    """期待値が鏡のように動く場合に、誤差 0、鏡像率 1、Spearman -1 で合格となることの確認。"""
+    records: list[dict] = []
+    for index in range(3):
+        original = [0.0] * 3
+        original[index] = 1.0
+        records += make_pair_records(f"b{index}", 3, original, original[::-1])
+    result = summarize_reversal(records)["M=3"]
+    assert result.count_pairs == 3
+    assert result.mean_mirror_error == pytest.approx(0.0)
+    assert result.argmax_mirror_rate == pytest.approx(1.0)
+    assert result.spearman == pytest.approx(-1.0)
+    assert result.passed
+
+
+def test_summarize_reversal_ignoring_descriptions_fails() -> None:
+    """説明文の並びを無視して同じ分布を返す場合に、Spearman が +1 で不合格となることの確認。"""
+    records: list[dict] = []
+    for index in range(3):
+        same = [0.0] * 3
+        same[index] = 1.0
+        records += make_pair_records(f"b{index}", 3, same, same)
+    result = summarize_reversal(records)["M=3"]
+    assert result.spearman == pytest.approx(1.0)
+    assert result.mean_mirror_error == pytest.approx(4 / 3)
+    assert result.argmax_mirror_rate == pytest.approx(1 / 3)
+    assert not result.passed
+
+
+def test_summarize_reversal_constant_expectation_is_unrated() -> None:
+    """期待値が定数で Spearman が定義できない場合に、None で不合格となることの確認。"""
+    records = make_pair_records("b0", 3, [0.0, 1.0, 0.0], [0.0, 1.0, 0.0])
+    records += make_pair_records("b1", 3, [0.0, 1.0, 0.0], [0.0, 1.0, 0.0])
+    result = summarize_reversal(records)["M=3"]
+    assert result.spearman is None
+    assert not result.passed
+
+
+def test_summarize_reversal_groups_by_levels_and_form() -> None:
+    """段階数ごとと、形式 × 段階数ごとに集計が分かれることの確認。"""
+    records = make_pair_records("a", 3, [1, 0, 0], [0, 0, 1], "short")
+    records += make_pair_records("b", 3, [0, 0, 1], [1, 0, 0], "short")
+    records += make_pair_records("c", 2, [1, 0], [0, 1], "numeric")
+    records += make_pair_records("d", 2, [0, 1], [1, 0], "numeric")
+    assert set(summarize_reversal(records)) == {
+        "M=3",
+        "M=3/short",
+        "M=2",
+        "M=2/numeric",
+    }
+
+
+def test_summarize_reversal_counts_failed_and_missing_pairs() -> None:
+    """推論に失敗した組と、片方しか無い組が failed_pairs に数えられることの確認。"""
+    records = make_pair_records("a", 3, [1, 0, 0], [0, 0, 1])
+    records += make_pair_records("b", 3, [0, 0, 1], [1, 0, 0])
+    broken = make_pair_records("c", 3, [0, 1, 0], [0, 1, 0])
+    broken[1]["status"] = "error"
+    records += broken
+    records += make_pair_records("d", 3, [0, 1, 0], [0, 1, 0])[:1]
+    result = summarize_reversal(records)["M=3"]
+    assert result.count_pairs == 2
+    assert result.failed_pairs == 2
+
+
+def test_summarize_reversal_omits_group_without_valid_pairs() -> None:
+    """成功した組が無い集計名が結果に含まれないことの確認。"""
+    records = make_pair_records("a", 3, [1, 0, 0], [0, 0, 1])
+    records[1]["status"] = "error"
+    assert summarize_reversal(records) == {}
+
+
+def test_summarize_reversal_rejects_record_without_meta() -> None:
+    """対の情報が無い記録を拒否することの確認。"""
+    with pytest.raises(ValueError, match="meta"):
+        summarize_reversal([{"id": "x", "meta": {}}])
+
+
+def test_summarize_reversal_rejects_duplicate_direction() -> None:
+    """同じ組に同じ向きの記録が複数ある場合に拒否することの確認。"""
+    records = make_pair_records("a", 3, [1, 0, 0], [0, 0, 1])
+    with pytest.raises(ValueError, match="複数"):
+        summarize_reversal([*records, records[0]])
+
+
+def test_run_reversal_diagnostic_oracle_server_follows_descriptions() -> None:
+    """説明文の並びに追従する疑似サーバーで、全組が合格することの確認。
+
+    疑似サーバーは、説明文の並びから正解の位置を `gold_level` で復元するため、
+    逆順の入力では位置が鏡像になる。
+    """
+    items = build_business_items(
+        load_business_topics(), scale_sizes=(3, 5), forms=("short", "numeric")
+    )
+    inner = make_oracle_server()
+    original_criteria = {tuple(item.question["criteria"]) for item in items}
+
+    def query(payload: dict[str, Any]) -> tuple[int, Any]:
+        status, body = inner(payload)
+        for question_id, question in payload["questions"].items():
+            criteria = question["criteria"]
+            if tuple(criteria) not in original_criteria:
+                answer = body["answers"][question_id]
+                probabilities = answer["probabilities"]
+                levels = len(probabilities)
+                answer["probabilities"] = {
+                    str(level): probabilities[str(levels - 1 - level)]
+                    for level in range(levels)
+                }
+        return status, body
+
+    reversal_items, records, summary = run_reversal_diagnostic(query, items)
+    assert len(reversal_items) == len(records) == 2 * len(items)
+    assert set(summary) == {
+        "M=3",
+        "M=5",
+        "M=3/short",
+        "M=5/short",
+        "M=3/numeric",
+        "M=5/numeric",
+    }
+    assert all(result.passed for result in summary.values())
+    assert all(
+        result.mean_mirror_error == pytest.approx(0.0) for result in summary.values()
+    )
+
+
+def test_main_reversal_saves_reversal_summary(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--reversal` で逆順の項目も保存され、summary.json に順序の反転の集計が入ることの確認。"""
+    monkeypatch.setattr(
+        score_business, "http_query_fn", lambda *_: make_oracle_server()
+    )
+    output_dir = tmp_path / "out"
+    score_business.main(
+        [
+            "--scale-sizes",
+            "3",
+            "--forms",
+            "short",
+            "--reversal",
+            "--output-dir",
+            str(output_dir),
+        ]
+    )
+    summary = json.loads((output_dir / "summary.json").read_text("utf-8"))
+    assert set(summary) == {"M=3", "M=3/short"}
+    assert summary["M=3"]["count_pairs"] == 40
+    saved_items = [
+        json.loads(line)
+        for line in (output_dir / "items.jsonl").read_text("utf-8").splitlines()
+    ]
+    for original, flipped in zip(saved_items[::2], saved_items[1::2]):
+        assert flipped["id"] == f"{original['id']}-reversed"
+        assert flipped["question"]["criteria"] == original["question"]["criteria"][::-1]
+        assert flipped["label"] == 2 - original["label"]
+    records = [
+        json.loads(line)
+        for line in (output_dir / "records.jsonl").read_text("utf-8").splitlines()
+    ]
+    assert len(records) == 80
+    assert summary["M=3"]["spearman"] == pytest.approx(1.0)
+    assert summary["M=3"]["passed"] is False
+    lines = (output_dir / "items.jsonl").read_text("utf-8").splitlines()
+    assert len(lines) == 80
+
+
+def test_summarize_reversal_group_values_are_independent() -> None:
+    """段階数ごとの集計が、他の段階数の記録と混ざらないことの確認。"""
+    records = make_pair_records("a", 3, [1, 0, 0], [0, 0, 1])
+    records += make_pair_records("b", 3, [0, 0, 1], [1, 0, 0])
+    records += make_pair_records("c", 2, [1, 0], [1, 0], "numeric")
+    records += make_pair_records("d", 2, [0, 1], [0, 1], "numeric")
+    result = summarize_reversal(records)
+    assert result["M=3"].count_pairs == 2
+    assert result["M=3"].passed
+    assert result["M=2"].count_pairs == 2
+    assert result["M=2"].spearman == pytest.approx(1.0)
+    assert not result["M=2"].passed
+
+
+@pytest.mark.parametrize(
+    ("threshold", "expected"),
+    [(1.0, True), (0.99, False), (-0.7, False)],
+    ids=["equal", "just_below", "default"],
+)
+def test_summarize_reversal_threshold_is_inclusive(
+    threshold: float, expected: bool
+) -> None:
+    """Spearman が +1 の記録で、基準と等しい場合だけ合格となり、基準を引数で変えられることの確認。"""
+    records = make_pair_records("a", 3, [1, 0, 0], [1, 0, 0])
+    records += make_pair_records("b", 3, [0, 0, 1], [0, 0, 1])
+    result = summarize_reversal(records, threshold=threshold)["M=3"]
+    assert result.spearman == pytest.approx(1.0)
+    assert result.passed is expected
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda records: records[0]["meta"].update(direction="sideways"),
+        lambda records: records[0]["meta"].update(num_levels=None),
+        lambda records: records[0].update(probabilities=[]),
+    ],
+    ids=["unknown_direction", "num_levels_none", "empty_probabilities"],
+)
+def test_summarize_reversal_rejects_malformed_record(mutate: Any) -> None:
+    """向きが未知、段階数が不正、確率の数が不一致の記録を、ValueError で拒否することの確認。"""
+    records = make_pair_records("a", 3, [1, 0, 0], [0, 0, 1])
+    mutate(records)
+    with pytest.raises(ValueError):
+        summarize_reversal(records)
+
+
+def test_format_reversal_summary_shows_verdict_and_unrated() -> None:
+    """表に、合格と不合格の表示、算出不能の表示、ヘッダーが出ることの確認。"""
+    passed = make_pair_records("a", 3, [1, 0, 0], [0, 0, 1])
+    passed += make_pair_records("b", 3, [0, 0, 1], [1, 0, 0])
+    unrated = make_pair_records("c", 2, [1, 0], [1, 0], "numeric")
+    text = format_reversal_summary(summarize_reversal([*passed, *unrated]))
+    lines = text.splitlines()
+    assert lines[0].startswith("集計名\t組数")
+    by_name = {line.split("\t")[0]: line for line in lines[1:]}
+    assert by_name["M=3"].endswith("-1.000\t合格")
+    assert by_name["M=2"].endswith("算出不能\t不合格")
+
+
+def test_summarize_reversal_rejects_pair_with_different_levels() -> None:
+    """元と逆順で段階数が異なる組を拒否することの確認。"""
+    original = make_pair_records("a", 3, [1, 0, 0], [0, 0, 1])[0]
+    flipped = make_pair_records("a", 5, [1, 0, 0, 0, 0], [0, 0, 0, 0, 1])[1]
+    with pytest.raises(ValueError, match="num_levels"):
+        summarize_reversal([original, flipped])
+
+
+def test_summarize_reversal_uses_expectation_for_soft_distributions() -> None:
+    """非ワンホットの分布で、期待値から鏡像誤差が求まることの確認。
+
+    元の期待値は 0.3、逆順は 1.3 (M=3 で上限 2) なので、鏡像誤差は |0.3 + 1.3 - 2| = 0.4 になる。
+    """
+    records = make_pair_records("a", 3, [0.7, 0.3, 0.0], [0.0, 0.7, 0.3])
+    records += make_pair_records("b", 3, [0.0, 0.3, 0.7], [0.3, 0.7, 0.0])
+    result = summarize_reversal(records)["M=3"]
+    assert result.mean_mirror_error == pytest.approx(0.4)
+    assert result.argmax_mirror_rate == pytest.approx(0.0)
+
+
+def test_summarize_reversal_single_pair_has_no_spearman() -> None:
+    """組が 1 つだけの場合に、Spearman が None で不合格となることの確認。"""
+    records = make_pair_records("a", 3, [1, 0, 0], [0, 0, 1])
+    result = summarize_reversal(records)["M=3"]
+    assert result.count_pairs == 1
+    assert result.spearman is None
+    assert not result.passed
+
+
+def test_summarize_reversal_counts_reversed_only_pair_as_failed() -> None:
+    """逆順の記録しか無い組が、failed_pairs に数えられることの確認。"""
+    records = make_pair_records("a", 3, [1, 0, 0], [0, 0, 1])
+    records += make_pair_records("b", 3, [0, 0, 1], [1, 0, 0])
+    records += make_pair_records("c", 3, [0, 1, 0], [0, 1, 0])[1:]
+    result = summarize_reversal(records)["M=3"]
+    assert result.count_pairs == 2
+    assert result.failed_pairs == 1
+
+
+def test_summarize_reversal_empty_returns_empty() -> None:
+    """空の入力に対して空を返すことの確認。"""
+    assert summarize_reversal([]) == {}

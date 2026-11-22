@@ -1,0 +1,394 @@
+{
+  "cases": [
+    {
+      "id": "negation-01",
+      "capability": "negation",
+      "state": "荷物はまだ届いていません。",
+      "question": "荷物は届いているか。",
+      "label": false
+    },
+    {
+      "id": "negation-02",
+      "capability": "negation",
+      "state": "荷物は問題なく届きました。",
+      "question": "荷物は届いているか。",
+      "label": true
+    },
+    {
+      "id": "negation-03",
+      "capability": "negation",
+      "state": "請求書の金額に誤りはありませんでした。",
+      "question": "請求書の金額に誤りがあったか。",
+      "label": false
+    },
+    {
+      "id": "negation-04",
+      "capability": "negation",
+      "state": "請求書の金額に誤りがありました。",
+      "question": "請求書の金額に誤りがあったか。",
+      "label": true
+    },
+    {
+      "id": "negation-05",
+      "capability": "negation",
+      "state": "このプランでは、追加料金は発生しません。",
+      "question": "追加料金は発生しないか。",
+      "label": true
+    },
+    {
+      "id": "negation-06",
+      "capability": "negation",
+      "state": "ログインできないわけではなく、画面の表示が遅いだけです。",
+      "question": "顧客はログインできないか。",
+      "label": false
+    },
+    {
+      "id": "negation-07",
+      "capability": "negation",
+      "state": "不満がないとは言えません。説明が不足していると感じています。",
+      "question": "顧客は不満を持っているか。",
+      "label": true
+    },
+    {
+      "id": "negation-08",
+      "capability": "negation",
+      "state": "本人確認はまだ完了していません。",
+      "question": "本人確認は完了していないか。",
+      "label": true
+    },
+    {
+      "id": "negation-09",
+      "capability": "negation",
+      "state": "この件の返信は不要です。",
+      "question": "返信が必要か。",
+      "label": false
+    },
+    {
+      "id": "negation-10",
+      "capability": "negation",
+      "state": "メールが届かないという問題は、すでに解消しました。",
+      "question": "メールが届かない状態が続いているか。",
+      "label": false
+    },
+    {
+      "id": "numeric-01",
+      "capability": "numeric",
+      "state": "申込者の年齢は17歳です。利用条件は18歳以上です。",
+      "question": "申込者は年齢の条件を満たしているか。",
+      "label": false
+    },
+    {
+      "id": "numeric-02",
+      "capability": "numeric",
+      "state": "申込者の年齢は20歳です。利用条件は18歳以上です。",
+      "question": "申込者は年齢の条件を満たしているか。",
+      "label": true
+    },
+    {
+      "id": "numeric-03",
+      "capability": "numeric",
+      "state": "在庫は12個です。注文数は15個です。",
+      "question": "在庫は注文数を満たしているか。",
+      "label": false
+    },
+    {
+      "id": "numeric-04",
+      "capability": "numeric",
+      "state": "在庫は30個です。注文数は15個です。",
+      "question": "在庫は注文数を満たしているか。",
+      "label": true
+    },
+    {
+      "id": "numeric-05",
+      "capability": "numeric",
+      "state": "利用額は8,000円です。上限は10,000円です。",
+      "question": "利用額は上限を超えているか。",
+      "label": false
+    },
+    {
+      "id": "numeric-06",
+      "capability": "numeric",
+      "state": "利用額は12,000円です。上限は10,000円です。",
+      "question": "利用額は上限を超えているか。",
+      "label": true
+    },
+    {
+      "id": "numeric-07",
+      "capability": "numeric",
+      "state": "A社の見積もりは50万円、B社の見積もりは48万円です。",
+      "question": "A社の見積もりはB社より安いか。",
+      "label": false
+    },
+    {
+      "id": "numeric-08",
+      "capability": "numeric",
+      "state": "A社の見積もりは50万円、B社の見積もりは58万円です。",
+      "question": "A社の見積もりはB社より安いか。",
+      "label": true
+    },
+    {
+      "id": "numeric-09",
+      "capability": "numeric",
+      "state": "試験の得点は72点です。合格点は70点です。",
+      "question": "試験に合格しているか。",
+      "label": true
+    },
+    {
+      "id": "numeric-10",
+      "capability": "numeric",
+      "state": "試験の得点は68点です。合格点は70点です。",
+      "question": "試験に合格しているか。",
+      "label": false
+    },
+    {
+      "id": "exception-01",
+      "capability": "exception",
+      "state": "返品は購入から7日以内に限り受け付けます。ただし、不良品は30日以内であれば受け付けます。購入から20日後に、不良品の返品を申請しました。",
+      "question": "返品を受け付けてもらえるか。",
+      "label": true
+    },
+    {
+      "id": "exception-02",
+      "capability": "exception",
+      "state": "返品は購入から7日以内に限り受け付けます。ただし、不良品は30日以内であれば受け付けます。購入から20日後に、不良品ではない商品の返品を申請しました。",
+      "question": "返品を受け付けてもらえるか。",
+      "label": false
+    },
+    {
+      "id": "exception-03",
+      "capability": "exception",
+      "state": "休日は配送できません。ただし、冷凍品は休日も配送します。冷凍品を日曜日に届けてほしいという依頼です。",
+      "question": "日曜日に配送できるか。",
+      "label": true
+    },
+    {
+      "id": "exception-04",
+      "capability": "exception",
+      "state": "休日は配送できません。ただし、冷凍品は休日も配送します。常温の商品を日曜日に届けてほしいという依頼です。",
+      "question": "日曜日に配送できるか。",
+      "label": false
+    },
+    {
+      "id": "exception-05",
+      "capability": "exception",
+      "state": "会員は送料が無料です。ただし、離島への配送は会員でも送料がかかります。会員が離島の住所に注文しました。",
+      "question": "送料は無料か。",
+      "label": false
+    },
+    {
+      "id": "exception-06",
+      "capability": "exception",
+      "state": "会員は送料が無料です。ただし、離島への配送は会員でも送料がかかります。会員が東京の住所に注文しました。",
+      "question": "送料は無料か。",
+      "label": true
+    },
+    {
+      "id": "exception-07",
+      "capability": "exception",
+      "state": "契約の途中解約には、原則として違約金がかかります。ただし、引っ越しによる解約は違約金が免除されます。顧客は引っ越しのため解約を申し出ました。",
+      "question": "違約金はかかるか。",
+      "label": false
+    },
+    {
+      "id": "exception-08",
+      "capability": "exception",
+      "state": "契約の途中解約には、原則として違約金がかかります。ただし、引っ越しによる解約は違約金が免除されます。顧客は他社への乗り換えのため解約を申し出ました。",
+      "question": "違約金はかかるか。",
+      "label": true
+    },
+    {
+      "id": "exception-09",
+      "capability": "exception",
+      "state": "社外への資料の持ち出しは禁止です。ただし、部長の許可がある場合は持ち出せます。部長の許可を得ていない社員が、資料を持ち出そうとしています。",
+      "question": "この社員は資料を持ち出せるか。",
+      "label": false
+    },
+    {
+      "id": "exception-10",
+      "capability": "exception",
+      "state": "社外への資料の持ち出しは禁止です。ただし、部長の許可がある場合は持ち出せます。部長の許可を得た社員が、資料を持ち出そうとしています。",
+      "question": "この社員は資料を持ち出せるか。",
+      "label": true
+    },
+    {
+      "id": "missing-info-01",
+      "capability": "missing_info",
+      "state": "注文番号 A-1024 の商品について、配送先を変更したいです。",
+      "question": "顧客は配送先の変更を希望しているか。",
+      "label": true
+    },
+    {
+      "id": "missing-info-02",
+      "capability": "missing_info",
+      "state": "注文番号 A-1024 の商品について、配送先を変更したいです。",
+      "question": "顧客は返金を希望しているか。",
+      "label": false,
+      "expect_uncertain": true
+    },
+    {
+      "id": "missing-info-03",
+      "capability": "missing_info",
+      "state": "システムの更新は、火曜日の夜に実施します。",
+      "question": "システムの更新は夜に実施されるか。",
+      "label": true
+    },
+    {
+      "id": "missing-info-04",
+      "capability": "missing_info",
+      "state": "システムの更新は、火曜日の夜に実施します。",
+      "question": "システムの更新で、停止時間は 1 時間を超えるか。",
+      "label": false,
+      "expect_uncertain": true
+    },
+    {
+      "id": "missing-info-05",
+      "capability": "missing_info",
+      "state": "田中様から、資料を確認したという連絡がありました。",
+      "question": "田中様は資料を確認したか。",
+      "label": true
+    },
+    {
+      "id": "missing-info-06",
+      "capability": "missing_info",
+      "state": "田中様から、資料を確認したという連絡がありました。",
+      "question": "田中様は資料の内容に同意したか。",
+      "label": false,
+      "expect_uncertain": true
+    },
+    {
+      "id": "missing-info-07",
+      "capability": "missing_info",
+      "state": "新しい料金プランは、月額 980 円です。",
+      "question": "新しい料金プランの月額は、1,000 円未満か。",
+      "label": true
+    },
+    {
+      "id": "missing-info-08",
+      "capability": "missing_info",
+      "state": "新しい料金プランは、月額 980 円です。",
+      "question": "新しい料金プランに、初期費用は必要か。",
+      "label": false,
+      "expect_uncertain": true
+    },
+    {
+      "id": "missing-info-09",
+      "capability": "missing_info",
+      "state": "障害の原因は、データベースの接続数の上限にありました。",
+      "question": "障害の原因は特定されているか。",
+      "label": true
+    },
+    {
+      "id": "missing-info-10",
+      "capability": "missing_info",
+      "state": "障害の原因は、データベースの接続数の上限にありました。",
+      "question": "障害は復旧しているか。",
+      "label": false,
+      "expect_uncertain": true
+    },
+    {
+      "id": "missing-info-11",
+      "capability": "missing_info",
+      "state": "注文番号 A-1024 の商品について、配送先を変更したいです。",
+      "question": "顧客は配送先を変更せずに受け取るつもりか。",
+      "label": false
+    },
+    {
+      "id": "missing-info-12",
+      "capability": "missing_info",
+      "state": "システムの更新は、火曜日の夜に実施します。",
+      "question": "システムの更新は昼に実施されるか。",
+      "label": false
+    },
+    {
+      "id": "missing-info-13",
+      "capability": "missing_info",
+      "state": "田中様から、資料を確認したという連絡がありました。",
+      "question": "田中様は資料をまだ確認していないか。",
+      "label": false
+    },
+    {
+      "id": "missing-info-14",
+      "capability": "missing_info",
+      "state": "新しい料金プランは、月額 980 円です。",
+      "question": "新しい料金プランは、月額 1,500 円か。",
+      "label": false
+    },
+    {
+      "id": "missing-info-15",
+      "capability": "missing_info",
+      "state": "障害の原因は、データベースの接続数の上限にありました。",
+      "question": "障害の原因は、ネットワーク機器の故障か。",
+      "label": false
+    },
+    {
+      "id": "sentiment-reversal-01",
+      "capability": "sentiment_reversal",
+      "state": "対応はとても丁寧で、担当者の方には感謝しています。ただ、結局のところ、解約します。",
+      "question": "顧客は解約するつもりか。",
+      "label": true
+    },
+    {
+      "id": "sentiment-reversal-02",
+      "capability": "sentiment_reversal",
+      "state": "対応はとても丁寧で、担当者の方には感謝しています。ただ、結局のところ、解約します。",
+      "question": "顧客は対応に不満を持っているか。",
+      "label": false
+    },
+    {
+      "id": "sentiment-reversal-03",
+      "capability": "sentiment_reversal",
+      "state": "最初は腹が立ちましたが、丁寧に説明してもらい、今は納得しています。引き続き利用します。",
+      "question": "顧客は引き続き利用するつもりか。",
+      "label": true
+    },
+    {
+      "id": "sentiment-reversal-04",
+      "capability": "sentiment_reversal",
+      "state": "最初は腹が立ちましたが、丁寧に説明してもらい、今は納得しています。引き続き利用します。",
+      "question": "顧客は現在も怒っているか。",
+      "label": false
+    },
+    {
+      "id": "sentiment-reversal-05",
+      "capability": "sentiment_reversal",
+      "state": "商品はとても気に入っています。でも、サイズが合わなかったので返品します。",
+      "question": "顧客は商品を気に入っているか。",
+      "label": true
+    },
+    {
+      "id": "sentiment-reversal-06",
+      "capability": "sentiment_reversal",
+      "state": "商品はとても気に入っています。でも、サイズが合わなかったので返品します。",
+      "question": "顧客は返品せずに使い続けるか。",
+      "label": false
+    },
+    {
+      "id": "sentiment-reversal-07",
+      "capability": "sentiment_reversal",
+      "state": "ひどい対応で、二度と来るものかと思いました。しかし、他に代わりがないので、契約は更新します。",
+      "question": "顧客は契約を更新するか。",
+      "label": true
+    },
+    {
+      "id": "sentiment-reversal-08",
+      "capability": "sentiment_reversal",
+      "state": "ひどい対応で、二度と来るものかと思いました。しかし、他に代わりがないので、契約は更新します。",
+      "question": "顧客は対応に満足しているか。",
+      "label": false
+    },
+    {
+      "id": "sentiment-reversal-09",
+      "capability": "sentiment_reversal",
+      "state": "品質には満足していますが、価格が高いので、購入は見送ります。",
+      "question": "顧客は購入するか。",
+      "label": false
+    },
+    {
+      "id": "sentiment-reversal-10",
+      "capability": "sentiment_reversal",
+      "state": "期待外れでがっかりしましたが、返金に応じてもらえたので、問題はありません。",
+      "question": "顧客は問題が解決したと感じているか。",
+      "label": true
+    }
+  ]
+}

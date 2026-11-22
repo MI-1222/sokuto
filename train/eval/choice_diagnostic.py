@@ -21,8 +21,9 @@ Banking77-ja の発話から、正解 1 件と不正解の候補を混ぜた Cho
 
 使い方は次のとおり。
     ```bash
-    sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
+    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
     uv run python -m eval.choice_diagnostic --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_diagnostic
+    uv run python -m eval.choice_diagnostic --key-styles snake_case camel_case ja_short abbrev sequential --conditions none half --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_key_styles
     ```
 """
 
@@ -39,6 +40,12 @@ from pathlib import Path
 from typing import Any
 
 from eval.bench_adversarial import QueryFn, http_query_fn
+from eval.choice_keysets import (
+    DEFAULT_KEY_STYLE,
+    KEY_STYLES,
+    get_banking77_key_map,
+    validate_key_map,
+)
 from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SEC,
@@ -184,12 +191,37 @@ def build_candidates(
     return candidates
 
 
+def _resolve_display_keys(
+    candidates: Sequence[str], key_map: Mapping[str, str] | None
+) -> dict[str, str]:
+    """候補の意図名から表示用識別子への対応を検証して返す。"""
+    if key_map is None:
+        return {k: k for k in candidates}
+    missing = [k for k in candidates if k not in key_map]
+    if missing:
+        raise ValueError(f"key_map に候補のキーが欠落しています: {missing}。")
+    display_of: dict[str, str] = {}
+    seen: dict[str, str] = {}
+    for candidate in candidates:
+        mapped = key_map[candidate].strip()
+        if not mapped:
+            raise ValueError(f"候補 {candidate} の置換後識別子が空です。")
+        if mapped in seen:
+            raise ValueError(
+                f"置換後識別子 {mapped!r} が {seen[mapped]} と {candidate} で重複しています。"
+            )
+        seen[mapped] = candidate
+        display_of[candidate] = key_map[candidate]
+    return display_of
+
+
 def build_condition_question(
     condition: str,
     candidates: Sequence[str],
     gold: str,
     descriptions: Mapping[str, str],
     rng: random.Random,
+    key_map: Mapping[str, str] | None = None,
 ) -> ConditionQuestion:
     """条件に応じて、識別子と説明文の対応 (criteria) と正解の識別子を作る。
 
@@ -199,12 +231,14 @@ def build_condition_question(
         gold (str): 正解の意図名。
         descriptions (Mapping[str, str]): 意図名から説明文への対応。
         rng (random.Random): `half` で空欄にする候補を選ぶ乱数生成器。
+        key_map (Mapping[str, str] | None): 意図名から表示用の識別子への対応表。
+            `None` の場合は意図名をそのまま使う。`symbol_full` と `symbol_none` では無視する。
 
     Returns:
         ConditionQuestion: 質問と正解。記号の識別子は、`candidates` の順に `SYMBOLS` を割り当てる。
 
     Raises:
-        ValueError: 条件が未知である、`gold` が候補に無い、
+        ValueError: 条件が未知である、`gold` が候補に無い、`key_map` に欠落・空文字・重複がある、
             または記号の条件で候補数が `SYMBOLS` を超える場合。
     """
     if condition not in CONDITIONS:
@@ -212,14 +246,22 @@ def build_condition_question(
     if gold not in candidates:
         raise ValueError(f"正解が候補に含まれていません: {gold}。")
 
-    if condition == "full":
-        return ConditionQuestion({k: descriptions[k] for k in candidates}, gold)
-    if condition == "none":
-        return ConditionQuestion({k: None for k in candidates}, gold)
-    if condition == "half":
+    if condition in ("full", "none", "half"):
+        display_of = _resolve_display_keys(candidates, key_map)
+        gold_key = display_of[gold]
+        if condition == "full":
+            return ConditionQuestion(
+                {display_of[k]: descriptions[k] for k in candidates}, gold_key
+            )
+        if condition == "none":
+            return ConditionQuestion(
+                {display_of[k]: None for k in candidates}, gold_key
+            )
         empty = set(rng.sample(list(candidates), len(candidates) // 2))
-        criteria = {k: (None if k in empty else descriptions[k]) for k in candidates}
-        return ConditionQuestion(criteria, gold, gold_empty=gold in empty)
+        criteria = {
+            display_of[k]: (None if k in empty else descriptions[k]) for k in candidates
+        }
+        return ConditionQuestion(criteria, gold_key, gold_empty=gold in empty)
 
     if len(candidates) > len(SYMBOLS):
         raise ValueError(
@@ -233,17 +275,63 @@ def build_condition_question(
     return ConditionQuestion({symbol_of[k]: None for k in candidates}, symbol_of[gold])
 
 
+def _resolve_key_maps(
+    descriptions: Mapping[str, str],
+    key_styles: Sequence[str] | None,
+    key_maps: Mapping[str, Mapping[str, str]] | None,
+) -> tuple[tuple[str, ...], dict[str, dict[str, str]], bool]:
+    """評価する識別子形式の一覧、対応表、`item_id` 接頭辞の有無を解決する。"""
+    if key_styles is None and key_maps is None:
+        return (
+            (DEFAULT_KEY_STYLE,),
+            {DEFAULT_KEY_STYLE: {k: k for k in descriptions}},
+            False,
+        )
+
+    if key_styles is None:
+        assert key_maps is not None
+        if not key_maps:
+            raise ValueError("key_maps が空です。")
+        resolved_styles = tuple(key_maps.keys())
+    else:
+        if not key_styles:
+            raise ValueError("key_styles が空です。")
+        if len(set(key_styles)) != len(key_styles):
+            raise ValueError("key_styles に重複があります。")
+        resolved_styles = tuple(key_styles)
+
+    intents = list(descriptions)
+    resolved_maps: dict[str, dict[str, str]] = {}
+    for style in resolved_styles:
+        if key_maps is not None and style in key_maps:
+            custom_map = dict(key_maps[style])
+            validate_key_map(custom_map, intents)
+            resolved_maps[style] = custom_map
+        elif style == DEFAULT_KEY_STYLE:
+            resolved_maps[style] = {k: k for k in intents}
+        elif style in KEY_STYLES:
+            resolved_maps[style] = get_banking77_key_map(style, intents)
+        else:
+            raise ValueError(f"未知の識別子形式です: {style}。")
+    return resolved_styles, resolved_maps, True
+
+
 def build_diagnostic_items(
     samples: Sequence[Mapping[str, Any]],
     descriptions: Mapping[str, str],
     seeds: Sequence[int] = DEFAULT_SEEDS,
     conditions: Sequence[str] = CONDITIONS,
     num_candidates: int = DEFAULT_NUM_CANDIDATES,
+    *,
+    key_styles: Sequence[str] | None = None,
+    key_maps: Mapping[str, Mapping[str, str]] | None = None,
 ) -> list[EvalItem]:
-    """発話、シード、条件の組ごとに、評価項目を作る。
+    """発話、シード、条件、識別子形式の組ごとに、評価項目を作る。
 
-    識別子は `<条件>-<シード>-<発話の添字>` で、`label` に正解の識別子を入れる。
-    `meta` には `condition`、`seed`、`sample_id` を入れ、`half` では `gold_empty` も入れる。
+    識別子は `key_styles` と `key_maps` が共に未指定のとき `<条件>-<シード>-<発話の添字>`、
+    指定されたときは `<識別子形式>-<条件>-<シード>-<発話の添字>` とし、`label` に正解の識別子を入れる。
+    `meta` には `condition`、`key_style`、`seed`、`sample_id`、`domain` を入れ、
+    `half` では `gold_empty` も入れる。
 
     Args:
         samples (Sequence[Mapping[str, Any]]): 発話。`sample_id`、`state`、`target` を持つ。
@@ -251,48 +339,69 @@ def build_diagnostic_items(
         seeds (Sequence[int]): 候補の選び方を変えるシード。
         conditions (Sequence[str]): 作る条件。
         num_candidates (int): 候補数 (正解を含む)。
+        key_styles (Sequence[str] | None): 評価する識別子形式の並び。
+            省略時 (`None`) は `key_maps` のキー、または `DEFAULT_KEY_STYLE` のみを使う。
+        key_maps (Mapping[str, Mapping[str, str]] | None): 識別子形式ごとの意図名対応表。
+            指定しない形式は Banking77-ja の既定辞書から解決する。
 
     Returns:
-        list[EvalItem]: シード、発話、条件の順に並んだ評価項目。
+        list[EvalItem]: 識別子形式、シード、発話、条件の順に並んだ評価項目。
 
     Raises:
-        ValueError: 条件が未知の場合、または候補を作れない場合。
+        ValueError: 条件や識別子形式が未知・空・重複の場合、または候補や対応表が不正な場合。
     """
     unknown = [c for c in conditions if c not in CONDITIONS]
     if unknown:
         raise ValueError(f"未知の条件です: {unknown}。")
+    resolved_styles, resolved_maps, include_style_in_id = _resolve_key_maps(
+        descriptions, key_styles, key_maps
+    )
     items: list[EvalItem] = []
-    for seed in seeds:
-        for index, sample in enumerate(samples):
-            rng = random.Random(f"{seed}-{index}")
-            candidates = build_candidates(
-                sample["target"], descriptions, rng, num_candidates
-            )
-            for condition in conditions:
-                condition_rng = random.Random(f"{seed}-{index}-{condition}")
-                question = build_condition_question(
-                    condition, candidates, sample["target"], descriptions, condition_rng
+    for key_style in resolved_styles:
+        key_map = resolved_maps[key_style]
+        for seed in seeds:
+            for index, sample in enumerate(samples):
+                rng = random.Random(f"{seed}-{index}")
+                candidates = build_candidates(
+                    sample["target"], descriptions, rng, num_candidates
                 )
-                meta: dict[str, Any] = {
-                    "condition": condition,
-                    "seed": seed,
-                    "sample_id": sample["sample_id"],
-                }
-                if question.gold_empty is not None:
-                    meta["gold_empty"] = question.gold_empty
-                items.append(
-                    EvalItem(
-                        item_id=f"{condition}-{seed}-{index}",
-                        state=sample["state"],
-                        question={
-                            "type": "choice",
-                            "instructions": INSTRUCTIONS,
-                            "criteria": question.criteria,
-                        },
-                        label=question.gold,
-                        meta=meta,
+                for condition in conditions:
+                    condition_rng = random.Random(f"{seed}-{index}-{condition}")
+                    question = build_condition_question(
+                        condition,
+                        candidates,
+                        sample["target"],
+                        descriptions,
+                        condition_rng,
+                        key_map=key_map,
                     )
-                )
+                    meta: dict[str, Any] = {
+                        "condition": condition,
+                        "key_style": key_style,
+                        "seed": seed,
+                        "sample_id": sample["sample_id"],
+                        "domain": "banking77",
+                    }
+                    if question.gold_empty is not None:
+                        meta["gold_empty"] = question.gold_empty
+                    item_id = (
+                        f"{key_style}-{condition}-{seed}-{index}"
+                        if include_style_in_id
+                        else f"{condition}-{seed}-{index}"
+                    )
+                    items.append(
+                        EvalItem(
+                            item_id=item_id,
+                            state=sample["state"],
+                            question={
+                                "type": "choice",
+                                "instructions": INSTRUCTIONS,
+                                "criteria": question.criteria,
+                            },
+                            label=question.gold,
+                            meta=meta,
+                        )
+                    )
     return items
 
 
@@ -321,7 +430,13 @@ def summarize_condition(
     """
     succeeded = [r for r in records if r["status"] == "ok"]
     if not succeeded:
-        raise ValueError(f"条件 {condition} に、推論に成功した記録がありません。")
+        sample_detail = next(
+            (r.get("detail") for r in records if r.get("detail")), None
+        )
+        suffix = f" (失敗例: {sample_detail})" if sample_detail else ""
+        raise ValueError(
+            f"条件 {condition} に、推論に成功した記録がありません{suffix}。"
+        )
     confidences = [max(r["probabilities"]) for r in succeeded]
     outcomes = [int(r["selected"] == r["label"]) for r in succeeded]
     accuracy = _accuracy(succeeded)
@@ -359,7 +474,19 @@ def summarize_records(
     Returns:
         dict[str, ConditionSummary]: 条件名から集計結果への対応。`CONDITIONS` の順に並べる。
             記録の無い条件は含めない。
+
+    Raises:
+        ValueError: 複数の `key_style` が混在している場合。
     """
+    styles = {
+        r["meta"]["key_style"]
+        for r in records
+        if r.get("meta") and "key_style" in r["meta"]
+    }
+    if len(styles) > 1:
+        raise ValueError(
+            "複数の key_style が混在しています。summarize_by_key_style を使用してください。"
+        )
     grouped: dict[str, list[dict[str, Any]]] = {}
     for record in records:
         grouped.setdefault(record["meta"]["condition"], []).append(record)
@@ -368,6 +495,41 @@ def summarize_records(
         for condition in CONDITIONS
         if condition in grouped
     }
+
+
+def summarize_by_key_style(
+    records: Sequence[dict[str, Any]],
+) -> dict[str, dict[str, ConditionSummary]]:
+    """記録を識別子形式と条件ごとに集計する。
+
+    Args:
+        records (Sequence[dict[str, Any]]): `meta["condition"]` を持つ記録。
+            `meta["key_style"]` が無い記録は `DEFAULT_KEY_STYLE` として扱う。
+
+    Returns:
+        dict[str, dict[str, ConditionSummary]]: 識別子形式名から条件別集計への対応。
+            `KEY_STYLES` の順に並べ、記録の無い形式は含めない。
+    """
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        style = record.get("meta", {}).get("key_style", DEFAULT_KEY_STYLE)
+        grouped.setdefault(style, []).append(record)
+    ordered_styles = [style for style in KEY_STYLES if style in grouped]
+    ordered_styles.extend(style for style in grouped if style not in KEY_STYLES)
+    return {style: summarize_records(grouped[style]) for style in ordered_styles}
+
+
+def _collect_with_progress(
+    query: QueryFn, items: Sequence[EvalItem]
+) -> list[dict[str, Any]]:
+    """全質問を推論し、500 件ごとに進捗を標準エラーへ出しながら記録を集める。"""
+    total = len(items)
+    records: list[dict[str, Any]] = []
+    for record in collect_outputs(query, items, batch_size=1):
+        records.append(record)
+        if len(records) % 500 == 0:
+            print(f"{len(records)}/{total}", file=sys.stderr, flush=True)
+    return records
 
 
 def run_diagnostic(
@@ -394,13 +556,59 @@ def run_diagnostic(
     items = build_diagnostic_items(
         samples, descriptions, seeds, conditions, num_candidates
     )
-    total = len(items)
-    records: list[dict[str, Any]] = []
-    for record in collect_outputs(query, items, batch_size=1):
-        records.append(record)
-        if len(records) % 500 == 0:
-            print(f"{len(records)}/{total}", file=sys.stderr, flush=True)
+    records = _collect_with_progress(query, items)
     return items, records, summarize_records(records)
+
+
+def run_key_style_diagnostic(
+    query: QueryFn,
+    samples: Sequence[Mapping[str, Any]],
+    descriptions: Mapping[str, str],
+    seeds: Sequence[int] = DEFAULT_SEEDS,
+    conditions: Sequence[str] = CONDITIONS,
+    num_candidates: int = DEFAULT_NUM_CANDIDATES,
+    *,
+    key_styles: Sequence[str] = KEY_STYLES,
+    key_maps: Mapping[str, Mapping[str, str]] | None = None,
+) -> tuple[
+    list[EvalItem], list[dict[str, Any]], dict[str, dict[str, ConditionSummary]]
+]:
+    """識別子形式ごとの評価項目を作り、推論して、形式・条件ごとに集計する。
+
+    Args:
+        query (QueryFn): 推論呼び出し関数。
+        samples (Sequence[Mapping[str, Any]]): 発話。
+        descriptions (Mapping[str, str]): 意図名から説明文への対応。
+        seeds (Sequence[int]): 候補の選び方を変えるシード。
+        conditions (Sequence[str]): 測る条件。
+        num_candidates (int): 候補数 (正解を含む)。
+        key_styles (Sequence[str]): 評価する識別子形式の並び。
+        key_maps (Mapping[str, Mapping[str, str]] | None): 任意の並列キー辞書。
+
+    Returns:
+        tuple: 評価項目、記録、識別子形式ごとの条件別集計。
+    """
+    items = build_diagnostic_items(
+        samples,
+        descriptions,
+        seeds,
+        conditions,
+        num_candidates,
+        key_styles=key_styles,
+        key_maps=key_maps,
+    )
+    records = _collect_with_progress(query, items)
+    return items, records, summarize_by_key_style(records)
+
+
+def format_key_style_summaries(
+    summaries_by_style: Mapping[str, Mapping[str, ConditionSummary]],
+) -> str:
+    """識別子形式ごとの集計結果を、形式見出し付きで表に整形する。"""
+    return "\n\n".join(
+        f"[{style}]\n{format_summaries(summaries)}"
+        for style, summaries in summaries_by_style.items()
+    )
 
 
 def _format_rate(value: float | None) -> str:
@@ -440,6 +648,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--conditions", nargs="+", choices=CONDITIONS, default=list(CONDITIONS)
     )
+    parser.add_argument(
+        "--key-styles",
+        nargs="+",
+        choices=KEY_STYLES,
+        default=None,
+        help="並列キーセットの識別子形式。省略時は基準の snake_case のみを評価する。",
+    )
     parser.add_argument("--num-candidates", type=int, default=DEFAULT_NUM_CANDIDATES)
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC)
     parser.add_argument(
@@ -458,15 +673,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(f"保存先が既に存在します: {args.output_dir}。")
     samples, descriptions = load_samples(args.samples)
     query = http_query_fn(args.base_url, args.timeout)
-    items, records, summaries = run_diagnostic(
-        query,
+    items = build_diagnostic_items(
         samples,
         descriptions,
         args.seeds,
         args.conditions,
         args.num_candidates,
+        key_styles=args.key_styles,
     )
-    print(format_summaries(summaries))
+    records = _collect_with_progress(query, items)
     if args.output_dir is not None:
         args.output_dir.mkdir(parents=True)
         write_jsonl(
@@ -483,12 +698,22 @@ def main(argv: Sequence[str] | None = None) -> None:
             ),
         )
         write_jsonl(args.output_dir / "records.jsonl", records)
+    if args.key_styles is None:
+        summaries = summarize_records(records)
+        print(format_summaries(summaries))
+        summary_payload: dict[str, Any] = {
+            name: asdict(s) for name, s in summaries.items()
+        }
+    else:
+        summaries_by_style = summarize_by_key_style(records)
+        print(format_key_style_summaries(summaries_by_style))
+        summary_payload = {
+            style: {name: asdict(s) for name, s in summaries.items()}
+            for style, summaries in summaries_by_style.items()
+        }
+    if args.output_dir is not None:
         (args.output_dir / "summary.json").write_text(
-            json.dumps(
-                {name: asdict(s) for name, s in summaries.items()},
-                ensure_ascii=False,
-                indent=2,
-            ),
+            json.dumps(summary_payload, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
 

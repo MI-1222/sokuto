@@ -14,11 +14,17 @@ from eval.choice_diagnostic import (
     build_candidates,
     build_condition_question,
     build_diagnostic_items,
+    format_key_style_summaries,
     format_summaries,
+    load_samples,
+    parse_args,
     run_diagnostic,
+    run_key_style_diagnostic,
+    summarize_by_key_style,
     summarize_condition,
     summarize_records,
 )
+from eval.choice_keysets import KEY_STYLES
 
 DESCRIPTIONS = {f"intent_{i}": f"説明文 {i}。" for i in range(12)}
 SAMPLES = [
@@ -243,9 +249,13 @@ def test_summarize_condition_counts_failures_separately() -> None:
 
 
 def test_summarize_condition_rejects_all_failed() -> None:
-    """成功した記録が無い場合に ValueError になることの確認。"""
-    with pytest.raises(ValueError, match="成功した記録"):
-        summarize_condition("full", [make_record("full", True, status="error")])
+    """成功した記録が無い場合に、失敗例を含む ValueError になることの確認。"""
+    failed = {
+        **make_record("full", True, status="error"),
+        "detail": "応答の解析に失敗: KeyError('type')",
+    }
+    with pytest.raises(ValueError, match="KeyError"):
+        summarize_condition("full", [failed])
 
 
 def test_summarize_half_splits_by_gold_empty() -> None:
@@ -307,3 +317,236 @@ def test_run_diagnostic_end_to_end_with_fake_server() -> None:
     assert summaries["full"].count == len(SAMPLES)
     assert summaries["half"].count_gold_empty is not None
     assert "正解の説明文が空" in format_summaries(summaries)
+
+
+CUSTOM_KEY_MAPS = {
+    "snake_case": {k: k for k in DESCRIPTIONS},
+    "camel_case": {k: f"camel{k.title().replace('_', '')}" for k in DESCRIPTIONS},
+    "ja_short": {k: f"意図{k.split('_')[1]}" for k in DESCRIPTIONS},
+}
+
+
+def test_build_condition_question_applies_key_map() -> None:
+    """`key_map` を渡した場合に、候補順序と空欄を保ったままキーだけが置換されることの確認。"""
+    key_map = CUSTOM_KEY_MAPS["ja_short"]
+    base = build_condition_question(
+        "half", CANDIDATES, "intent_2", DESCRIPTIONS, random.Random(1)
+    )
+    mapped = build_condition_question(
+        "half", CANDIDATES, "intent_2", DESCRIPTIONS, random.Random(1), key_map=key_map
+    )
+    assert list(mapped.criteria) == [key_map[k] for k in base.criteria]
+    assert list(mapped.criteria.values()) == list(base.criteria.values())
+    assert mapped.gold == key_map[base.gold]
+    assert mapped.gold_empty == base.gold_empty
+
+
+@pytest.mark.parametrize(
+    ("bad_map", "expected"),
+    [
+        pytest.param(
+            {k: k for k in CANDIDATES[:-1]}, "欠落", id="missing_candidate_in_key_map"
+        ),
+        pytest.param(
+            {**{k: k for k in CANDIDATES}, "intent_0": ""},
+            "空",
+            id="empty_mapped_key",
+        ),
+        pytest.param(
+            {**{k: k for k in CANDIDATES}, "intent_1": "intent_0"},
+            "重複",
+            id="duplicate_mapped_key",
+        ),
+    ],
+)
+def test_build_condition_question_rejects_invalid_key_map(
+    bad_map: dict[str, str], expected: str
+) -> None:
+    """欠落・空文字・重複を含む `key_map` で ValueError になることの確認。"""
+    with pytest.raises(ValueError, match=expected):
+        build_condition_question(
+            "none",
+            CANDIDATES,
+            "intent_2",
+            DESCRIPTIONS,
+            random.Random(1),
+            key_map=bad_map,
+        )
+
+
+def test_build_items_across_key_styles_preserves_candidate_sets_and_blanks() -> None:
+    """複数の `key_styles` で候補の並びと `half` の空欄位置が一致することの確認。"""
+    items = build_diagnostic_items(
+        SAMPLES[:2],
+        DESCRIPTIONS,
+        seeds=[0],
+        conditions=["none", "half"],
+        key_styles=["snake_case", "camel_case", "ja_short"],
+        key_maps=CUSTOM_KEY_MAPS,
+    )
+    assert len(items) == 3 * 2 * 2
+    assert len({item.item_id for item in items}) == len(items)
+
+    grouped: dict[tuple[str, str], Any] = {}
+    for item in items:
+        assert item.meta["domain"] == "banking77"
+        assert item.label in item.question["criteria"]
+        grouped[
+            (
+                item.meta["key_style"],
+                item.meta["sample_id"] + "-" + item.meta["condition"],
+            )
+        ] = item
+
+    for sample_id in ("s0", "s1"):
+        base_half = grouped[("snake_case", f"{sample_id}-half")]
+        for style in ("camel_case", "ja_short"):
+            other_half = grouped[(style, f"{sample_id}-half")]
+            assert list(other_half.question["criteria"].values()) == list(
+                base_half.question["criteria"].values()
+            )
+            assert other_half.meta["gold_empty"] == base_half.meta["gold_empty"]
+
+
+def test_build_items_resolves_banking77_key_styles_without_custom_maps() -> None:
+    """`key_maps` を省略した場合に Banking77-ja の 5 種類の並列キーセットが使われることの確認。"""
+    subset_descriptions = {
+        "activate_my_card": "説明A。",
+        "card_arrival": "説明B。",
+        "lost_or_stolen_card": "説明C。",
+    }
+    subset_samples = [
+        {"sample_id": "b1", "state": "発話。", "target": "activate_my_card"}
+    ]
+    items = build_diagnostic_items(
+        subset_samples,
+        subset_descriptions,
+        seeds=[0],
+        conditions=["none"],
+        num_candidates=2,
+        key_styles=["snake_case", "camel_case", "ja_short", "abbrev", "sequential"],
+    )
+    labels_by_style = {item.meta["key_style"]: item.label for item in items}
+    assert labels_by_style == {
+        "snake_case": "activate_my_card",
+        "camel_case": "activateMyCard",
+        "ja_short": "カード有効化",
+        "abbrev": "act_crd",
+        "sequential": "cat_01",
+    }
+
+
+def test_summarize_records_rejects_mixed_key_styles() -> None:
+    """複数の `key_style` が混ざった記録を `summarize_records` に渡すと ValueError になることの確認。"""
+    records = [
+        {
+            **make_record("none", True),
+            "meta": {"condition": "none", "key_style": "snake_case"},
+        },
+        {
+            **make_record("none", False),
+            "meta": {"condition": "none", "key_style": "camel_case"},
+        },
+    ]
+    with pytest.raises(ValueError, match="key_style"):
+        summarize_records(records)
+
+
+def test_summarize_by_key_style_orders_styles_and_formats_output() -> None:
+    """`summarize_by_key_style` が形式順に集計し、見出し付きで表を整形できることの確認。"""
+    records = [
+        {
+            **make_record("none", False),
+            "meta": {"condition": "none", "key_style": "ja_short"},
+        },
+        {
+            **make_record("none", True),
+            "meta": {"condition": "none", "key_style": "snake_case"},
+        },
+        {
+            **make_record("half", True, gold_empty=False),
+            "meta": {
+                "condition": "half",
+                "key_style": "snake_case",
+                "gold_empty": False,
+            },
+        },
+    ]
+    summaries = summarize_by_key_style(records)
+    assert list(summaries) == ["snake_case", "ja_short"]
+    assert summaries["snake_case"]["none"].accuracy == pytest.approx(1.0)
+    assert summaries["ja_short"]["none"].accuracy == pytest.approx(0.0)
+    formatted = format_key_style_summaries(summaries)
+    assert "[snake_case]" in formatted
+    assert "[ja_short]" in formatted
+
+
+def test_run_key_style_diagnostic_end_to_end_with_fake_server() -> None:
+    """疑似サーバーで複数 `key_styles` の評価を end-to-end で集計できることの確認。"""
+    items, records, summaries = run_key_style_diagnostic(
+        make_server(),
+        SAMPLES[:2],
+        DESCRIPTIONS,
+        seeds=[0],
+        conditions=["none", "half"],
+        key_styles=["snake_case", "camel_case"],
+        key_maps=CUSTOM_KEY_MAPS,
+    )
+    assert len(items) == len(records) == 2 * 2 * 2
+    assert list(summaries) == ["snake_case", "camel_case"]
+    assert list(summaries["camel_case"]) == ["none", "half"]
+
+
+@pytest.mark.parametrize(
+    ("key_styles", "expected"),
+    [
+        pytest.param([], "空", id="empty_key_styles"),
+        pytest.param(["snake_case", "snake_case"], "重複", id="duplicate_key_styles"),
+        pytest.param(["unknown_style"], "未知", id="unknown_key_style"),
+    ],
+)
+def test_build_items_rejects_invalid_key_styles(
+    key_styles: list[str], expected: str
+) -> None:
+    """不正な `key_styles` で ValueError になることの確認。"""
+    with pytest.raises(ValueError, match=expected):
+        build_diagnostic_items(
+            SAMPLES[:1],
+            DESCRIPTIONS,
+            seeds=[0],
+            conditions=["none"],
+            key_styles=key_styles,
+        )
+
+
+def test_parse_args_accepts_key_styles() -> None:
+    """CLI 引数 `--key-styles` が解析できることの確認。"""
+    default_args = parse_args([])
+    assert default_args.key_styles is None
+    custom_args = parse_args(
+        ["--key-styles", *KEY_STYLES, "--conditions", "none", "half"]
+    )
+    assert custom_args.key_styles == list(KEY_STYLES)
+    assert custom_args.conditions == ["none", "half"]
+
+
+def test_banking77_benchmark_builds_all_five_key_styles() -> None:
+    """実データの Banking77-ja 154 発話から 5 種類の並列キーセットで全質問が作れることの確認。"""
+    from pathlib import Path
+
+    benchmark_path = (
+        Path(__file__).resolve().parent.parent
+        / "data"
+        / "benchmarks"
+        / "banking77_ja_test.jsonl"
+    )
+    samples, descriptions = load_samples(benchmark_path)
+    items = build_diagnostic_items(
+        samples,
+        descriptions,
+        seeds=[0],
+        conditions=["none", "half"],
+        key_styles=KEY_STYLES,
+    )
+    assert len(items) == len(KEY_STYLES) * len(samples) * 2
+    assert len({item.item_id for item in items}) == len(items)

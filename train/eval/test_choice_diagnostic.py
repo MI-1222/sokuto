@@ -5,6 +5,7 @@
 
 import json
 import random
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,18 +16,23 @@ from eval.choice_diagnostic import (
     CONDITIONS,
     SWEEP_CANDIDATE_COUNTS,
     SYMBOLS,
+    PermutationSummary,
     build_candidates,
     build_condition_question,
     build_diagnostic_items,
+    build_permutation_items,
     format_key_style_summaries,
+    format_permutation_summary,
     format_summaries,
     group_by_candidate_count,
     load_samples,
     parse_args,
     run_diagnostic,
     run_key_style_diagnostic,
+    run_permutation_diagnostic,
     summarize_by_key_style,
     summarize_condition,
+    summarize_permutation,
     summarize_records,
 )
 from eval.choice_keysets import BANKING77_INTENTS, KEY_STYLES
@@ -829,3 +835,442 @@ def test_banking77_benchmark_builds_all_conditions_for_sweep_candidate_counts() 
     for item in items:
         assert len(item.question["criteria"]) == item.meta["num_candidates"]
         assert item.label in item.question["criteria"]
+
+
+# --- 候補の順序を入れ替えたときの確率の変動 ---
+
+
+def make_permutation_record(
+    base_id: str,
+    permutation_index: int,
+    probabilities: dict[str, float],
+    *,
+    label: str = "a",
+    selected: str | None = None,
+) -> dict[str, Any]:
+    """順序入れ替えの集計用に、並びを保った記録を作る。"""
+    names = list(probabilities)
+    return {
+        "id": f"perm{permutation_index}-{base_id}",
+        "status": "ok",
+        "candidates": names,
+        "probabilities": [probabilities[n] for n in names],
+        "selected": selected or max(probabilities, key=lambda n: probabilities[n]),
+        "label": label,
+        "meta": {"base_id": base_id, "permutation_index": permutation_index},
+    }
+
+
+def test_build_permutation_items_keeps_candidates_and_label() -> None:
+    """並べ替えても、候補の集合、説明文の対応、正解が変わらないことの確認。"""
+    base = build_diagnostic_items(SAMPLES, DESCRIPTIONS, seeds=[0], conditions=["half"])
+    items = build_permutation_items(base, num_permutations=3)
+    assert len(items) == len(base) * 3
+    by_id = {item.item_id: item for item in base}
+    for item in items:
+        origin = by_id[item.meta["base_id"]]
+        assert item.question["criteria"] == origin.question["criteria"]
+        assert set(item.question["criteria"]) == set(origin.question["criteria"])
+        assert item.label == origin.label
+        assert item.state == origin.state
+        assert item.meta["condition"] == "half"
+
+
+def test_build_permutation_items_gives_distinct_orders_per_base() -> None:
+    """同じ元の質問から作る並びが、互いに異なり、元の並びとも異なることの確認。"""
+    base = build_diagnostic_items(SAMPLES, DESCRIPTIONS, seeds=[0], conditions=["full"])
+    items = build_permutation_items(base, num_permutations=3)
+    for origin in base:
+        orders = [
+            tuple(item.question["criteria"])
+            for item in items
+            if item.meta["base_id"] == origin.item_id
+        ]
+        assert len(set(orders)) == 3, origin.item_id
+        assert tuple(origin.question["criteria"]) not in orders, origin.item_id
+
+
+def test_build_permutation_items_is_deterministic() -> None:
+    """同じ入力から同じ並びが作られ、`item_id` が一意であることの確認。"""
+    base = build_diagnostic_items(SAMPLES, DESCRIPTIONS, seeds=[0], conditions=["full"])
+    first = build_permutation_items(base, num_permutations=2)
+    second = build_permutation_items(base, num_permutations=2)
+    assert [list(i.question["criteria"]) for i in first] == [
+        list(i.question["criteria"]) for i in second
+    ]
+    assert len({i.item_id for i in first}) == len(first)
+
+
+@pytest.mark.parametrize(
+    ("num_permutations", "num_candidates", "expected"),
+    [
+        pytest.param(0, 8, "num_permutations", id="permutations_zero"),
+        pytest.param(1, 1, "候補", id="single_candidate"),
+        pytest.param(3, 2, "並べ", id="more_than_possible_orders"),
+    ],
+)
+def test_build_permutation_items_rejects_invalid(
+    num_permutations: int, num_candidates: int, expected: str
+) -> None:
+    """並べ替えの数が不正、または作れる並びの数を超える場合に ValueError になることの確認。"""
+    base = build_diagnostic_items(
+        SAMPLES,
+        DESCRIPTIONS,
+        seeds=[0],
+        conditions=["none"],
+        num_candidates=max(num_candidates, 2),
+    )
+    if num_candidates < 2:
+        base = [
+            replace(base[0], question={**base[0].question, "criteria": {"a": None}})
+        ]
+    with pytest.raises(ValueError, match=expected):
+        build_permutation_items(base, num_permutations=num_permutations)
+
+
+def test_summarize_permutation_invariant_probabilities() -> None:
+    """順序が違っても確率が候補に追従する場合に、変動が 0 になることの確認。"""
+    records = [
+        make_permutation_record("q", 0, {"a": 0.7, "b": 0.2, "c": 0.1}),
+        make_permutation_record("q", 1, {"c": 0.1, "a": 0.7, "b": 0.2}),
+    ]
+    summary = summarize_permutation(records)
+    assert summary.count_questions == 1
+    assert summary.mean_delta == pytest.approx(0.0)
+    assert summary.max_delta == pytest.approx(0.0)
+    assert summary.argmax_flip_rate == 0.0
+    assert summary.within_threshold_rate == 1.0
+    assert summary.passed is True
+
+
+def test_summarize_permutation_averages_over_all_candidates() -> None:
+    """平均が、全質問・全候補の差の平均であり、最大が質問内の最大差の最大であることの確認。"""
+    records = [
+        make_permutation_record("q", 0, {"a": 0.70, "b": 0.20, "c": 0.10}),
+        make_permutation_record("q", 1, {"c": 0.12, "a": 0.64, "b": 0.24}),
+        make_permutation_record("r", 0, {"a": 0.5, "b": 0.5}),
+        make_permutation_record("r", 1, {"b": 0.5, "a": 0.5}),
+    ]
+    summary = summarize_permutation(records)
+    assert summary.count_questions == 2
+    assert summary.mean_delta == pytest.approx((0.06 + 0.04 + 0.02) / 5)
+    assert summary.max_delta == pytest.approx(0.06)
+    assert summary.within_threshold_rate == 0.5
+    assert summary.passed is False
+
+
+def test_summarize_permutation_compares_each_permutation_with_original() -> None:
+    """入れ替えた並びが複数あるとき、それぞれを元の並びと比べることの確認。"""
+    records = [
+        make_permutation_record("q", 0, {"a": 0.6, "b": 0.4}),
+        make_permutation_record("q", 1, {"b": 0.4, "a": 0.6}),
+        make_permutation_record("q", 2, {"b": 0.3, "a": 0.7}),
+    ]
+    summary = summarize_permutation(records)
+    # 差は、並び 1 が (0, 0)、並び 2 が (0.1, 0.1)。入れ替えた並び同士は比べない。
+    assert summary.mean_delta == pytest.approx(0.2 / 4)
+    assert summary.max_delta == pytest.approx(0.1)
+
+
+def test_summarize_permutation_passes_on_mean_even_if_max_is_large() -> None:
+    """一部の候補だけ大きく動いても、平均が許容値以下なら合格になることの確認。"""
+    names = [f"c{i}" for i in range(20)]
+    base = {n: 0.05 for n in names}
+    moved = {**base, "c0": 0.10, "c1": 0.0}
+    records = [
+        make_permutation_record("q", 0, base),
+        make_permutation_record("q", 1, moved),
+    ]
+    summary = summarize_permutation(records)
+    assert summary.max_delta == pytest.approx(0.05)
+    assert summary.mean_delta == pytest.approx(0.10 / 20)
+    assert summary.passed is True
+
+
+def test_summarize_permutation_uses_given_tolerance() -> None:
+    """許容値の引数が、合否の判定に使われることの確認。"""
+    records = [
+        make_permutation_record("q", 0, {"a": 0.6, "b": 0.4}),
+        make_permutation_record("q", 1, {"b": 0.38, "a": 0.62}),
+    ]
+    assert summarize_permutation(records, tolerance=0.01).passed is False
+    assert summarize_permutation(records, tolerance=0.05).passed is True
+
+
+def test_summarize_permutation_counts_argmax_flip() -> None:
+    """並びによって選んだ候補が変わる質問が、反転として数えられることの確認。"""
+    records = [
+        make_permutation_record("q", 0, {"a": 0.55, "b": 0.45}),
+        make_permutation_record("q", 1, {"b": 0.56, "a": 0.44}),
+    ]
+    summary = summarize_permutation(records)
+    assert summary.argmax_flip_rate == 1.0
+    assert summary.accuracy_range == pytest.approx(1.0)
+
+
+def test_summarize_permutation_skips_incomplete_groups_and_failures() -> None:
+    """失敗した記録を含む質問は集計から外し、`failed` に数えることの確認。"""
+    failed = {
+        **make_permutation_record("q", 1, {"a": 0.5, "b": 0.5}),
+        "status": "error",
+    }
+    records = [
+        make_permutation_record("q", 0, {"a": 0.5, "b": 0.5}),
+        failed,
+        make_permutation_record("r", 0, {"a": 0.9, "b": 0.1}),
+        make_permutation_record("r", 1, {"b": 0.1, "a": 0.9}),
+    ]
+    summary = summarize_permutation(records)
+    assert summary.count_questions == 1
+    assert summary.failed_questions == 1
+
+
+def test_summarize_permutation_skips_group_without_original() -> None:
+    """元の並びの記録が無い質問を、集計から外すことの確認。"""
+    records = [
+        make_permutation_record("q", 1, {"a": 0.5, "b": 0.5}),
+        make_permutation_record("q", 2, {"b": 0.5, "a": 0.5}),
+        make_permutation_record("r", 0, {"a": 0.9, "b": 0.1}),
+        make_permutation_record("r", 1, {"b": 0.1, "a": 0.9}),
+    ]
+    summary = summarize_permutation(records)
+    assert summary.count_questions == 1
+    assert summary.failed_questions == 1
+
+
+def test_summarize_permutation_raises_without_usable_groups() -> None:
+    """集計できる質問が無い場合に ValueError になることの確認。"""
+    with pytest.raises(ValueError, match="並べ替え"):
+        summarize_permutation([make_permutation_record("q", 0, {"a": 1.0})])
+
+
+def test_run_permutation_diagnostic_with_fake_server() -> None:
+    """順序に依らない疑似サーバーで、変動 0 と合格が出ることの確認。"""
+
+    def query(payload: dict[str, Any]) -> tuple[int, Any]:
+        answers: dict[str, Any] = {}
+        for key, question in payload["questions"].items():
+            names = sorted(question["criteria"])
+            answers[key] = {
+                "type": "choice",
+                "choice": names[0],
+                "probabilities": {n: 1.0 / len(names) for n in names},
+                "gating": {"route": "fallback", "is_ood": False},
+            }
+        return 200, {"answers": answers}
+
+    _, records, summary = run_permutation_diagnostic(
+        query, SAMPLES, DESCRIPTIONS, seeds=[0], conditions=["full"], num_permutations=2
+    )
+    assert len(records) == len(SAMPLES) * 3
+    assert summary.max_delta == pytest.approx(0.0)
+    assert summary.passed is True
+
+
+def test_parse_args_accepts_permutations() -> None:
+    """`--permutations` が整数として解析され、省略時は `None` になることの確認。"""
+    assert parse_args(["--permutations", "4"]).permutations == 4
+    assert parse_args([]).permutations is None
+
+
+# --- 順序入れ替えの診断: 異常入力、結合、表示、CLI ---
+
+
+def make_position_biased_server(failing_marker: str | None = None) -> Any:
+    """先頭の候補に確率を寄せる疑似サーバーを作る。`failing_marker` を含む発話は 500 を返す。"""
+
+    def query(payload: dict[str, Any]) -> tuple[int, Any]:
+        if failing_marker is not None and failing_marker in json.dumps(
+            payload, ensure_ascii=False
+        ):
+            return 500, {"error": {"code": "internal", "message": "失敗"}}
+        answers: dict[str, Any] = {}
+        for key, question in payload["questions"].items():
+            names = list(question["criteria"])
+            rest = 0.4 / (len(names) - 1)
+            answers[key] = {
+                "type": "choice",
+                "choice": names[0],
+                "probabilities": {
+                    name: (0.6 if index == 0 else rest)
+                    for index, name in enumerate(names)
+                },
+                "gating": {"route": "fallback", "is_ood": False},
+            }
+        return 200, {"answers": answers}
+
+    return query
+
+
+def test_summarize_permutation_raises_for_records_without_permutation_meta() -> None:
+    """並べ替えの情報を持たない記録を渡したときに、専用の ValueError になることの確認。"""
+    record = make_record("full", True)
+    with pytest.raises(ValueError, match="base_id"):
+        summarize_permutation([record])
+
+
+def test_summarize_permutation_raises_for_duplicated_original() -> None:
+    """同じ質問に元の並びの記録が複数ある場合に ValueError になることの確認。"""
+    records = [
+        make_permutation_record("q", 0, {"a": 0.5, "b": 0.5}),
+        make_permutation_record("q", 0, {"a": 0.5, "b": 0.5}),
+    ]
+    with pytest.raises(ValueError, match="元の並び"):
+        summarize_permutation(records)
+
+
+def test_build_permutation_items_rejects_duplicated_item_id() -> None:
+    """元の質問の `item_id` が重複している場合に ValueError になることの確認。"""
+    base = build_diagnostic_items(SAMPLES, DESCRIPTIONS, seeds=[0], conditions=["full"])
+    with pytest.raises(ValueError, match="重複"):
+        build_permutation_items([base[0], base[0]], num_permutations=1)
+
+
+def test_run_permutation_diagnostic_detects_position_bias() -> None:
+    """位置に依存するサーバーで、不合格、変動の大きさ、選択の反転が出ることの確認。"""
+    _, _, summary = run_permutation_diagnostic(
+        make_position_biased_server(),
+        SAMPLES,
+        DESCRIPTIONS,
+        seeds=[0],
+        conditions=["full"],
+        num_candidates=4,
+        num_permutations=2,
+    )
+    assert summary.passed is False
+    assert summary.mean_delta > summary.tolerance
+    assert summary.argmax_flip_rate > 0.0
+    assert summary.within_threshold_rate < 1.0
+
+
+def test_run_permutation_diagnostic_passes_tolerance_through() -> None:
+    """`tolerance` を大きくすると、同じ記録でも合格になることの確認。"""
+    kwargs: dict[str, Any] = {
+        "seeds": [0],
+        "conditions": ["full"],
+        "num_candidates": 4,
+        "num_permutations": 2,
+    }
+    strict = run_permutation_diagnostic(
+        make_position_biased_server(), SAMPLES, DESCRIPTIONS, **kwargs
+    )[2]
+    loose = run_permutation_diagnostic(
+        make_position_biased_server(), SAMPLES, DESCRIPTIONS, tolerance=1.0, **kwargs
+    )[2]
+    assert strict.passed is False
+    assert loose.passed is True
+    assert loose.tolerance == 1.0
+
+
+def test_run_permutation_diagnostic_counts_failed_questions() -> None:
+    """推論に失敗した質問が、集計から外れて `failed_questions` に数えられることの確認。"""
+    _, _, summary = run_permutation_diagnostic(
+        make_position_biased_server(failing_marker="発話 0。"),
+        SAMPLES,
+        DESCRIPTIONS,
+        seeds=[0],
+        conditions=["full"],
+        num_candidates=4,
+        num_permutations=1,
+    )
+    assert summary.failed_questions == 1
+    assert summary.count_questions == len(SAMPLES) - 1
+
+
+def test_run_permutation_diagnostic_with_candidate_counts_and_key_styles() -> None:
+    """候補数の並びと識別子形式を渡しても、質問が衝突せず全件が集計されることの確認。"""
+    items, records, summary = run_permutation_diagnostic(
+        make_position_biased_server(),
+        SAMPLES,
+        DESCRIPTIONS,
+        seeds=[0],
+        conditions=["none"],
+        num_candidates=[4, 6],
+        num_permutations=1,
+        key_styles=["snake_case"],
+    )
+    assert len({item.item_id for item in items}) == len(items) == len(SAMPLES) * 2 * 2
+    assert len(records) == len(items)
+    assert summary.count_questions == len(SAMPLES) * 2
+
+
+@pytest.mark.parametrize(
+    ("passed", "expected", "unexpected"),
+    [
+        pytest.param(True, "合格", "不合格", id="passed"),
+        pytest.param(False, "不合格", None, id="failed"),
+    ],
+)
+def test_format_permutation_summary_shows_verdict(
+    passed: bool, expected: str, unexpected: str | None
+) -> None:
+    """合否の表示が切り替わり、平均と最大が百分率で出ることの確認。"""
+    summary = PermutationSummary(
+        count_questions=10,
+        failed_questions=2,
+        tolerance=0.0065,
+        mean_delta=0.0042,
+        max_delta=0.05,
+        within_threshold_rate=0.9,
+        argmax_flip_rate=0.1,
+        accuracy_range=0.02,
+        passed=passed,
+    )
+    text = format_permutation_summary(summary)
+    assert expected in text
+    if unexpected is not None:
+        assert unexpected not in text
+    assert "0.420%" in text
+    assert "5.000%" in text
+    assert "質問数 10" in text
+    assert "90.0%" in text
+
+
+def test_main_with_permutations_prints_summary_and_saves_outputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`--permutations` 指定で集計が表示され、3 種類の保存物が作られることの確認。"""
+    samples_path = tmp_path / "samples.jsonl"
+    _write_samples(samples_path)
+    monkeypatch.setattr(
+        choice_diagnostic, "http_query_fn", lambda *_: make_position_biased_server()
+    )
+    output_dir = tmp_path / "out"
+    choice_diagnostic.main(
+        [
+            "--samples", str(samples_path),
+            "--seeds", "0",
+            "--conditions", "none",
+            "--num-candidates", "4",
+            "--permutations", "2",
+            "--output-dir", str(output_dir),
+        ]
+    )  # fmt: skip
+    out = capsys.readouterr().out
+    assert "不合格" in out
+    payload = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    assert payload["count_questions"] == 12
+    assert payload["passed"] is False
+    items = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
+    records = (output_dir / "records.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(items) == len(records) == 12 * 3
+    first_meta = json.loads(items[0])["meta"]
+    assert first_meta["base_id"] == "none-0-0"
+    assert first_meta["permutation_index"] == 0
+
+
+def test_main_with_permutations_refuses_existing_output_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """保存先が既に存在する場合に、推論せず終了することの確認。"""
+    samples_path = tmp_path / "samples.jsonl"
+    _write_samples(samples_path)
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    with pytest.raises(SystemExit):
+        choice_diagnostic.main(
+            ["--samples", str(samples_path), "--permutations", "1",
+             "--output-dir", str(output_dir)]
+        )  # fmt: skip

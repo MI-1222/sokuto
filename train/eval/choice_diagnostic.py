@@ -16,6 +16,9 @@ Banking77-ja の発話から、正解 1 件と不正解の候補を混ぜた Cho
 `half` の集計は、正解の説明文が空だった質問と、有った質問に分ける。
 空欄の候補は選ばれにくく、分けないと偏りが平均に埋もれるためである。
 
+候補の順序を入れ替える診断 (`--permutations`) は、同じ質問の候補を並べ替え、
+候補ごとの確率がどれだけ動くかを測る。説明文と識別子の対応は変えず、並びだけを変える。
+
 較正誤差は、`eval.metrics.adaptive_ece` の等頻度ビンで求める。
 等幅ビンで求めた過去の測定値とは、同じ入力でも値が一致しない。
 
@@ -24,6 +27,7 @@ Banking77-ja の発話から、正解 1 件と不正解の候補を混ぜた Cho
     target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
     uv run python -m eval.choice_diagnostic --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_diagnostic
     uv run python -m eval.choice_diagnostic --candidate-counts 8 16 32 --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_candidate_counts
+    uv run python -m eval.choice_diagnostic --permutations 3 --conditions full none --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_permutation
     uv run python -m eval.choice_diagnostic --key-styles snake_case camel_case ja_short abbrev sequential --conditions none half --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_key_styles
     ```
 """
@@ -33,6 +37,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import math
 import random
 import string
 import sys
@@ -78,6 +83,12 @@ SYMBOLS: tuple[str, ...] = (*string.ascii_uppercase, *(f"A{c}" for c in "ABCDEF"
 
 SWEEP_CANDIDATE_COUNTS: tuple[int, ...] = (8, 16, 32)
 """候補数 K を変えた評価で使う候補数。`SYMBOLS` の個数以下にする。"""
+
+PERMUTATION_TOLERANCE = 0.0065
+"""候補の順序を入れ替えたときの、確率の変動の平均の許容値 (確率の差の絶対値で 0.65%)。"""
+
+DEFAULT_NUM_PERMUTATIONS = 3
+"""元の並びに加えて試す、入れ替えた並びの数の既定値。"""
 
 
 @dataclass(frozen=True)
@@ -577,6 +588,196 @@ def group_by_candidate_count(
     return dict(sorted(grouped.items()))
 
 
+@dataclass(frozen=True)
+class PermutationSummary:
+    """候補の順序を入れ替えたときの確率の変動の集計結果。
+
+    変動は、同じ候補について、元の並びの確率と入れ替えた並びの確率の差の絶対値である。
+    入れ替えた並び同士は比べない。
+
+    Attributes:
+        count_questions (int): 集計に使った質問数 (元の並びと、入れ替えた並びがすべて成功した質問)。
+        failed_questions (int): 推論の失敗または記録の不足で、集計から外した質問数。
+        tolerance (float): 許容する変動。
+        mean_delta (float): 全質問、全候補、全入れ替えにわたる変動の平均。合否の判定に使う。
+        max_delta (float): 変動の最大。
+        within_threshold_rate (float): 質問内の変動の最大が許容値以下だった質問の割合。
+        argmax_flip_rate (float): 並びによって選んだ候補が変わった質問の割合。
+        accuracy_range (float): 並びの種類ごとの正解率の、最大と最小の差。
+        passed (bool): 変動の平均が許容値以下か。
+    """
+
+    count_questions: int
+    failed_questions: int
+    tolerance: float
+    mean_delta: float
+    max_delta: float
+    within_threshold_rate: float
+    argmax_flip_rate: float
+    accuracy_range: float
+    passed: bool
+
+
+def build_permutation_items(
+    items: Sequence[EvalItem], num_permutations: int = DEFAULT_NUM_PERMUTATIONS
+) -> list[EvalItem]:
+    """質問ごとに、候補の並びだけを変えた質問を作る。
+
+    説明文と識別子の対応、State、正解は変えない。
+    並びは `item_id` から決まり、同じ入力なら同じ並びになる。
+    作る並びは互いに異なり、元の並びとも異なる。
+
+    Args:
+        items (Sequence[EvalItem]): 元の質問。`question["criteria"]` に 2 候補以上を持つ。
+        num_permutations (int): 質問ごとに作る並びの数。1 以上。
+
+    Returns:
+        list[EvalItem]: 入れ替えた質問。`item_id` は `perm<番号>-<元の item_id>` で、番号は 1 から始まる。
+            `meta` には元の `meta` に加えて `base_id` (元の `item_id`) と `permutation_index` を入れる。
+
+    Raises:
+        ValueError: `num_permutations` が 1 未満、候補が 2 件未満、作れる並びの数を超える、
+            または元の質問の `item_id` が重複している場合。
+    """
+    if num_permutations < 1:
+        raise ValueError(
+            f"num_permutations は 1 以上にする必要があります: {num_permutations}。"
+        )
+    duplicated = [
+        i for i, n in Counter(item.item_id for item in items).items() if n > 1
+    ]
+    if duplicated:
+        raise ValueError(f"元の質問の item_id が重複しています: {duplicated}。")
+    permuted: list[EvalItem] = []
+    for item in items:
+        criteria: dict[str, Any] = item.question["criteria"]
+        keys = list(criteria)
+        if len(keys) < 2:
+            raise ValueError(
+                f"候補が 2 件未満の質問は並べ替えられません: {item.item_id}。"
+            )
+        if math.factorial(len(keys)) - 1 < num_permutations:
+            raise ValueError(
+                f"{len(keys)} 候補では、元と異なる並びを {num_permutations} 通りは作れず並べ替えられません: "
+                f"{item.item_id}。"
+            )
+        rng = random.Random(f"permutation-{item.item_id}")
+        seen = {tuple(keys)}
+        orders: list[list[str]] = []
+        while len(orders) < num_permutations:
+            order = list(keys)
+            rng.shuffle(order)
+            if tuple(order) in seen:
+                continue
+            seen.add(tuple(order))
+            orders.append(order)
+        for number, order in enumerate(orders, start=1):
+            permuted.append(
+                EvalItem(
+                    item_id=f"perm{number}-{item.item_id}",
+                    state=item.state,
+                    question={
+                        **item.question,
+                        "criteria": {key: criteria[key] for key in order},
+                    },
+                    label=item.label,
+                    meta={
+                        **item.meta,
+                        "base_id": item.item_id,
+                        "permutation_index": number,
+                    },
+                )
+            )
+    return permuted
+
+
+def summarize_permutation(
+    records: Sequence[dict[str, Any]], tolerance: float = PERMUTATION_TOLERANCE
+) -> PermutationSummary:
+    """元の並びと入れ替えた並びの記録を、質問ごとに突き合わせて集計する。
+
+    Args:
+        records (Sequence[dict[str, Any]]): `meta["base_id"]` と `meta["permutation_index"]` を持つ記録。
+            元の並びの記録は、`permutation_index` を 0 とする。
+        tolerance (float): 許容する変動。
+
+    Returns:
+        PermutationSummary: 集計結果。元の並びと入れ替えた並びの記録が揃わない質問、
+            または推論に失敗した記録を含む質問は、集計から外して `failed_questions` に数える。
+
+    Raises:
+        ValueError: 集計できる質問が 1 件も無い場合、並べ替えの情報 (`base_id`、`permutation_index`) が無い記録がある場合、
+            同じ質問に元の並びの記録が複数ある場合、または同じ質問の記録の間で候補の集合が一致しない場合。
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        meta = record.get("meta") or {}
+        if "base_id" not in meta or "permutation_index" not in meta:
+            raise ValueError(
+                "記録に meta['base_id'] と meta['permutation_index'] がありません。"
+            )
+        groups.setdefault(meta["base_id"], []).append(record)
+
+    deltas: list[float] = []
+    question_max_deltas: list[float] = []
+    flips: list[bool] = []
+    outcomes_by_index: dict[int, list[bool]] = {}
+    failed = 0
+    for base_id, group in groups.items():
+        originals = [r for r in group if r["meta"]["permutation_index"] == 0]
+        if len(originals) > 1:
+            raise ValueError(f"質問 {base_id} に元の並びの記録が複数あります。")
+        original = originals[0] if originals else None
+        if (
+            original is None
+            or len(group) < 2
+            or any(r["status"] != "ok" for r in group)
+        ):
+            failed += 1
+            continue
+        original_probabilities = dict(
+            zip(original["candidates"], original["probabilities"], strict=True)
+        )
+        question_deltas: list[float] = []
+        for record in group:
+            if set(record["candidates"]) != set(original_probabilities):
+                raise ValueError(
+                    f"質問 {base_id} の記録の間で候補の集合が一致しません。"
+                )
+            if record is original:
+                continue
+            question_deltas.extend(
+                abs(probability - original_probabilities[name])
+                for name, probability in zip(
+                    record["candidates"], record["probabilities"], strict=True
+                )
+            )
+        deltas.extend(question_deltas)
+        question_max_deltas.append(max(question_deltas))
+        flips.append(len({r["selected"] for r in group}) > 1)
+        for record in group:
+            outcomes_by_index.setdefault(
+                record["meta"]["permutation_index"], []
+            ).append(record["selected"] == record["label"])
+
+    if not question_max_deltas:
+        raise ValueError("並べ替えの比較ができる質問がありません。")
+    accuracies = [sum(v) / len(v) for v in outcomes_by_index.values()]
+    count = len(question_max_deltas)
+    mean_delta = sum(deltas) / len(deltas)
+    return PermutationSummary(
+        count_questions=count,
+        failed_questions=failed,
+        tolerance=tolerance,
+        mean_delta=mean_delta,
+        max_delta=max(question_max_deltas),
+        within_threshold_rate=sum(d <= tolerance for d in question_max_deltas) / count,
+        argmax_flip_rate=sum(flips) / count,
+        accuracy_range=max(accuracies) - min(accuracies),
+        passed=mean_delta <= tolerance,
+    )
+
+
 def _collect_with_progress(
     query: QueryFn, items: Sequence[EvalItem]
 ) -> list[dict[str, Any]]:
@@ -659,6 +860,70 @@ def run_key_style_diagnostic(
     return items, records, summarize_by_key_style(records)
 
 
+def run_permutation_diagnostic(
+    query: QueryFn,
+    samples: Sequence[Mapping[str, Any]],
+    descriptions: Mapping[str, str],
+    seeds: Sequence[int] = DEFAULT_SEEDS,
+    conditions: Sequence[str] = CONDITIONS,
+    num_candidates: int | Sequence[int] = DEFAULT_NUM_CANDIDATES,
+    num_permutations: int = DEFAULT_NUM_PERMUTATIONS,
+    *,
+    key_styles: Sequence[str] | None = None,
+    tolerance: float = PERMUTATION_TOLERANCE,
+) -> tuple[list[EvalItem], list[dict[str, Any]], PermutationSummary]:
+    """元の並びと入れ替えた並びの質問を作り、推論して、確率の変動を集計する。
+
+    Args:
+        query (QueryFn): 推論呼び出し関数。
+        samples (Sequence[Mapping[str, Any]]): 発話。
+        descriptions (Mapping[str, str]): 意図名から説明文への対応。
+        seeds (Sequence[int]): 候補の選び方を変えるシード。
+        conditions (Sequence[str]): 測る条件。
+        num_candidates (int | Sequence[int]): 候補数 (正解を含む)。
+        num_permutations (int): 質問ごとに試す、入れ替えた並びの数。
+        key_styles (Sequence[str] | None): 評価する識別子形式の並び。
+        tolerance (float): 許容する変動。
+
+    Returns:
+        tuple: 評価項目 (元の並びと入れ替えた並び)、記録、集計。
+    """
+    base_items = [
+        replace(
+            item, meta={**item.meta, "base_id": item.item_id, "permutation_index": 0}
+        )
+        for item in build_diagnostic_items(
+            samples,
+            descriptions,
+            seeds,
+            conditions,
+            num_candidates,
+            key_styles=key_styles,
+        )
+    ]
+    items = [*base_items, *build_permutation_items(base_items, num_permutations)]
+    records = _collect_with_progress(query, items)
+    return items, records, summarize_permutation(records, tolerance)
+
+
+def format_permutation_summary(summary: PermutationSummary) -> str:
+    """順序入れ替えの集計結果を、項目ごとの行に整形する。"""
+    verdict = "合格" if summary.passed else "不合格"
+    return "\n".join(
+        [
+            f"質問数 {summary.count_questions} (集計から外した質問 {summary.failed_questions})",
+            (
+                f"確率の変動の平均 {summary.mean_delta * 100:.3f}%"
+                f" (許容 {summary.tolerance * 100:.2f}%: {verdict})、"
+                f"最大 {summary.max_delta * 100:.3f}%"
+            ),
+            f"変動の最大が許容内の質問の割合 {_format_rate(summary.within_threshold_rate)}",
+            f"選んだ候補が変わった質問の割合 {_format_rate(summary.argmax_flip_rate)}",
+            f"並びごとの正解率の差 {summary.accuracy_range * 100:.2f}pt",
+        ]
+    )
+
+
 def format_key_style_summaries(
     summaries_by_style: Mapping[str, Mapping[str, ConditionSummary]],
 ) -> str:
@@ -721,6 +986,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help="候補数 K を変えて評価する (例: 8 16 32)。指定時は --num-candidates を無視する。",
     )
+    parser.add_argument(
+        "--permutations",
+        type=int,
+        default=None,
+        help="候補の順序を入れ替えた並びの数。指定時は、元の並びと比べた確率の変動を測る。",
+    )
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC)
     parser.add_argument(
         "--output-dir",
@@ -747,6 +1018,34 @@ def _summarize_for_report(
     }
 
 
+def _save_outputs(
+    output_dir: Path,
+    items: Sequence[EvalItem],
+    records: Sequence[dict[str, Any]],
+    summary_payload: Mapping[str, Any],
+) -> None:
+    """評価項目 (items.jsonl)、記録 (records.jsonl)、集計 (summary.json) を保存する。"""
+    output_dir.mkdir(parents=True)
+    write_jsonl(
+        output_dir / "items.jsonl",
+        (
+            {
+                "id": item.item_id,
+                "state": item.state,
+                "question": item.question,
+                "label": item.label,
+                "meta": item.meta,
+            }
+            for item in items
+        ),
+    )
+    write_jsonl(output_dir / "records.jsonl", records)
+    (output_dir / "summary.json").write_text(
+        json.dumps(summary_payload, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """評価を実行し、条件ごとの集計を表示する。"""
     args = parse_args(argv)
@@ -754,6 +1053,23 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(f"保存先が既に存在します: {args.output_dir}。")
     samples, descriptions = load_samples(args.samples)
     query = http_query_fn(args.base_url, args.timeout)
+    if args.permutations is not None:
+        items, records, permutation_summary = run_permutation_diagnostic(
+            query,
+            samples,
+            descriptions,
+            args.seeds,
+            args.conditions,
+            args.num_candidates
+            if args.candidate_counts is None
+            else args.candidate_counts,
+            args.permutations,
+            key_styles=args.key_styles,
+        )
+        print(format_permutation_summary(permutation_summary))
+        if args.output_dir is not None:
+            _save_outputs(args.output_dir, items, records, asdict(permutation_summary))
+        return
     items = build_diagnostic_items(
         samples,
         descriptions,
@@ -763,22 +1079,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         key_styles=args.key_styles,
     )
     records = _collect_with_progress(query, items)
-    if args.output_dir is not None:
-        args.output_dir.mkdir(parents=True)
-        write_jsonl(
-            args.output_dir / "items.jsonl",
-            (
-                {
-                    "id": item.item_id,
-                    "state": item.state,
-                    "question": item.question,
-                    "label": item.label,
-                    "meta": item.meta,
-                }
-                for item in items
-            ),
-        )
-        write_jsonl(args.output_dir / "records.jsonl", records)
     if args.candidate_counts is None:
         text, summary_payload = _summarize_for_report(records, args.key_styles)
         print(text)
@@ -791,10 +1091,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             summary_payload[f"K={count}"] = payload
         print("\n\n".join(sections))
     if args.output_dir is not None:
-        (args.output_dir / "summary.json").write_text(
-            json.dumps(summary_payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        _save_outputs(args.output_dir, items, records, summary_payload)
 
 
 if __name__ == "__main__":

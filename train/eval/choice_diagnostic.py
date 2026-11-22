@@ -23,6 +23,7 @@ Banking77-ja の発話から、正解 1 件と不正解の候補を混ぜた Cho
     ```bash
     target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
     uv run python -m eval.choice_diagnostic --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_diagnostic
+    uv run python -m eval.choice_diagnostic --candidate-counts 8 16 32 --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_candidate_counts
     uv run python -m eval.choice_diagnostic --key-styles snake_case camel_case ja_short abbrev sequential --conditions none half --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_key_styles
     ```
 """
@@ -30,8 +31,10 @@ Banking77-ja の発話から、正解 1 件と不正解の候補を混ぜた Cho
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import random
+import string
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -70,8 +73,11 @@ DEFAULT_SAMPLES_PATH = Path("data/benchmarks/banking77_ja_test.jsonl")
 INSTRUCTIONS = "顧客の問い合わせの意図を分類してください。"
 """全条件で共通の質問文。"""
 
-SYMBOLS: tuple[str, ...] = tuple("ABCDEFGH")
-"""記号の識別子。候補の並びの先頭から順に割り当てる。"""
+SYMBOLS: tuple[str, ...] = (*string.ascii_uppercase, *(f"A{c}" for c in "ABCDEF"))
+"""記号の識別子 (`A` から `Z`、続けて `AA` から `AF` の 32 個)。候補の並びの先頭から順に割り当てる。"""
+
+SWEEP_CANDIDATE_COUNTS: tuple[int, ...] = (8, 16, 32)
+"""候補数 K を変えた評価で使う候補数。`SYMBOLS` の個数以下にする。"""
 
 
 @dataclass(frozen=True)
@@ -321,7 +327,7 @@ def build_diagnostic_items(
     descriptions: Mapping[str, str],
     seeds: Sequence[int] = DEFAULT_SEEDS,
     conditions: Sequence[str] = CONDITIONS,
-    num_candidates: int = DEFAULT_NUM_CANDIDATES,
+    num_candidates: int | Sequence[int] = DEFAULT_NUM_CANDIDATES,
     *,
     key_styles: Sequence[str] | None = None,
     key_maps: Mapping[str, Mapping[str, str]] | None = None,
@@ -330,7 +336,8 @@ def build_diagnostic_items(
 
     識別子は `key_styles` と `key_maps` が共に未指定のとき `<条件>-<シード>-<発話の添字>`、
     指定されたときは `<識別子形式>-<条件>-<シード>-<発話の添字>` とし、`label` に正解の識別子を入れる。
-    `meta` には `condition`、`key_style`、`seed`、`sample_id`、`domain` を入れ、
+    `num_candidates` に整数の並びを渡したときは、識別子の先頭に `k<候補数>-` を付ける。
+    `meta` には `condition`、`key_style`、`seed`、`sample_id`、`domain`、`num_candidates` を入れ、
     `half` では `gold_empty` も入れる。
 
     Args:
@@ -338,17 +345,19 @@ def build_diagnostic_items(
         descriptions (Mapping[str, str]): 意図名から説明文への対応。
         seeds (Sequence[int]): 候補の選び方を変えるシード。
         conditions (Sequence[str]): 作る条件。
-        num_candidates (int): 候補数 (正解を含む)。
+        num_candidates (int | Sequence[int]): 候補数 K (正解を含む)。
+            並びを渡すと、候補数ごとに同じ発話・シード・条件の項目を作る。
         key_styles (Sequence[str] | None): 評価する識別子形式の並び。
             省略時 (`None`) は `key_maps` のキー、または `DEFAULT_KEY_STYLE` のみを使う。
         key_maps (Mapping[str, Mapping[str, str]] | None): 識別子形式ごとの意図名対応表。
             指定しない形式は Banking77-ja の既定辞書から解決する。
 
     Returns:
-        list[EvalItem]: 識別子形式、シード、発話、条件の順に並んだ評価項目。
+        list[EvalItem]: 候補数、識別子形式、シード、発話、条件の順に並んだ評価項目。
 
     Raises:
-        ValueError: 条件や識別子形式が未知・空・重複の場合、または候補や対応表が不正な場合。
+        ValueError: 条件や識別子形式が未知・空・重複の場合、候補数の並びが空・重複の場合、
+            または候補や対応表が不正な場合。
     """
     unknown = [c for c in conditions if c not in CONDITIONS]
     if unknown:
@@ -356,14 +365,22 @@ def build_diagnostic_items(
     resolved_styles, resolved_maps, include_style_in_id = _resolve_key_maps(
         descriptions, key_styles, key_maps
     )
+    include_count_in_id = not isinstance(num_candidates, int)
+    counts = (
+        [num_candidates] if isinstance(num_candidates, int) else list(num_candidates)
+    )
+    if not counts:
+        raise ValueError("num_candidates の並びが空です。")
+    if len(set(counts)) != len(counts):
+        raise ValueError("num_candidates の並びに重複があります。")
     items: list[EvalItem] = []
-    for key_style in resolved_styles:
+    for count, key_style in itertools.product(counts, resolved_styles):
         key_map = resolved_maps[key_style]
         for seed in seeds:
             for index, sample in enumerate(samples):
                 rng = random.Random(f"{seed}-{index}")
                 candidates = build_candidates(
-                    sample["target"], descriptions, rng, num_candidates
+                    sample["target"], descriptions, rng, count
                 )
                 for condition in conditions:
                     condition_rng = random.Random(f"{seed}-{index}-{condition}")
@@ -381,6 +398,7 @@ def build_diagnostic_items(
                         "seed": seed,
                         "sample_id": sample["sample_id"],
                         "domain": "banking77",
+                        "num_candidates": count,
                     }
                     if question.gold_empty is not None:
                         meta["gold_empty"] = question.gold_empty
@@ -389,6 +407,8 @@ def build_diagnostic_items(
                         if include_style_in_id
                         else f"{condition}-{seed}-{index}"
                     )
+                    if include_count_in_id:
+                        item_id = f"k{count}-{item_id}"
                     items.append(
                         EvalItem(
                             item_id=item_id,
@@ -476,8 +496,23 @@ def summarize_records(
             記録の無い条件は含めない。
 
     Raises:
-        ValueError: 複数の `key_style` が混在している場合。
+        ValueError: 複数の `key_style` または候補数が混在している場合、または
+            候補数を持つ記録と持たない記録が混在している場合。
     """
+    counts = {
+        r["meta"]["num_candidates"]
+        for r in records
+        if r.get("meta") and "num_candidates" in r["meta"]
+    }
+    has_count = sum(
+        1 for r in records if r.get("meta") and "num_candidates" in r["meta"]
+    )
+    if counts and has_count != len(records):
+        raise ValueError("候補数を持つ記録と持たない記録が混在しています。")
+    if len(counts) > 1:
+        raise ValueError(
+            "複数の候補数が混在しています。group_by_candidate_count を使用してください。"
+        )
     styles = {
         r["meta"]["key_style"]
         for r in records
@@ -517,6 +552,29 @@ def summarize_by_key_style(
     ordered_styles = [style for style in KEY_STYLES if style in grouped]
     ordered_styles.extend(style for style in grouped if style not in KEY_STYLES)
     return {style: summarize_records(grouped[style]) for style in ordered_styles}
+
+
+def group_by_candidate_count(
+    records: Sequence[dict[str, Any]],
+) -> dict[int, list[dict[str, Any]]]:
+    """記録を候補数 K ごとに分ける。集計は、分けた記録ごとに行う。
+
+    Args:
+        records (Sequence[dict[str, Any]]): `meta["num_candidates"]` を持つ記録。
+
+    Returns:
+        dict[int, list[dict[str, Any]]]: 候補数から記録への対応。候補数の昇順に並べる。
+
+    Raises:
+        ValueError: `meta["num_candidates"]` が無い記録がある場合。
+    """
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for record in records:
+        meta = record.get("meta") or {}
+        if "num_candidates" not in meta:
+            raise ValueError("記録に meta['num_candidates'] がありません。")
+        grouped.setdefault(meta["num_candidates"], []).append(record)
+    return dict(sorted(grouped.items()))
 
 
 def _collect_with_progress(
@@ -656,6 +714,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="並列キーセットの識別子形式。省略時は基準の snake_case のみを評価する。",
     )
     parser.add_argument("--num-candidates", type=int, default=DEFAULT_NUM_CANDIDATES)
+    parser.add_argument(
+        "--candidate-counts",
+        type=int,
+        nargs="+",
+        default=None,
+        help="候補数 K を変えて評価する (例: 8 16 32)。指定時は --num-candidates を無視する。",
+    )
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC)
     parser.add_argument(
         "--output-dir",
@@ -664,6 +729,22 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="評価項目 (items.jsonl)、記録 (records.jsonl)、集計 (summary.json) の保存先。省略時は保存しない。",
     )
     return parser.parse_args(argv)
+
+
+def _summarize_for_report(
+    records: Sequence[dict[str, Any]], key_styles: Sequence[str] | None
+) -> tuple[str, dict[str, Any]]:
+    """記録を集計し、表示用の文字列と `summary.json` 用の辞書を返す。"""
+    if key_styles is None:
+        summaries = summarize_records(records)
+        return format_summaries(summaries), {
+            name: asdict(s) for name, s in summaries.items()
+        }
+    summaries_by_style = summarize_by_key_style(records)
+    return format_key_style_summaries(summaries_by_style), {
+        style: {name: asdict(s) for name, s in summaries.items()}
+        for style, summaries in summaries_by_style.items()
+    }
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -678,7 +759,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         descriptions,
         args.seeds,
         args.conditions,
-        args.num_candidates,
+        args.num_candidates if args.candidate_counts is None else args.candidate_counts,
         key_styles=args.key_styles,
     )
     records = _collect_with_progress(query, items)
@@ -698,19 +779,17 @@ def main(argv: Sequence[str] | None = None) -> None:
             ),
         )
         write_jsonl(args.output_dir / "records.jsonl", records)
-    if args.key_styles is None:
-        summaries = summarize_records(records)
-        print(format_summaries(summaries))
-        summary_payload: dict[str, Any] = {
-            name: asdict(s) for name, s in summaries.items()
-        }
+    if args.candidate_counts is None:
+        text, summary_payload = _summarize_for_report(records, args.key_styles)
+        print(text)
     else:
-        summaries_by_style = summarize_by_key_style(records)
-        print(format_key_style_summaries(summaries_by_style))
-        summary_payload = {
-            style: {name: asdict(s) for name, s in summaries.items()}
-            for style, summaries in summaries_by_style.items()
-        }
+        sections: list[str] = []
+        summary_payload = {}
+        for count, group in group_by_candidate_count(records).items():
+            text, payload = _summarize_for_report(group, args.key_styles)
+            sections.append(f"[K={count}]\n{text}")
+            summary_payload[f"K={count}"] = payload
+        print("\n\n".join(sections))
     if args.output_dir is not None:
         (args.output_dir / "summary.json").write_text(
             json.dumps(summary_payload, ensure_ascii=False, indent=2),

@@ -3,19 +3,24 @@
 サーバーを起動せず、質問の組み立てと、疑似の推論呼び出し関数を通した集計を検証する。
 """
 
+import json
 import random
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from eval import choice_diagnostic
 from eval.choice_diagnostic import (
     CONDITIONS,
+    SWEEP_CANDIDATE_COUNTS,
     SYMBOLS,
     build_candidates,
     build_condition_question,
     build_diagnostic_items,
     format_key_style_summaries,
     format_summaries,
+    group_by_candidate_count,
     load_samples,
     parse_args,
     run_diagnostic,
@@ -24,7 +29,8 @@ from eval.choice_diagnostic import (
     summarize_condition,
     summarize_records,
 )
-from eval.choice_keysets import KEY_STYLES
+from eval.choice_keysets import BANKING77_INTENTS, KEY_STYLES
+from eval.collect_model_outputs import collect_outputs
 
 DESCRIPTIONS = {f"intent_{i}": f"説明文 {i}。" for i in range(12)}
 SAMPLES = [
@@ -110,7 +116,7 @@ def test_half_condition_empties_exactly_half(gold: str) -> None:
 def test_symbol_full_maps_symbols_in_candidate_order() -> None:
     """`symbol_full` で記号が候補の順に付き、正解の記号が正解の説明文を指すことの確認。"""
     question = make_question("symbol_full", "intent_2")
-    assert list(question.criteria) == list(SYMBOLS)
+    assert list(question.criteria) == list(SYMBOLS[:8])
     assert question.gold == SYMBOLS[2]
     assert question.criteria[question.gold] == DESCRIPTIONS["intent_2"]
 
@@ -118,7 +124,7 @@ def test_symbol_full_maps_symbols_in_candidate_order() -> None:
 def test_symbol_none_has_only_symbols_and_empty_descriptions() -> None:
     """`symbol_none` で識別子が記号だけ、説明文がすべて空になることの確認。"""
     question = make_question("symbol_none", "intent_5")
-    assert list(question.criteria) == list(SYMBOLS)
+    assert list(question.criteria) == list(SYMBOLS[:8])
     assert all(v is None for v in question.criteria.values())
     assert question.gold == SYMBOLS[5]
 
@@ -137,10 +143,11 @@ def test_condition_question_rejects_gold_outside_candidates() -> None:
 
 def test_symbol_condition_rejects_too_many_candidates() -> None:
     """記号の条件で候補数が記号の数を超えると ValueError になることの確認。"""
-    candidates = [f"intent_{i}" for i in range(9)]
+    descriptions = {f"intent_{i}": f"説明文 {i}。" for i in range(40)}
+    candidates = [f"intent_{i}" for i in range(len(SYMBOLS) + 1)]
     with pytest.raises(ValueError, match="記号"):
         build_condition_question(
-            "symbol_full", candidates, "intent_0", DESCRIPTIONS, random.Random(0)
+            "symbol_full", candidates, "intent_0", descriptions, random.Random(0)
         )
 
 
@@ -532,8 +539,6 @@ def test_parse_args_accepts_key_styles() -> None:
 
 def test_banking77_benchmark_builds_all_five_key_styles() -> None:
     """実データの Banking77-ja 154 発話から 5 種類の並列キーセットで全質問が作れることの確認。"""
-    from pathlib import Path
-
     benchmark_path = (
         Path(__file__).resolve().parent.parent
         / "data"
@@ -550,3 +555,277 @@ def test_banking77_benchmark_builds_all_five_key_styles() -> None:
     )
     assert len(items) == len(KEY_STYLES) * len(samples) * 2
     assert len({item.item_id for item in items}) == len(items)
+
+
+def test_symbols_cover_thirty_two_unique_identifiers() -> None:
+    """記号の識別子が重複なく 32 個あることの確認。"""
+    assert len(SYMBOLS) == 32
+    assert len(set(SYMBOLS)) == 32
+    assert SYMBOLS[:3] == ("A", "B", "C")
+
+
+def test_build_condition_question_assigns_symbols_up_to_thirty_two_candidates() -> None:
+    """候補数 32 でも記号の条件が質問を作れることの確認。"""
+    descriptions = {f"intent_{i}": f"説明文 {i}。" for i in range(40)}
+    candidates = [f"intent_{i}" for i in range(32)]
+    question = build_condition_question(
+        "symbol_none", candidates, "intent_9", descriptions, random.Random(0)
+    )
+    assert list(question.criteria) == list(SYMBOLS)
+    assert question.gold == SYMBOLS[9]
+
+
+def test_build_items_sweeps_candidate_counts_with_prefixed_ids() -> None:
+    """候補数の並びで、候補数ごとの項目が作られ、識別子と meta に候補数が入ることの確認。"""
+    descriptions = {f"intent_{i}": f"説明文 {i}。" for i in range(40)}
+    samples = [{"sample_id": "s0", "state": "発話。", "target": "intent_0"}]
+    items = build_diagnostic_items(
+        samples,
+        descriptions,
+        seeds=[0],
+        conditions=["full"],
+        num_candidates=[8, 16, 32],
+    )
+    assert [item.item_id for item in items] == [
+        "k8-full-0-0",
+        "k16-full-0-0",
+        "k32-full-0-0",
+    ]
+    assert [len(item.question["criteria"]) for item in items] == [8, 16, 32]
+    assert [item.meta["num_candidates"] for item in items] == [8, 16, 32]
+
+
+def test_build_items_keeps_ids_for_single_candidate_count() -> None:
+    """候補数を整数で渡したときは、識別子の形式が従来のままであることの確認。"""
+    items = build_diagnostic_items(
+        SAMPLES, DESCRIPTIONS, seeds=[0], conditions=["full"], num_candidates=4
+    )
+    assert items[0].item_id == "full-0-0"
+    assert items[0].meta["num_candidates"] == 4
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        pytest.param([], "空", id="empty"),
+        pytest.param([8, 8], "重複", id="duplicated"),
+    ],
+)
+def test_build_items_rejects_invalid_candidate_counts(
+    counts: list[int], expected: str
+) -> None:
+    """候補数の並びが空または重複のとき失敗することの確認。"""
+    with pytest.raises(ValueError, match=expected):
+        build_diagnostic_items(SAMPLES, DESCRIPTIONS, num_candidates=counts)
+
+
+def test_group_by_candidate_count_sorts_and_summarize_rejects_mixed() -> None:
+    """記録が候補数ごとに昇順で分かれ、混在のまま集計すると失敗することの確認。"""
+
+    def record(k: int) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "selected": "a",
+            "label": "a",
+            "probabilities": [0.9, 0.1],
+            "route": "accept",
+            "meta": {"condition": "full", "num_candidates": k},
+        }
+
+    records = [record(16), record(8), record(16)]
+    grouped = group_by_candidate_count(records)
+    assert list(grouped) == [8, 16]
+    assert [len(v) for v in grouped.values()] == [1, 2]
+    with pytest.raises(ValueError, match="候補数"):
+        summarize_records(records)
+    assert summarize_records(grouped[16])["full"].count == 2
+
+
+def test_group_by_candidate_count_rejects_record_without_count() -> None:
+    """候補数の無い記録があると失敗することの確認。"""
+    with pytest.raises(ValueError, match="num_candidates"):
+        group_by_candidate_count([{"meta": {}}])
+
+
+def test_parse_args_accepts_candidate_counts() -> None:
+    """`--candidate-counts` が整数の並びとして読まれることの確認。"""
+    args = parse_args(["--candidate-counts", "8", "16", "32"])
+    assert args.candidate_counts == [8, 16, 32]
+    assert parse_args([]).candidate_counts is None
+
+
+def test_build_items_with_single_element_sequence_adds_prefix() -> None:
+    """要素数 1 の並びでも `k<K>-` の接頭辞が付くことの確認。"""
+    items = build_diagnostic_items(
+        SAMPLES, DESCRIPTIONS, seeds=[0], conditions=["full"], num_candidates=[8]
+    )
+    assert items[0].item_id == "k8-full-0-0"
+
+
+def test_group_by_candidate_count_returns_empty_for_no_records() -> None:
+    """記録が無いとき、空の対応が返ることの確認。"""
+    assert group_by_candidate_count([]) == {}
+
+
+def test_summarize_records_rejects_mixed_presence_of_candidate_count() -> None:
+    """候補数を持つ記録と持たない記録が混在すると失敗することの確認。"""
+    base = {
+        "status": "ok",
+        "selected": "a",
+        "label": "a",
+        "probabilities": [0.9, 0.1],
+        "route": "accept",
+    }
+    records = [
+        {**base, "meta": {"condition": "full", "num_candidates": 8}},
+        {**base, "meta": {"condition": "full"}},
+    ]
+    with pytest.raises(ValueError, match="混在"):
+        summarize_records(records)
+
+
+def test_summarize_by_key_style_rejects_mixed_candidate_counts() -> None:
+    """K が混在した記録を識別子形式別に集計すると失敗することの確認。"""
+    items = build_diagnostic_items(
+        SAMPLES[:1],
+        DESCRIPTIONS,
+        seeds=[0],
+        conditions=["none"],
+        num_candidates=[4, 8],
+        key_styles=["snake_case"],
+    )
+    assert [item.item_id for item in items] == [
+        "k4-snake_case-none-0-0",
+        "k8-snake_case-none-0-0",
+    ]
+    records = list(collect_outputs(make_server(), items, batch_size=1))
+    with pytest.raises(ValueError, match="候補数"):
+        summarize_by_key_style(records)
+
+
+def _write_samples(path: Path) -> None:
+    """Banking77 の意図 12 件を 1 発話ずつ持つ疑似の発話の JSONL を書き出す。"""
+    rows = [
+        {
+            "sample_id": f"s{i}",
+            "state": f"発話 {i}。",
+            "target": intent,
+            "intent_description": f"説明文 {i}。",
+        }
+        for i, intent in enumerate(list(BANKING77_INTENTS)[:12])
+    ]
+    path.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_main_with_candidate_counts_prints_sections_and_writes_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`--candidate-counts` 指定で K ごとの節が表示され、`summary.json` が K 別になることの確認。"""
+    samples_path = tmp_path / "samples.jsonl"
+    _write_samples(samples_path)
+    monkeypatch.setattr(choice_diagnostic, "http_query_fn", lambda *_: make_server())
+    output_dir = tmp_path / "out"
+    choice_diagnostic.main(
+        [
+            "--samples", str(samples_path),
+            "--seeds", "0",
+            "--conditions", "none", "half",
+            "--candidate-counts", "4", "8",
+            "--output-dir", str(output_dir),
+        ]
+    )  # fmt: skip
+    out = capsys.readouterr().out
+    assert "[K=4]" in out
+    assert "[K=8]" in out
+    payload = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    assert list(payload) == ["K=4", "K=8"]
+    assert list(payload["K=4"]) == ["none", "half"]
+    assert payload["K=8"]["none"]["count"] == 12
+    lines = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 12 * 2 * 2
+
+
+def test_main_with_candidate_counts_and_key_styles_nests_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`--candidate-counts` と `--key-styles` の併用で、K、識別子形式、条件の順に入れ子になることの確認。"""
+    samples_path = tmp_path / "samples.jsonl"
+    _write_samples(samples_path)
+    monkeypatch.setattr(choice_diagnostic, "http_query_fn", lambda *_: make_server())
+    output_dir = tmp_path / "out"
+    choice_diagnostic.main(
+        [
+            "--samples", str(samples_path),
+            "--seeds", "0",
+            "--conditions", "none",
+            "--candidate-counts", "4", "8",
+            "--key-styles", "snake_case", "camel_case",
+            "--output-dir", str(output_dir),
+        ]
+    )  # fmt: skip
+    out = capsys.readouterr().out
+    assert "[K=4]" in out
+    assert "[camel_case]" in out
+    payload = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    assert list(payload) == ["K=4", "K=8"]
+    assert list(payload["K=8"]) == ["snake_case", "camel_case"]
+    assert list(payload["K=8"]["camel_case"]) == ["none"]
+    ids = [
+        json.loads(line)["id"]
+        for line in (output_dir / "items.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert "k4-snake_case-none-0-0" in ids
+    assert len(set(ids)) == len(ids) == 2 * 2 * 12
+
+
+def test_main_without_candidate_counts_keeps_flat_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--candidate-counts` を省略したとき、`summary.json` が従来どおり条件別の平坦な形であることの確認。"""
+    samples_path = tmp_path / "samples.jsonl"
+    _write_samples(samples_path)
+    monkeypatch.setattr(choice_diagnostic, "http_query_fn", lambda *_: make_server())
+    output_dir = tmp_path / "out"
+    choice_diagnostic.main(
+        [
+            "--samples", str(samples_path),
+            "--seeds", "0",
+            "--conditions", "none",
+            "--num-candidates", "4",
+            "--output-dir", str(output_dir),
+        ]
+    )  # fmt: skip
+    payload = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    assert list(payload) == ["none"]
+
+
+def test_banking77_benchmark_builds_all_conditions_for_sweep_candidate_counts() -> None:
+    """実データの Banking77-ja から、全条件で K=8、16、32 の質問が重複なく作れることの確認。"""
+    benchmark_path = (
+        Path(__file__).resolve().parent.parent
+        / "data"
+        / "benchmarks"
+        / "banking77_ja_test.jsonl"
+    )
+    samples, descriptions = load_samples(benchmark_path)
+    items = build_diagnostic_items(
+        samples,
+        descriptions,
+        seeds=[0],
+        conditions=CONDITIONS,
+        num_candidates=SWEEP_CANDIDATE_COUNTS,
+    )
+    assert len(items) == len(SWEEP_CANDIDATE_COUNTS) * len(samples) * len(CONDITIONS)
+    assert len({item.item_id for item in items}) == len(items)
+    for item in items:
+        assert len(item.question["criteria"]) == item.meta["num_candidates"]
+        assert item.label in item.question["criteria"]

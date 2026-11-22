@@ -12,21 +12,30 @@ import pytest
 
 from eval import noul_diagnostic
 from eval.noul_diagnostic import (
+    BLANK_INSTRUCTIONS,
+    PLACEHOLDER_STATE,
+    PROBE_QUESTION_ONLY,
+    PROBE_STATE_ONLY,
     SIDE_CHANGED,
     SIDE_NEGATED,
     SIDE_ORIGINAL,
+    SIGNIFICANCE_LEVEL,
     QuestionPair,
     StatePair,
+    build_partial_items,
     build_question_pair_items,
     build_state_pair_items,
+    format_partial_summary,
     format_question_pair_summary,
     format_state_pair_summary,
     load_question_pairs,
     load_state_pairs,
     parse_question_pairs,
     parse_state_pairs,
+    run_partial_diagnostic,
     run_question_pair_diagnostic,
     run_state_pair_diagnostic,
+    summarize_partial,
     summarize_question_pairs,
     summarize_state_pairs,
 )
@@ -1042,3 +1051,443 @@ def test_main_state_target_saves_items_records_and_summary(
     summary = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
     assert summary["all"]["count_pairs"] == len(pairs)
     assert summary["all"]["mean_margin"] == pytest.approx(0.9)
+
+
+def make_partial_record(
+    item_id: str,
+    probe: str,
+    probability: float,
+    label: bool,
+    domain: str = "d1",
+    status: str = "ok",
+) -> dict[str, Any]:
+    """部分入力のプローブの記録を作る。"""
+    record: dict[str, Any] = {
+        "id": item_id,
+        "status": status,
+        "type": "noul",
+        "label": label,
+        "meta": {
+            "probe": probe,
+            "domain": domain,
+            "pair_id": item_id,
+            "side": SIDE_ORIGINAL,
+        },
+    }
+    if status == "ok":
+        record["probability"] = probability
+    return record
+
+
+def make_partial_records(
+    probe: str,
+    probabilities: list[float],
+    labels: list[bool],
+    domain: str = "d1",
+) -> list[dict[str, Any]]:
+    """同じプローブの記録を、確率と正解の組ごとに作る。"""
+    return [
+        make_partial_record(
+            f"{probe}-{domain}-{index}", probe, probability, label, domain
+        )
+        for index, (probability, label) in enumerate(zip(probabilities, labels))
+    ]
+
+
+def test_build_partial_items_state_only_blanks_question() -> None:
+    """State だけのプローブで、質問が空になり、両側の State と正解が引き継がれることの確認。"""
+    pair = make_state_pair(label=True)
+    items = build_partial_items([pair], [])
+    assert [item.item_id for item in items] == [
+        "noul-partial-state_only-p1-original",
+        "noul-partial-state_only-p1-changed",
+    ]
+    assert [item.state for item in items] == [pair.state, pair.changed_state]
+    assert [item.label for item in items] == [True, False]
+    for item in items:
+        assert item.question == {"type": "noul", "instructions": BLANK_INSTRUCTIONS}
+    assert items[0].meta == {
+        "probe": PROBE_STATE_ONLY,
+        "domain": "d1",
+        "pair_id": "p1",
+        "side": SIDE_ORIGINAL,
+    }
+    assert items[1].meta["side"] == SIDE_CHANGED
+
+
+def test_build_partial_items_question_only_replaces_state() -> None:
+    """質問だけのプローブで、State がプレースホルダになり、両側の質問と正解が引き継がれることの確認。"""
+    pair = make_pair(label=False)
+    items = build_partial_items([], [pair])
+    assert [item.item_id for item in items] == [
+        "noul-partial-question_only-p1-original",
+        "noul-partial-question_only-p1-negated",
+    ]
+    assert [item.question["instructions"] for item in items] == [
+        pair.question,
+        pair.negated_question,
+    ]
+    assert [item.label for item in items] == [False, True]
+    for item in items:
+        assert item.state == PLACEHOLDER_STATE
+        assert item.question["type"] == "noul"
+    assert items[0].meta["probe"] == PROBE_QUESTION_ONLY
+    assert items[1].meta["side"] == SIDE_NEGATED
+
+
+def test_build_partial_items_orders_state_only_before_question_only() -> None:
+    """State だけの項目が先、質問だけの項目が後に並ぶことの確認。"""
+    items = build_partial_items(
+        [make_state_pair("s1"), make_state_pair("s2")],
+        [make_pair("q1")],
+    )
+    assert [item.meta["probe"] for item in items] == [
+        PROBE_STATE_ONLY,
+        PROBE_STATE_ONLY,
+        PROBE_STATE_ONLY,
+        PROBE_STATE_ONLY,
+        PROBE_QUESTION_ONLY,
+        PROBE_QUESTION_ONLY,
+    ]
+
+
+def test_build_partial_items_allows_same_pair_id_across_probes() -> None:
+    """State の対と質問の対で組の識別子が同じでも、項目の識別子は重複しないことの確認。"""
+    items = build_partial_items([make_state_pair("same")], [make_pair("same")])
+    ids = [item.item_id for item in items]
+    assert len(set(ids)) == len(ids) == 4
+
+
+def test_build_partial_items_empty_inputs_return_empty() -> None:
+    """どちらの組も無いとき、空の配列を返すことの確認。"""
+    assert build_partial_items([], []) == []
+
+
+@pytest.mark.parametrize(
+    ("state_pairs", "question_pairs"),
+    [
+        pytest.param([make_state_pair("a"), make_state_pair("a")], [], id="state"),
+        pytest.param([], [make_pair("a"), make_pair("a")], id="question"),
+    ],
+)
+def test_build_partial_items_rejects_duplicate_pair_ids(
+    state_pairs: list[StatePair], question_pairs: list[QuestionPair]
+) -> None:
+    """組の識別子が重複するとき、ValueError になることの確認。"""
+    with pytest.raises(ValueError, match="重複"):
+        build_partial_items(state_pairs, question_pairs)
+
+
+def test_summarize_partial_at_chance_is_consistent_with_chance() -> None:
+    """正解が真と偽で半々で、確率が常に同じ側のとき、正解率 0.5、p 値 1 で偶然と整合することの確認。"""
+    records = make_partial_records(
+        PROBE_STATE_ONLY, [0.1, 0.1, 0.1, 0.1], [True, False, True, False]
+    )
+    result = summarize_partial(records)[f"{PROBE_STATE_ONLY}/all"]
+    assert result.count == 4
+    assert result.failed == 0
+    assert result.accuracy == pytest.approx(0.5)
+    assert result.deviation == pytest.approx(0.0)
+    assert result.p_value == pytest.approx(1.0)
+    assert result.consistent_with_chance is True
+    assert result.positive_rate == pytest.approx(0.5)
+    assert result.predicted_true_rate == pytest.approx(0.0)
+    assert result.mean_probability == pytest.approx(0.1)
+
+
+def test_summarize_partial_perfect_accuracy_rejects_chance() -> None:
+    """片方の入力だけで 20 問全問正解のとき、偏差が +0.5 で偶然を棄却することの確認。"""
+    labels = [True, False] * 10
+    records = make_partial_records(
+        PROBE_STATE_ONLY, [0.9 if label else 0.1 for label in labels], labels
+    )
+    result = summarize_partial(records)[f"{PROBE_STATE_ONLY}/all"]
+    assert result.accuracy == pytest.approx(1.0)
+    assert result.deviation == pytest.approx(0.5)
+    assert result.p_value == pytest.approx(2 * 0.5**20)
+    assert result.consistent_with_chance is False
+    assert result.predicted_true_rate == pytest.approx(0.5)
+
+
+def test_summarize_partial_all_wrong_rejects_chance_with_negative_deviation() -> None:
+    """20 問全問が逆向きのとき、偏差が -0.5 で、両側検定により偶然を棄却することの確認。"""
+    labels = [True, False] * 10
+    records = make_partial_records(
+        PROBE_QUESTION_ONLY, [0.1 if label else 0.9 for label in labels], labels
+    )
+    result = summarize_partial(records)[f"{PROBE_QUESTION_ONLY}/all"]
+    assert result.accuracy == pytest.approx(0.0)
+    assert result.deviation == pytest.approx(-0.5)
+    assert result.p_value == pytest.approx(2 * 0.5**20)
+    assert result.consistent_with_chance is False
+
+
+def test_summarize_partial_small_sample_cannot_reject_chance() -> None:
+    """4 問全問正解でも p 値が 0.125 で、偶然と整合したままになることの確認。"""
+    labels = [True, False, True, False]
+    records = make_partial_records(
+        PROBE_STATE_ONLY, [0.9 if label else 0.1 for label in labels], labels
+    )
+    result = summarize_partial(records)[f"{PROBE_STATE_ONLY}/all"]
+    assert result.p_value == pytest.approx(0.125)
+    assert result.consistent_with_chance is True
+
+
+@pytest.mark.parametrize(
+    ("hits", "total", "p_value", "expected"),
+    [
+        pytest.param(30, 60, 1.0, True, id="ちょうど半分"),
+        pytest.param(60, 100, 0.0568879, True, id="p値が0.05をわずかに上回る"),
+        pytest.param(61, 100, 0.0352002, False, id="p値が0.05を下回る"),
+        pytest.param(40, 100, 0.0568879, True, id="逆向きで0.05をわずかに上回る"),
+        pytest.param(39, 100, 0.0352002, False, id="逆向きで0.05を下回る"),
+        pytest.param(1, 1, 1.0, True, id="1件だけ"),
+    ],
+)
+def test_summarize_partial_significance_boundary(
+    hits: int, total: int, p_value: float, expected: bool
+) -> None:
+    """二項検定の p 値と、有意水準での判定が境界で切り替わることの確認。"""
+    assert SIGNIFICANCE_LEVEL == pytest.approx(0.05)
+    labels = [True] * total
+    probabilities = [0.9] * hits + [0.1] * (total - hits)
+    records = make_partial_records(PROBE_STATE_ONLY, probabilities, labels)
+    result = summarize_partial(records)[f"{PROBE_STATE_ONLY}/all"]
+    assert result.p_value == pytest.approx(p_value, abs=1e-6)
+    assert result.consistent_with_chance is expected
+
+
+def test_summarize_partial_threshold_is_inclusive() -> None:
+    """確率がちょうど 0.5 のとき、真と答えたと数えることの確認。"""
+    records = make_partial_records(PROBE_STATE_ONLY, [0.5], [True])
+    result = summarize_partial(records)[f"{PROBE_STATE_ONLY}/all"]
+    assert result.accuracy == pytest.approx(1.0)
+    assert result.predicted_true_rate == pytest.approx(1.0)
+
+
+def test_summarize_partial_separates_probes_and_domains() -> None:
+    """プローブとドメインごとに、別の集計名で集計されることの確認。"""
+    records = [
+        *make_partial_records(PROBE_STATE_ONLY, [0.9, 0.1], [True, False], "a"),
+        *make_partial_records(PROBE_STATE_ONLY, [0.1, 0.1], [True, False], "b"),
+        *make_partial_records(PROBE_QUESTION_ONLY, [0.1, 0.1], [True, False], "a"),
+    ]
+    summary = summarize_partial(records)
+    assert set(summary) == {
+        f"{PROBE_STATE_ONLY}/all",
+        f"{PROBE_STATE_ONLY}/domain=a",
+        f"{PROBE_STATE_ONLY}/domain=b",
+        f"{PROBE_QUESTION_ONLY}/all",
+        f"{PROBE_QUESTION_ONLY}/domain=a",
+    }
+    assert summary[f"{PROBE_STATE_ONLY}/all"].count == 4
+    assert summary[f"{PROBE_STATE_ONLY}/domain=a"].accuracy == pytest.approx(1.0)
+    assert summary[f"{PROBE_STATE_ONLY}/domain=b"].accuracy == pytest.approx(0.5)
+    assert summary[f"{PROBE_QUESTION_ONLY}/all"].accuracy == pytest.approx(0.5)
+
+
+def test_summarize_partial_counts_failures_and_skips_empty_groups() -> None:
+    """失敗した項目が failed に数えられ、成功が 0 件の集計名は含まれないことの確認。"""
+    records = [
+        make_partial_record("a", PROBE_STATE_ONLY, 0.9, True, "d1"),
+        make_partial_record("b", PROBE_STATE_ONLY, 0.0, False, "d1", status="error"),
+        make_partial_record("c", PROBE_STATE_ONLY, 0.0, True, "d2", status="error"),
+    ]
+    summary = summarize_partial(records)
+    assert summary[f"{PROBE_STATE_ONLY}/all"].count == 1
+    assert summary[f"{PROBE_STATE_ONLY}/all"].failed == 2
+    assert summary[f"{PROBE_STATE_ONLY}/domain=d1"].failed == 1
+    assert f"{PROBE_STATE_ONLY}/domain=d2" not in summary
+
+
+def test_summarize_partial_empty_records_return_empty() -> None:
+    """記録が無いとき、空の辞書を返すことの確認。"""
+    assert summarize_partial([]) == {}
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        pytest.param(
+            {"domain": "d1", "pair_id": "a", "side": "original"}, id="probeなし"
+        ),
+        pytest.param(
+            {"probe": PROBE_STATE_ONLY, "pair_id": "a", "side": "original"},
+            id="domainなし",
+        ),
+        pytest.param(
+            {"probe": PROBE_STATE_ONLY, "domain": "d1", "side": "original"},
+            id="pair_idなし",
+        ),
+        pytest.param(
+            {"probe": PROBE_STATE_ONLY, "domain": "d1", "pair_id": "a"},
+            id="sideなし",
+        ),
+        pytest.param(
+            {"probe": "unknown", "domain": "d1", "pair_id": "a", "side": "original"},
+            id="未知のprobe",
+        ),
+    ],
+)
+def test_summarize_partial_rejects_bad_meta(meta: dict[str, Any]) -> None:
+    """meta が不完全、または probe が未知のとき、ValueError になることの確認。"""
+    record = make_partial_record("a", PROBE_STATE_ONLY, 0.9, True)
+    record["meta"] = meta
+    with pytest.raises(ValueError, match="probe|meta"):
+        summarize_partial([record])
+
+
+@pytest.mark.parametrize(
+    "probability", [-0.1, 1.1, True, "0.5", None, float("nan"), float("inf")]
+)
+def test_summarize_partial_rejects_bad_probability(probability: Any) -> None:
+    """成功した記録の確率が範囲外または数値でないとき、ValueError になることの確認。"""
+    record = make_partial_record("a", PROBE_STATE_ONLY, 0.9, True)
+    record["probability"] = probability
+    with pytest.raises(ValueError, match="probability"):
+        summarize_partial([record])
+
+
+def test_summarize_partial_rejects_non_boolean_label() -> None:
+    """正解が真偽値でないとき、TypeError になることの確認。"""
+    record = make_partial_record("a", PROBE_STATE_ONLY, 0.9, True)
+    record["label"] = 1
+    with pytest.raises(TypeError, match="真偽値"):
+        summarize_partial([record])
+
+
+def test_summarize_partial_rejects_duplicate_records() -> None:
+    """同じ (probe、pair_id、side) の記録が複数あるとき、ValueError になることの確認。"""
+    record = make_partial_record("a", PROBE_STATE_ONLY, 0.9, True)
+    with pytest.raises(ValueError, match="複数"):
+        summarize_partial([record, dict(record)])
+
+
+def test_summarize_partial_same_pair_id_across_probes_is_not_duplicate() -> None:
+    """プローブが異なれば、同じ pair_id と side でも重複と見なさないことの確認。"""
+    records = [
+        make_partial_record("a", PROBE_STATE_ONLY, 0.9, True),
+        make_partial_record("a", PROBE_QUESTION_ONLY, 0.9, True),
+    ]
+    summary = summarize_partial(records)
+    assert summary[f"{PROBE_STATE_ONLY}/all"].count == 1
+    assert summary[f"{PROBE_QUESTION_ONLY}/all"].count == 1
+
+
+def make_partial_server(mode: str) -> Any:
+    """部分入力の疑似サーバーを作る。
+
+    mode が `constant` なら、入力によらず 0.1 を返す。
+    `leaky` なら、与えた片方の入力から、完全な入力での正解を当てる。
+    """
+    state_labels: dict[str, bool] = {}
+    for pair in load_state_pairs():
+        state_labels[pair.state] = pair.label
+        state_labels[pair.changed_state] = not pair.label
+    question_labels: dict[str, bool] = {}
+    for question_pair in load_question_pairs():
+        question_labels[question_pair.question] = question_pair.label
+        question_labels[question_pair.negated_question] = not question_pair.label
+
+    def query(payload: dict[str, Any]) -> tuple[int, Any]:
+        answers: dict[str, Any] = {}
+        for question_id, question in payload["questions"].items():
+            if question["instructions"] == BLANK_INSTRUCTIONS:
+                truth = state_labels[payload["state"]]
+            else:
+                assert payload["state"] == PLACEHOLDER_STATE
+                truth = question_labels[question["instructions"]]
+            probability = 0.1 if mode == "constant" else (0.95 if truth else 0.05)
+            answers[question_id] = {
+                "type": "noul",
+                "noul": probability,
+                "gating": {"route": "fallback", "is_ood": False},
+            }
+        return 200, {"answers": answers}
+
+    return query
+
+
+def test_run_partial_diagnostic_constant_server_is_at_chance() -> None:
+    """入力によらず同じ答えを返す疑似サーバーで、両プローブの正解率が 0.5、偶然と整合することの確認。"""
+    state_pairs = load_state_pairs()
+    question_pairs = load_question_pairs()
+    items, records, summary = run_partial_diagnostic(
+        make_partial_server("constant"), state_pairs, question_pairs
+    )
+    assert len(items) == len(records) == 2 * (len(state_pairs) + len(question_pairs))
+    for probe in (PROBE_STATE_ONLY, PROBE_QUESTION_ONLY):
+        assert summary[f"{probe}/all"].accuracy == pytest.approx(0.5)
+        assert summary[f"{probe}/all"].consistent_with_chance is True
+        assert summary[f"{probe}/all"].predicted_true_rate == pytest.approx(0.0)
+
+
+def test_run_partial_diagnostic_leaky_server_rejects_chance() -> None:
+    """片方の入力から正解を当てる疑似サーバーで、両プローブで偶然を棄却することの確認。"""
+    _, _, summary = run_partial_diagnostic(
+        make_partial_server("leaky"), load_state_pairs(), load_question_pairs()
+    )
+    # 質問だけのプローブは、同じ質問文が State の異なる組に現れ、正解が食い違うため、満点にはならない。
+    assert summary[f"{PROBE_STATE_ONLY}/all"].accuracy == pytest.approx(1.0)
+    assert summary[f"{PROBE_QUESTION_ONLY}/all"].accuracy > 0.9
+    for probe in (PROBE_STATE_ONLY, PROBE_QUESTION_ONLY):
+        assert summary[f"{probe}/all"].consistent_with_chance is False
+
+
+def test_bundled_sets_are_balanced_for_partial_probes() -> None:
+    """同梱の評価セットから作る項目で、正解が真と偽で同数になることの確認。"""
+    items = build_partial_items(load_state_pairs(), load_question_pairs())
+    for probe in (PROBE_STATE_ONLY, PROBE_QUESTION_ONLY):
+        labels = [item.label for item in items if item.meta["probe"] == probe]
+        assert labels
+        assert sum(labels) * 2 == len(labels)
+
+
+def test_format_partial_summary_prints_header_and_rows() -> None:
+    """表の見出しと、集計名ごとの行が出ることの確認。"""
+    summary = summarize_partial(
+        make_partial_records(PROBE_STATE_ONLY, [0.9, 0.1], [True, False])
+    )
+    lines = format_partial_summary(summary).splitlines()
+    assert len(lines) == 3
+    assert lines[0].split("\t")[0] == "集計名"
+    assert lines[1].split("\t")[:3] == [f"{PROBE_STATE_ONLY}/all", "2", "0"]
+    assert lines[1].split("\t")[3] == "1.000"
+    assert lines[0].split("\t")[-2:] == ["p値", "偶然と整合"]
+    assert lines[1].split("\t")[-2:] == ["0.5000", "はい"]
+
+
+def test_format_partial_summary_empty_prints_header_only() -> None:
+    """集計が空のとき、見出しだけが出ることの確認。"""
+    assert format_partial_summary({}).splitlines()[0].startswith("集計名")
+    assert len(format_partial_summary({}).splitlines()) == 1
+
+
+def test_main_partial_target_prints_summary(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--target partial` で、両プローブの集計が表示されることの確認。"""
+    monkeypatch.setattr(
+        noul_diagnostic, "http_query_fn", lambda *_: make_partial_server("constant")
+    )
+    noul_diagnostic.main(["--target", "partial"])
+    names = [line.split("\t")[0] for line in capsys.readouterr().out.splitlines()[1:]]
+    assert f"{PROBE_STATE_ONLY}/all" in names
+    assert f"{PROBE_QUESTION_ONLY}/all" in names
+
+
+def test_main_partial_target_saves_items_records_and_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--target partial` で、項目、記録、集計が保存されることの確認。"""
+    monkeypatch.setattr(
+        noul_diagnostic, "http_query_fn", lambda *_: make_partial_server("constant")
+    )
+    output_dir = tmp_path / "out"
+    noul_diagnostic.main(["--target", "partial", "--output-dir", str(output_dir)])
+    expected = 2 * (len(load_state_pairs()) + len(load_question_pairs()))
+    lines = (output_dir / "records.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == expected
+    assert json.loads(lines[0])["id"].startswith("noul-partial-")
+    summary = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary[f"{PROBE_STATE_ONLY}/all"]["accuracy"] == pytest.approx(0.5)

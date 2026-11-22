@@ -7,6 +7,11 @@ Noul が State の感情や話題だけで答えず、質問を読んで答え�
 もう 1 つの「State の対照」では、同じ質問に、事実を 1 つだけ変えた State を対にして投げる。
 State を読んでいるなら、事実の変更に合わせて答えが反対になる。
 
+3 つ目の「部分入力のプローブ」では、State だけ (質問は空)、または質問だけ (State は中身の無い 1 文字) を与える。
+片方だけで正解が決まるはずはないため、正解率は 50% に近づくのが望ましい。
+離れていれば、モデルは感情や話題、質問の言い回しなどの表面的な特徴で答えている。
+評価セットは新設せず、State の対と質問の対を再利用する。
+
 質問の対照の評価セットは `eval/noul_sets/question_pairs.json` にある。1 組は、State、肯定の質問、
 否定の質問、肯定の質問の正解 (真偽値) を持つ。否定の質問の正解は、その反対である。
 正解が真の組と偽の組は、同数になるよう揃えてある。
@@ -27,6 +32,7 @@ State の対照の主な指標は、正解が真の State の確率から正解�
     target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
     uv run python -m eval.noul_diagnostic --base-url http://127.0.0.1:18080 --output-dir runs/eval/noul_question_pairs
     uv run python -m eval.noul_diagnostic --target state --base-url http://127.0.0.1:18080 --output-dir runs/eval/noul_state_pairs
+    uv run python -m eval.noul_diagnostic --target partial --base-url http://127.0.0.1:18080 --output-dir runs/eval/noul_partial
     ```
 """
 
@@ -41,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from scipy import stats
 
 from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.collect_model_outputs import (
@@ -73,6 +80,32 @@ TARGET_QUESTION = "question"
 
 TARGET_STATE = "state"
 """State の対照を実行する `--target` の値。"""
+
+TARGET_PARTIAL = "partial"
+"""部分入力のプローブを実行する `--target` の値。"""
+
+PROBE_STATE_ONLY = "state_only"
+"""State だけを与えるプローブを表す `meta["probe"]` の値。質問は空にする。"""
+
+PROBE_QUESTION_ONLY = "question_only"
+"""質問だけを与えるプローブを表す `meta["probe"]` の値。State は中身の無い 1 文字にする。"""
+
+BLANK_INSTRUCTIONS = ""
+"""State だけのプローブで、質問の指示文に入れる値。サーバーは空の指示文を受け付ける。
+空の指示文には、通常の Noul の質問に付く定型の言い回しも付かない。"""
+
+PLACEHOLDER_STATE = "。"
+"""質問だけのプローブで、State に入れる値。
+サーバーは空白のみの State を State キャッシュの参照と見なし、キャッシュが無効だと 400 で拒否する。
+そのため、空にはせず、情報を持たない 1 文字を入れる。
+サーバーの既定では、この後ろに基準時刻 (`[Reference Time: ...]`) が付く。"""
+
+CHANCE_ACCURACY = 0.5
+"""部分入力のプローブで、情報を使わない場合に期待する正解率。正解が真と偽で同数の評価セットが前提である。"""
+
+SIGNIFICANCE_LEVEL = 0.05
+"""部分入力のプローブで、正解率が偶然 (0.5) と異なると判定する p 値の水準。
+正解率の p 値がこの値を下回ったときに、偶然を棄却する。"""
 
 DECISION_THRESHOLD = 0.5
 """真と判定する確率の下限。"""
@@ -173,6 +206,41 @@ class StatePairSummary:
     min_margin: float
     same_side_rate: float
     positive_rate: float
+
+
+@dataclass(frozen=True)
+class PartialProbeSummary:
+    """部分入力のプローブの集計結果。
+
+    正解は、質問と State をそろえて与えたときの正解である。
+    片方しか与えない入力で答えが決まるはずはないため、正解率は `CHANCE_ACCURACY` に近づくのが望ましい。
+    離れている場合、モデルは与えた片方の表面的な特徴 (感情や話題、質問の言い回し) で答えている。
+
+    Attributes:
+        count (int): 集計に使った項目の数。
+        failed (int): 推論の失敗で、集計から外した項目の数。
+        accuracy (float): 正解率。
+        deviation (float): `accuracy - CHANCE_ACCURACY`。正なら、片方だけで当てている。
+        p_value (float): 正解数が、正解率 `CHANCE_ACCURACY` の二項分布から出たとする帰無仮説の
+            両側 p 値。件数が少ないほど、大きな偏差でも小さくならない。
+        consistent_with_chance (bool): `p_value` が `SIGNIFICANCE_LEVEL` 以上か。
+            真なら、偶然を棄却できない。「偶然と等しい」ことの証明ではなく、
+            件数が少ないと、片方の入力で答えていても真になりうる。
+        positive_rate (float): 正解が真の項目の割合。0.5 から離れると、正解率の基準が変わる。
+        predicted_true_rate (float): 確率が 0.5 以上で、真と答えた項目の割合。
+            1 か 0 に近ければ、入力によらず同じ側に答えている。
+        mean_probability (float): 真の確率の平均。
+    """
+
+    count: int
+    failed: int
+    accuracy: float
+    deviation: float
+    p_value: float
+    consistent_with_chance: bool
+    positive_rate: float
+    predicted_true_rate: float
+    mean_probability: float
 
 
 def _require_text(value: Any, name: str) -> str:
@@ -666,6 +734,216 @@ def format_state_pair_summary(summary: Mapping[str, StatePairSummary]) -> str:
     return "\n".join(lines)
 
 
+def _partial_item(
+    probe: str,
+    pair: StatePair | QuestionPair,
+    side: str,
+    *,
+    state: str,
+    instructions: str,
+    label: bool,
+) -> EvalItem:
+    """部分入力のプローブの評価項目を 1 つ作る。"""
+    return EvalItem(
+        item_id=f"noul-partial-{probe}-{pair.pair_id}-{side}",
+        state=state,
+        question={"type": "noul", "instructions": instructions},
+        label=label,
+        meta={
+            "probe": probe,
+            "domain": pair.domain,
+            "pair_id": pair.pair_id,
+            "side": side,
+        },
+    )
+
+
+def build_partial_items(
+    state_pairs: Sequence[StatePair], question_pairs: Sequence[QuestionPair]
+) -> list[EvalItem]:
+    """部分入力のプローブの評価項目を作る。
+
+    State だけのプローブは、State の対の両側の State を、質問を空 (`BLANK_INSTRUCTIONS`) にして与える。
+    質問だけのプローブは、質問の対の両側の質問を、State を `PLACEHOLDER_STATE` にして与える。
+    正解は、どちらも元の対の正解を引き継ぐ。対の両側で正解が反対のため、正解が真の項目は半数になる。
+
+    Args:
+        state_pairs (Sequence[StatePair]): State の対。
+        question_pairs (Sequence[QuestionPair]): 質問の対。
+
+    Returns:
+        list[EvalItem]: 評価項目。State だけのプローブの項目、質問だけのプローブの項目の順に、
+            1 組から 2 項目ずつ作る。識別子は `noul-partial-state_only-<組の識別子>-<向き>` と
+            `noul-partial-question_only-<組の識別子>-<向き>`。
+            `meta` は `probe`、`domain`、`pair_id`、`side`。
+
+    Raises:
+        ValueError: どちらかの組の識別子が重複する場合。
+    """
+    for pairs in (state_pairs, question_pairs):
+        if len({pair.pair_id for pair in pairs}) != len(pairs):
+            raise ValueError("組の識別子が重複しています。")
+    items: list[EvalItem] = []
+    for state_pair in state_pairs:
+        for side, state, label in (
+            (SIDE_ORIGINAL, state_pair.state, state_pair.label),
+            (SIDE_CHANGED, state_pair.changed_state, not state_pair.label),
+        ):
+            items.append(
+                _partial_item(
+                    PROBE_STATE_ONLY,
+                    state_pair,
+                    side,
+                    state=state,
+                    instructions=BLANK_INSTRUCTIONS,
+                    label=label,
+                )
+            )
+    for question_pair in question_pairs:
+        for side, instructions, label in (
+            (SIDE_ORIGINAL, question_pair.question, question_pair.label),
+            (SIDE_NEGATED, question_pair.negated_question, not question_pair.label),
+        ):
+            items.append(
+                _partial_item(
+                    PROBE_QUESTION_ONLY,
+                    question_pair,
+                    side,
+                    state=PLACEHOLDER_STATE,
+                    instructions=instructions,
+                    label=label,
+                )
+            )
+    return items
+
+
+def _summarize_partial(
+    records: Sequence[Mapping[str, Any]], failed: int
+) -> PartialProbeSummary:
+    """成功した記録を集計する。"""
+    probabilities = np.asarray([float(r["probability"]) for r in records])
+    labels = np.asarray([r["label"] for r in records], dtype=np.bool_)
+    predictions = probabilities >= DECISION_THRESHOLD
+    accuracy = float(np.mean(predictions == labels))
+    deviation = accuracy - CHANCE_ACCURACY
+    hits = int(np.sum(predictions == labels))
+    p_value = float(stats.binomtest(hits, len(records), CHANCE_ACCURACY).pvalue)
+    return PartialProbeSummary(
+        count=len(records),
+        failed=failed,
+        accuracy=accuracy,
+        deviation=deviation,
+        p_value=p_value,
+        consistent_with_chance=p_value >= SIGNIFICANCE_LEVEL,
+        positive_rate=float(labels.mean()),
+        predicted_true_rate=float(predictions.mean()),
+        mean_probability=float(probabilities.mean()),
+    )
+
+
+def summarize_partial(
+    records: Sequence[dict[str, Any]],
+) -> dict[str, PartialProbeSummary]:
+    """部分入力のプローブの記録を集計する。
+
+    `<プローブ>/all` と `<プローブ>/domain=<ドメイン名>` ごとに集計する。
+    推論が失敗した項目は `failed` に数え、正解率の検定からは外す。
+    失敗が片方の正解に偏ると、正解が真の割合 (`positive_rate`) が 0.5 から離れ、検定の前提が崩れる。
+    その場合は、`positive_rate` と `failed` を確認する。
+    成功した項目が 1 つも無い集計名は、結果に含めない。
+
+    Args:
+        records (Sequence[dict[str, Any]]): `build_partial_items` の項目を推論した記録。
+
+    Returns:
+        dict[str, PartialProbeSummary]: 集計名から集計結果への対応。
+
+    Raises:
+        ValueError: `meta` に `probe`、`domain`、`pair_id`、`side` が無い記録がある場合、
+            `probe` が未知の場合、同じ (`probe`、`pair_id`、`side`) の記録が複数ある場合、
+            または成功した記録の `probability` が [0, 1] の範囲外または欠けている場合。
+        TypeError: 成功した記録の正解が真偽値でない場合。
+    """
+    successes: dict[str, list[Mapping[str, Any]]] = {}
+    failed: dict[str, int] = {}
+    seen: set[tuple[Any, Any, Any]] = set()
+    for record in records:
+        meta = record.get("meta") or {}
+        if any(key not in meta for key in ("probe", "domain", "pair_id", "side")):
+            raise ValueError(
+                "記録に meta の probe、domain、pair_id、side がありません。"
+            )
+        if meta["probe"] not in (PROBE_STATE_ONLY, PROBE_QUESTION_ONLY):
+            raise ValueError(f"未知の probe です: {meta['probe']!r}。")
+        identity = (meta["probe"], meta["pair_id"], meta["side"])
+        if identity in seen:
+            raise ValueError(f"同じ項目の記録が複数あります: {identity}。")
+        seen.add(identity)
+        ok = record.get("status", "ok") == "ok"
+        if ok:
+            _check_success_record(record)
+        for name in (
+            f"{meta['probe']}/all",
+            f"{meta['probe']}/domain={meta['domain']}",
+        ):
+            successes.setdefault(name, [])
+            failed.setdefault(name, 0)
+            if ok:
+                successes[name].append(record)
+            else:
+                failed[name] += 1
+    return {
+        name: _summarize_partial(valid, failed[name])
+        for name, valid in successes.items()
+        if valid
+    }
+
+
+def run_partial_diagnostic(
+    query: QueryFn,
+    state_pairs: Sequence[StatePair],
+    question_pairs: Sequence[QuestionPair],
+) -> tuple[list[EvalItem], list[dict[str, Any]], dict[str, PartialProbeSummary]]:
+    """部分入力のプローブを推論し、集計する。
+
+    Args:
+        query (QueryFn): 推論呼び出し関数。
+        state_pairs (Sequence[StatePair]): State だけのプローブに使う State の対。
+        question_pairs (Sequence[QuestionPair]): 質問だけのプローブに使う質問の対。
+
+    Returns:
+        tuple: 評価項目、記録、集計。
+    """
+    items = build_partial_items(state_pairs, question_pairs)
+    records = _collect_with_progress(query, items)
+    return items, records, summarize_partial(records)
+
+
+def format_partial_summary(summary: Mapping[str, PartialProbeSummary]) -> str:
+    """部分入力のプローブの集計を表示用の表にする。"""
+    lines = [
+        "集計名\t件数\t失敗\t正解率\t偏差\t真と答えた率\t確率の平均\t真の割合\tp値\t偶然と整合"
+    ]
+    for name, result in summary.items():
+        lines.append(
+            "\t".join(
+                [
+                    name,
+                    str(result.count),
+                    str(result.failed),
+                    f"{result.accuracy:.3f}",
+                    f"{result.deviation:+.3f}",
+                    f"{result.predicted_true_rate:.3f}",
+                    f"{result.mean_probability:.3f}",
+                    f"{result.positive_rate:.3f}",
+                    f"{result.p_value:.4f}",
+                    "はい" if result.consistent_with_chance else "いいえ",
+                ]
+            )
+        )
+    return "\n".join(lines)
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """コマンドライン引数を解析する。"""
     parser = argparse.ArgumentParser(description="Noul の診断用評価を実行する。")
@@ -685,9 +963,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--target",
-        choices=(TARGET_QUESTION, TARGET_STATE),
+        choices=(TARGET_QUESTION, TARGET_STATE, TARGET_PARTIAL),
         default=TARGET_QUESTION,
-        help="実行する対照。question は質問の対照、state は State の対照。",
+        help=(
+            "実行する対照。question は質問の対照、state は State の対照、"
+            "partial は部分入力のプローブ (State だけ、質問だけ)。"
+        ),
     )
     parser.add_argument("--output-dir", type=Path, default=None)
     return parser.parse_args(argv)
@@ -699,7 +980,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.output_dir is not None and args.output_dir.exists():
         raise SystemExit(f"保存先が既に存在します: {args.output_dir}。")
     query = http_query_fn(args.base_url, args.timeout)
-    if args.target == TARGET_STATE:
+    if args.target == TARGET_PARTIAL:
+        items, records, summary = run_partial_diagnostic(
+            query,
+            load_state_pairs(args.state_pairs),
+            load_question_pairs(args.question_pairs),
+        )
+        print(format_partial_summary(summary))
+    elif args.target == TARGET_STATE:
         items, records, summary = run_state_pair_diagnostic(
             query, load_state_pairs(args.state_pairs)
         )

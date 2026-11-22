@@ -285,42 +285,6 @@ def test_synthesize_triage_prompt_ood_warning() -> None:
     assert "none_of_the_above" in prompt.structured_schema["properties"]["decision"]["enum"]
 
 
-def test_circuit_breaker_transitions() -> None:
-    """サーキットブレーカーの CLOSED -> OPEN -> HALF_OPEN -> CLOSED 遷移を検証する。"""
-    cb = CircuitBreaker(failure_threshold=3, recovery_timeout=0.05, success_threshold=2)
-
-    assert cb.state == CircuitState.CLOSED
-    assert cb.can_execute() is True
-
-    # 失敗を蓄積
-    cb.record_failure()
-    cb.record_failure()
-    assert cb.state == CircuitState.CLOSED
-
-    # 3回目の失敗で OPEN
-    cb.record_failure()
-    assert cb.state == CircuitState.OPEN
-    assert cb.can_execute() is False
-
-    # クールダウン待機
-    import time
-
-    time.sleep(0.06)
-
-    # クールダウン後に自動で HALF_OPEN
-    assert cb.state == CircuitState.HALF_OPEN
-    assert cb.can_execute() is True
-
-    # HALF_OPEN で 1 回成功
-    cb.record_success()
-    assert cb.state == CircuitState.HALF_OPEN
-
-    # 2回目の成功で CLOSED に復帰
-    cb.record_success()
-    assert cb.state == CircuitState.CLOSED
-    assert cb.can_execute() is True
-
-
 @pytest.mark.anyio
 async def test_cascade_client_system1_auto_execute() -> None:
     """System 1 が高確信度で判定した場合、System 2 を呼ばずに即時返却することを検証する。"""

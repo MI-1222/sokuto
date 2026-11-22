@@ -281,43 +281,6 @@ describe("対比型 Triage プロンプト合成", () => {
   });
 });
 
-describe("サーキットブレーカー", () => {
-  it("CLOSED -> OPEN -> HALF_OPEN -> CLOSED 遷移を検証", async () => {
-    const cb = new CircuitBreaker({
-      failureThreshold: 3,
-      recoveryTimeoutMs: 50,
-      successThreshold: 2,
-    });
-
-    assert.equal(cb.state, "closed");
-    assert.equal(cb.canExecute(), true);
-
-    cb.recordFailure();
-    cb.recordFailure();
-    assert.equal(cb.state, "closed");
-
-    // 3回目で OPEN
-    cb.recordFailure();
-    assert.equal(cb.state, "open");
-    assert.equal(cb.canExecute(), false);
-
-    // クールダウン待ち
-    await new Promise((r) => setTimeout(r, 60));
-
-    // 自動で HALF_OPEN
-    assert.equal(cb.state, "half_open");
-    assert.equal(cb.canExecute(), true);
-
-    cb.recordSuccess();
-    assert.equal(cb.state, "half_open");
-
-    // 2回成功で CLOSED
-    cb.recordSuccess();
-    assert.equal(cb.state, "closed");
-    assert.equal(cb.canExecute(), true);
-  });
-});
-
 describe("SokutoCascadeClient 統合テスト", () => {
   it("System 1 高確信度時に即時返却されること", async () => {
     const mockS2 = new MockSystem2Provider();

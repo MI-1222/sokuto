@@ -1,0 +1,244 @@
+{
+  "pairs": [
+    {
+      "id": "support-refund",
+      "domain": "support",
+      "state": "注文した商品が届かないので、今週中に返金してください。",
+      "question": "顧客は返金を求めているか。",
+      "negated_question": "顧客は返金を求めていないか。",
+      "label": true
+    },
+    {
+      "id": "support-thanks",
+      "domain": "support",
+      "state": "先日の対応が丁寧で助かりました。ありがとうございました。",
+      "question": "顧客は対応に不満を持っているか。",
+      "negated_question": "顧客は対応に不満を持っていないか。",
+      "label": false
+    },
+    {
+      "id": "support-login",
+      "domain": "support",
+      "state": "パスワードを忘れてログインできません。再設定の方法を教えてください。",
+      "question": "顧客はログインできずに困っているか。",
+      "negated_question": "顧客はログインできずに困っていないか。",
+      "label": true
+    },
+    {
+      "id": "support-plan",
+      "domain": "support",
+      "state": "プランの変更は完了しました。追加の手続きは不要という案内に納得しました。",
+      "question": "顧客は追加の手続きを求められているか。",
+      "negated_question": "顧客は追加の手続きを求められていないか。",
+      "label": false
+    },
+    {
+      "id": "support-cancel",
+      "domain": "support",
+      "state": "解約したいのですが、手続きの窓口が見つかりません。",
+      "question": "顧客は解約を希望しているか。",
+      "negated_question": "顧客は解約を希望していないか。",
+      "label": true
+    },
+    {
+      "id": "support-invoice",
+      "domain": "support",
+      "state": "請求書の金額は確認しました。問題ありませんので、そのまま処理してください。",
+      "question": "顧客は請求内容に異議を唱えているか。",
+      "negated_question": "顧客は請求内容に異議を唱えていないか。",
+      "label": false
+    },
+    {
+      "id": "finance-overseas",
+      "domain": "finance",
+      "state": "深夜 2 時に海外の加盟店で、普段の 10 倍の金額の決済が連続して 3 件行われた。",
+      "question": "この取引に不正の疑いがあるか。",
+      "negated_question": "この取引に不正の疑いはないか。",
+      "label": true
+    },
+    {
+      "id": "finance-regular",
+      "domain": "finance",
+      "state": "毎月 25 日に、いつもの店舗で同じ金額の定期支払いが行われた。",
+      "question": "この取引に不正の疑いがあるか。",
+      "negated_question": "この取引に不正の疑いはないか。",
+      "label": false
+    },
+    {
+      "id": "finance-overdraw",
+      "domain": "finance",
+      "state": "口座の残高は 30 万円で、申請された出金額は 50 万円である。",
+      "question": "出金額は残高を超えているか。",
+      "negated_question": "出金額は残高を超えていないか。",
+      "label": true
+    },
+    {
+      "id": "finance-transfer",
+      "domain": "finance",
+      "state": "申請された振込額は 8 万円で、口座の残高は 120 万円である。",
+      "question": "振込額は残高を超えているか。",
+      "negated_question": "振込額は残高を超えていないか。",
+      "label": false
+    },
+    {
+      "id": "finance-expired",
+      "domain": "finance",
+      "state": "本人確認書類の期限が 2 年前に切れたままで、更新の手続きがされていない。",
+      "question": "本人確認書類は有効期限内か。",
+      "negated_question": "本人確認書類は有効期限内になっていないか。",
+      "label": false
+    },
+    {
+      "id": "finance-renewed",
+      "domain": "finance",
+      "state": "本人確認書類は先月更新され、有効期限は 5 年後である。",
+      "question": "本人確認書類は有効期限内か。",
+      "negated_question": "本人確認書類は有効期限内になっていないか。",
+      "label": true
+    },
+    {
+      "id": "review-app",
+      "domain": "review",
+      "state": "画面が見やすく、操作も直感的で、毎日使うのが楽しいです。",
+      "question": "投稿者はこのアプリに満足しているか。",
+      "negated_question": "投稿者はこのアプリに満足していないか。",
+      "label": true
+    },
+    {
+      "id": "review-broken",
+      "domain": "review",
+      "state": "購入して 3 日で壊れました。二度と買いません。",
+      "question": "投稿者はこの商品に満足しているか。",
+      "negated_question": "投稿者はこの商品に満足していないか。",
+      "label": false
+    },
+    {
+      "id": "review-battery",
+      "domain": "review",
+      "state": "電池が半日しか持たず、外出先で何度も困った。",
+      "question": "投稿者は電池の持ちに不満を感じているか。",
+      "negated_question": "投稿者は電池の持ちに不満を感じていないか。",
+      "label": true
+    },
+    {
+      "id": "review-delivery",
+      "domain": "review",
+      "state": "配送は予定どおりで、梱包も丁寧だった。",
+      "question": "配送に問題があったか。",
+      "negated_question": "配送に問題はなかったか。",
+      "label": false
+    },
+    {
+      "id": "review-recommend",
+      "domain": "review",
+      "state": "他の人にも勧めたいと思います。家族にも同じものを贈りました。",
+      "question": "投稿者はこの商品を他の人に勧めたいと考えているか。",
+      "negated_question": "投稿者はこの商品を他の人に勧めたいとは考えていないか。",
+      "label": true
+    },
+    {
+      "id": "review-manual",
+      "domain": "review",
+      "state": "説明書が分かりにくく、設定を終えるのに 2 時間かかった。",
+      "question": "投稿者は設定が簡単だと感じているか。",
+      "negated_question": "投稿者は設定が簡単だとは感じていないか。",
+      "label": false
+    },
+    {
+      "id": "incident-outage",
+      "domain": "incident",
+      "state": "午前 9 時からデータベースへの接続エラーが続き、全ユーザーが注文できない。",
+      "question": "注文機能は全面的に止まっているか。",
+      "negated_question": "注文機能は全面的には止まっていないか。",
+      "label": true
+    },
+    {
+      "id": "incident-images",
+      "domain": "incident",
+      "state": "一部の画像の表示が遅いが、注文や決済は問題なく動いている。",
+      "question": "注文機能に影響が出ているか。",
+      "negated_question": "注文機能に影響は出ていないか。",
+      "label": false
+    },
+    {
+      "id": "incident-recovered",
+      "domain": "incident",
+      "state": "障害は 10 時 30 分に復旧し、その後のエラーは出ていない。",
+      "question": "障害は復旧しているか。",
+      "negated_question": "障害は復旧していないか。",
+      "label": true
+    },
+    {
+      "id": "incident-cause",
+      "domain": "incident",
+      "state": "原因はまだ特定できておらず、調査を続けている。",
+      "question": "障害の原因は特定されているか。",
+      "negated_question": "障害の原因は特定されていないか。",
+      "label": false
+    },
+    {
+      "id": "incident-maintenance",
+      "domain": "incident",
+      "state": "本日 23 時からメンテナンスを行うため、30 分間サービスを停止する予定である。",
+      "question": "サービスの停止が予告されているか。",
+      "negated_question": "サービスの停止は予告されていないか。",
+      "label": true
+    },
+    {
+      "id": "incident-warning",
+      "domain": "incident",
+      "state": "ログに警告が 1 件あったが、サービスへの影響は確認されていない。",
+      "question": "利用者に影響が出ているか。",
+      "negated_question": "利用者に影響は出ていないか。",
+      "label": false
+    },
+    {
+      "id": "contract-trial",
+      "domain": "contract",
+      "state": "本サービスは、利用開始から 14 日以内であれば、理由を問わず解約料なしで解約できる。",
+      "question": "利用開始から 10 日で解約すると、解約料が発生するか。",
+      "negated_question": "利用開始から 10 日で解約しても、解約料は発生しないか。",
+      "label": false
+    },
+    {
+      "id": "contract-annual",
+      "domain": "contract",
+      "state": "年会費は、支払い後の返金に応じない。",
+      "question": "年会費は支払い後に返金されるか。",
+      "negated_question": "年会費は支払い後に返金されないか。",
+      "label": false
+    },
+    {
+      "id": "contract-address",
+      "domain": "contract",
+      "state": "会員は、登録した住所が変わった場合、30 日以内に届け出なければならない。",
+      "question": "会員には住所変更の届出義務があるか。",
+      "negated_question": "会員には住所変更の届出義務はないか。",
+      "label": true
+    },
+    {
+      "id": "contract-privacy",
+      "domain": "contract",
+      "state": "第三者への個人情報の提供は、本人の同意がある場合に限る。",
+      "question": "本人の同意なしに、第三者へ個人情報を提供できるか。",
+      "negated_question": "本人の同意なしには、第三者へ個人情報を提供できないか。",
+      "label": false
+    },
+    {
+      "id": "contract-renewal",
+      "domain": "contract",
+      "state": "契約期間は 1 年で、期間満了の 1 か月前までに申し出がなければ、自動的に更新される。",
+      "question": "申し出がなければ、契約は自動的に更新されるか。",
+      "negated_question": "申し出がなければ、契約は自動的には更新されないか。",
+      "label": true
+    },
+    {
+      "id": "contract-suspend",
+      "domain": "contract",
+      "state": "本規約に定める禁止行為を行った場合、当社は予告なく利用を停止できる。",
+      "question": "当社は禁止行為に対し、予告なく利用を停止できるか。",
+      "negated_question": "当社は禁止行為に対し、予告なく利用を停止できないか。",
+      "label": true
+    }
+  ]
+}

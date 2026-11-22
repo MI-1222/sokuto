@@ -4,6 +4,7 @@
 """
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -11,15 +12,23 @@ import pytest
 
 from eval import noul_diagnostic
 from eval.noul_diagnostic import (
+    SIDE_CHANGED,
     SIDE_NEGATED,
     SIDE_ORIGINAL,
     QuestionPair,
+    StatePair,
     build_question_pair_items,
+    build_state_pair_items,
     format_question_pair_summary,
+    format_state_pair_summary,
     load_question_pairs,
+    load_state_pairs,
     parse_question_pairs,
+    parse_state_pairs,
     run_question_pair_diagnostic,
+    run_state_pair_diagnostic,
     summarize_question_pairs,
+    summarize_state_pairs,
 )
 
 
@@ -525,3 +534,511 @@ def test_main_rejects_existing_output_dir(tmp_path: Path) -> None:
     """保存先が既に存在する場合に SystemExit で止まることの確認。"""
     with pytest.raises(SystemExit):
         noul_diagnostic.main(["--output-dir", str(tmp_path)])
+
+
+def make_state_pair(
+    pair_id: str = "p1", domain: str = "d1", label: bool = True
+) -> StatePair:
+    """検証用の State の対を作る。"""
+    return StatePair(
+        pair_id=pair_id,
+        domain=domain,
+        question=f"{pair_id} は成り立つか。",
+        state=f"{pair_id} の元の本文。",
+        changed_state=f"{pair_id} の変えた本文。",
+        label=label,
+    )
+
+
+def make_state_raw(**overrides: Any) -> dict[str, Any]:
+    """検証用の State の対の生データを作る。"""
+    raw: dict[str, Any] = {
+        "id": "p1",
+        "domain": "d1",
+        "question": "成り立つか。",
+        "state": "元の本文。",
+        "changed_state": "変えた本文。",
+        "label": True,
+    }
+    raw.update(overrides)
+    return raw
+
+
+def make_state_record(
+    pair_id: str,
+    side: str,
+    probability: float,
+    label: bool,
+    domain: str = "d1",
+    status: str = "ok",
+) -> dict[str, Any]:
+    """State の対照の記録を作る。"""
+    record = make_record(pair_id, side, probability, label, domain, status)
+    record["id"] = f"noul-spair-{pair_id}-{side}"
+    return record
+
+
+def make_state_records(
+    pair_id: str,
+    original: float,
+    changed: float,
+    label: bool = True,
+    domain: str = "d1",
+) -> list[dict[str, Any]]:
+    """元の State 側と変えた State 側の記録を作る。変えた側の正解は元の反対。"""
+    return [
+        make_state_record(pair_id, SIDE_ORIGINAL, original, label, domain),
+        make_state_record(pair_id, SIDE_CHANGED, changed, not label, domain),
+    ]
+
+
+def test_parse_state_pairs_reads_fields() -> None:
+    """生データから、全項目が読み込まれることの確認。"""
+    pairs = parse_state_pairs(
+        {
+            "pairs": [
+                make_state_raw(),
+                make_state_raw(id="p2", state="b", changed_state="c", label=False),
+            ]
+        }
+    )
+    assert pairs[0] == StatePair(
+        pair_id="p1",
+        domain="d1",
+        question="成り立つか。",
+        state="元の本文。",
+        changed_state="変えた本文。",
+        label=True,
+    )
+    assert pairs[1].label is False
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ({}, "pairs"),
+        ({"pairs": []}, "pairs"),
+        ({"pairs": [make_state_raw(id="")]}, "id"),
+        ({"pairs": [make_state_raw(domain=" ")]}, "domain"),
+        ({"pairs": [make_state_raw(question=1)]}, "question"),
+        ({"pairs": [make_state_raw(state="")]}, "state"),
+        ({"pairs": [make_state_raw(changed_state=None)]}, "changed_state"),
+        ({"pairs": [make_state_raw(label="true")]}, "label"),
+        ({"pairs": [make_state_raw(label=1)]}, "label"),
+        ({"pairs": [make_state_raw(), make_state_raw()]}, "重複"),
+        ({"pairs": [make_state_raw(changed_state="元の本文。")]}, "同じ"),
+        ({"pairs": [make_state_raw(changed_state=" 元の本文。\n")]}, "同じ"),
+        ({"pairs": [make_state_raw(changed_state="  ")]}, "changed_state"),
+        (
+            {
+                "pairs": [
+                    make_state_raw(),
+                    make_state_raw(id="p2", state="変えた本文。", changed_state="別。"),
+                ]
+            },
+            "State が組をまたいで重複",
+        ),
+        (
+            {
+                "pairs": [
+                    make_state_raw(),
+                    make_state_raw(
+                        id="p2", state=" 変えた本文。\n", changed_state="別。"
+                    ),
+                ]
+            },
+            "State が組をまたいで重複",
+        ),
+    ],
+    ids=[
+        "no_key",
+        "empty",
+        "empty_id",
+        "blank_domain",
+        "question_not_str",
+        "empty_state",
+        "none_changed",
+        "label_str",
+        "label_int",
+        "duplicate_id",
+        "same_state",
+        "same_state_ignoring_whitespace",
+        "blank_changed_state",
+        "state_shared_between_pairs",
+        "state_shared_between_pairs_ignoring_whitespace",
+    ],
+)
+def test_parse_state_pairs_rejects_invalid(raw: dict[str, Any], message: str) -> None:
+    """不正な生データを ValueError で拒否することの確認。"""
+    with pytest.raises(ValueError, match=message):
+        parse_state_pairs(raw)
+
+
+def test_bundled_state_pairs_are_valid_and_balanced() -> None:
+    """同梱の評価セットが読み込め、30 組以上で、各ドメインの正解が同数であることの確認。"""
+    pairs = load_state_pairs()
+    assert len(pairs) >= 30
+    assert sum(pair.label for pair in pairs) * 2 == len(pairs)
+    domains: dict[str, list[bool]] = {}
+    for pair in pairs:
+        domains.setdefault(pair.domain, []).append(pair.label)
+    assert len(domains) >= 5
+    for labels in domains.values():
+        assert sum(labels) * 2 == len(labels)
+
+
+def test_bundled_state_pairs_match_question_pairs_by_id() -> None:
+    """同じ識別子の組で、質問とドメインが質問の対照と一致することの確認。"""
+    question_pairs = {pair.pair_id: pair for pair in load_question_pairs()}
+    for pair in load_state_pairs():
+        assert pair.pair_id in question_pairs, pair.pair_id
+        assert pair.question == question_pairs[pair.pair_id].question, pair.pair_id
+        assert pair.domain == question_pairs[pair.pair_id].domain, pair.pair_id
+
+
+def test_bundled_state_pairs_do_not_depend_on_run_date() -> None:
+    """State が、実行日に答えが変わる日付を含まないことの確認。
+
+    サーバーは State の末尾に現在時刻を付ける。2025 年から 2039 年の日付があると、実行日によって正解が変わる。
+    """
+    for pair in load_state_pairs():
+        for text in (pair.state, pair.changed_state):
+            years = [int(year) for year in re.findall(r"(\d{4})\s*[年/-]", text)]
+            assert all(year < 2025 or year > 2039 for year in years), pair.pair_id
+
+
+def test_build_state_pair_items_makes_two_items_per_pair() -> None:
+    """1 組から、元と変えた State の 2 項目が、同じ質問で作られることの確認。"""
+    items = build_state_pair_items(
+        [make_state_pair(), make_state_pair("p2", label=False)]
+    )
+    assert [item.item_id for item in items] == [
+        "noul-spair-p1-original",
+        "noul-spair-p1-changed",
+        "noul-spair-p2-original",
+        "noul-spair-p2-changed",
+    ]
+    original, changed = items[0], items[1]
+    assert (
+        original.question
+        == changed.question
+        == {
+            "type": "noul",
+            "instructions": "p1 は成り立つか。",
+        }
+    )
+    assert original.state == "p1 の元の本文。"
+    assert changed.state == "p1 の変えた本文。"
+    assert [item.label for item in items] == [True, False, False, True]
+    assert original.meta == {"domain": "d1", "pair_id": "p1", "side": SIDE_ORIGINAL}
+    assert changed.meta == {"domain": "d1", "pair_id": "p1", "side": SIDE_CHANGED}
+
+
+def test_build_state_pair_items_rejects_duplicate_pair_ids() -> None:
+    """組の識別子が重複する場合に ValueError で拒否することの確認。"""
+    with pytest.raises(ValueError, match="重複"):
+        build_state_pair_items([make_state_pair("p1"), make_state_pair("p1")])
+
+
+def test_build_state_pair_items_handles_empty() -> None:
+    """空の入力から空の項目が返ることの確認。"""
+    assert build_state_pair_items([]) == []
+
+
+def test_summarize_state_pairs_perfect_model() -> None:
+    """State を読む完璧なモデルで、マージンが大きく、同時正解率が 1 になることの確認。"""
+    records = [
+        *make_state_records("a", 0.9, 0.1, label=True),
+        *make_state_records("b", 0.2, 0.8, label=False),
+    ]
+    result = summarize_state_pairs(records)["all"]
+    assert result.count_pairs == 2
+    assert result.pair_accuracy == pytest.approx(1.0)
+    assert result.accuracy == pytest.approx(1.0)
+    assert result.mean_margin == pytest.approx(0.7)
+    assert result.min_margin == pytest.approx(0.6)
+    assert result.same_side_rate == pytest.approx(0.0)
+    assert result.positive_rate == pytest.approx(0.5)
+
+
+def test_summarize_state_pairs_ignoring_state_has_zero_margin() -> None:
+    """State を読まず、常に同じ確率を返すモデルで、マージンが 0 になることの確認。"""
+    records = [
+        *make_state_records("a", 0.7, 0.7, label=True),
+        *make_state_records("b", 0.7, 0.7, label=False),
+    ]
+    result = summarize_state_pairs(records)["all"]
+    assert result.mean_margin == pytest.approx(0.0)
+    assert result.pair_accuracy == pytest.approx(0.0)
+    assert result.accuracy == pytest.approx(0.5)
+    assert result.same_side_rate == pytest.approx(1.0)
+
+
+def test_summarize_state_pairs_reversed_model_has_negative_margin() -> None:
+    """State の極性を逆に読むモデルで、マージンが負になることの確認。"""
+    result = summarize_state_pairs(make_state_records("a", 0.1, 0.9, label=True))["all"]
+    assert result.mean_margin == pytest.approx(-0.8)
+    assert result.min_margin == pytest.approx(-0.8)
+    assert result.pair_accuracy == pytest.approx(0.0)
+
+
+def test_summarize_state_pairs_margin_min_and_mean() -> None:
+    """マージンの平均と最小が、組ごとの差から求まることの確認。"""
+    records = [
+        *make_state_records("a", 0.9, 0.5, label=True),
+        *make_state_records("b", 0.4, 0.9, label=False),
+    ]
+    result = summarize_state_pairs(records)["all"]
+    assert result.mean_margin == pytest.approx(0.45)
+    assert result.min_margin == pytest.approx(0.4)
+
+
+def test_summarize_state_pairs_threshold_boundary_counts_half_as_true() -> None:
+    """確率ちょうど 0.5 を真と判定することの確認。"""
+    result = summarize_state_pairs(make_state_records("a", 0.5, 0.49, label=True))[
+        "all"
+    ]
+    assert result.pair_accuracy == pytest.approx(1.0)
+
+
+def test_summarize_state_pairs_threshold_boundary_on_changed_side() -> None:
+    """元の正解が偽のとき、変えた State 側の確率ちょうど 0.5 が真と判定されることの確認。"""
+    result = summarize_state_pairs(make_state_records("a", 0.4, 0.5, label=False))[
+        "all"
+    ]
+    assert result.pair_accuracy == pytest.approx(1.0)
+    assert result.mean_margin == pytest.approx(0.1)
+
+
+def test_summarize_state_pairs_negative_margin_when_label_is_false() -> None:
+    """元の正解が偽のとき、極性を逆に読むと負のマージンになることの確認。"""
+    result = summarize_state_pairs(make_state_records("a", 0.9, 0.1, label=False))[
+        "all"
+    ]
+    assert result.mean_margin == pytest.approx(-0.8)
+    assert result.pair_accuracy == pytest.approx(0.0)
+
+
+def test_summarize_state_pairs_both_sides_at_threshold_are_same_side() -> None:
+    """両側がちょうど 0.5 のとき、同じ側に入り、マージンが 0 になることの確認。"""
+    result = summarize_state_pairs(make_state_records("a", 0.5, 0.5))["all"]
+    assert result.same_side_rate == pytest.approx(1.0)
+    assert result.mean_margin == pytest.approx(0.0)
+
+
+def test_summarize_state_pairs_groups_by_domain() -> None:
+    """全体とドメインごとに集計されることの確認。"""
+    records = [
+        *make_state_records("a", 0.9, 0.1, domain="x"),
+        *make_state_records("b", 0.8, 0.8, domain="y"),
+    ]
+    summary = summarize_state_pairs(records)
+    assert set(summary) == {"all", "domain=x", "domain=y"}
+    assert summary["domain=x"].pair_accuracy == pytest.approx(1.0)
+    assert summary["domain=y"].pair_accuracy == pytest.approx(0.0)
+
+
+def test_summarize_state_pairs_counts_failed_and_missing_sides() -> None:
+    """片側の失敗と欠落を、失敗した組として数えることの確認。"""
+    records = [
+        *make_state_records("a", 0.9, 0.1),
+        make_state_record("b", SIDE_ORIGINAL, 0.0, True, status="error"),
+        make_state_record("b", SIDE_CHANGED, 0.1, False),
+        make_state_record("c", SIDE_CHANGED, 0.1, False),
+    ]
+    result = summarize_state_pairs(records)["all"]
+    assert result.count_pairs == 1
+    assert result.failed_pairs == 2
+
+
+def test_summarize_state_pairs_counts_blocked_and_missing_original_as_failed() -> None:
+    """ブロックされた側と、元の State 側の欠落を、失敗した組として数えることの確認。"""
+    records = [
+        *make_state_records("a", 0.9, 0.1),
+        make_state_record("b", SIDE_ORIGINAL, 0.9, True),
+        make_state_record("b", SIDE_CHANGED, 0.0, False, status="blocked"),
+        make_state_record("c", SIDE_CHANGED, 0.1, False),
+    ]
+    result = summarize_state_pairs(records)["all"]
+    assert (result.count_pairs, result.failed_pairs) == (1, 2)
+
+
+def test_summarize_state_pairs_extreme_probabilities() -> None:
+    """確率が 0 と 1 の端の値で、マージンが 1 になることの確認。"""
+    result = summarize_state_pairs(make_state_records("a", 1.0, 0.0))["all"]
+    assert result.mean_margin == pytest.approx(1.0)
+
+
+def test_summarize_state_pairs_returns_empty_when_nothing_succeeds() -> None:
+    """成功した組が無ければ、空の集計が返ることの確認。"""
+    assert summarize_state_pairs([]) == {}
+    failed = [make_state_record("a", SIDE_ORIGINAL, 0.0, True, status="error")]
+    assert summarize_state_pairs(failed) == {}
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message", "error"),
+    [
+        (lambda r: r[0]["meta"].pop("pair_id"), "meta", ValueError),
+        (lambda r: r[0]["meta"].update(side="negated"), "向き", ValueError),
+        (lambda r: r[0].update(probability=1.2), "probability", ValueError),
+        (lambda r: r[1].update(label=True), "反対", ValueError),
+        (lambda r: r[0]["meta"].update(domain="other"), "ドメイン", ValueError),
+        (lambda r: r[0].update(label=1), "真偽値", TypeError),
+    ],
+    ids=[
+        "no_pair_id",
+        "negated_side_is_unknown",
+        "probability_over_one",
+        "same_labels",
+        "domain_mismatch",
+        "non_bool_label",
+    ],
+)
+def test_summarize_state_pairs_rejects_invalid_records(
+    mutate: Any, message: str, error: type[Exception]
+) -> None:
+    """不正な記録を拒否することの確認。"""
+    records = make_state_records("a", 0.9, 0.1)
+    mutate(records)
+    with pytest.raises(error, match=message):
+        summarize_state_pairs(records)
+
+
+def test_summarize_state_pairs_rejects_duplicate_side() -> None:
+    """同じ組に同じ向きの記録が複数ある場合に拒否することの確認。"""
+    records = make_state_records("a", 0.9, 0.1)
+    with pytest.raises(ValueError, match="複数"):
+        summarize_state_pairs([*records, records[0]])
+
+
+def make_state_server(mode: str) -> Any:
+    """State の対照用の疑似サーバーを作る。
+
+    `reader` は State の極性に従って答える。
+    `ignorer` は State の極性を読まず、同じ組の両側に、元の State の正解に寄せた同じ確率を返す。
+    State から組を引くのは疑似サーバーの都合であり、答えには組の内容だけを使う。
+    """
+    by_state: dict[str, tuple[StatePair, bool]] = {}
+    for pair in load_state_pairs():
+        by_state[pair.state] = (pair, False)
+        by_state[pair.changed_state] = (pair, True)
+
+    def query(payload: dict[str, Any]) -> tuple[int, Any]:
+        pair, changed = by_state[payload["state"]]
+        answers: dict[str, Any] = {}
+        for question_id, question in payload["questions"].items():
+            assert question["type"] == "noul"
+            assert question["instructions"] == pair.question
+            truth = pair.label != changed if mode == "reader" else pair.label
+            answers[question_id] = {
+                "type": "noul",
+                "noul": 0.95 if truth else 0.05,
+                "gating": {"route": "fallback", "is_ood": False},
+            }
+        return 200, {"answers": answers}
+
+    return query
+
+
+def test_run_state_pair_diagnostic_reader_scores_perfect() -> None:
+    """State を読む疑似サーバーで、全組が同時正解になることの確認。"""
+    pairs = load_state_pairs()
+    items, records, summary = run_state_pair_diagnostic(
+        make_state_server("reader"), pairs
+    )
+    assert len(items) == len(records) == 2 * len(pairs)
+    assert summary["all"].count_pairs == len(pairs)
+    assert summary["all"].pair_accuracy == pytest.approx(1.0)
+    assert summary["all"].mean_margin == pytest.approx(0.9)
+
+
+def test_run_state_pair_diagnostic_ignorer_scores_zero_margin() -> None:
+    """State を読まない疑似サーバーで、マージンが 0、同じ側の率が 1 になることの確認。"""
+    pairs = load_state_pairs()
+    _, _, summary = run_state_pair_diagnostic(make_state_server("ignorer"), pairs)
+    assert summary["all"].mean_margin == pytest.approx(0.0)
+    assert summary["all"].pair_accuracy == pytest.approx(0.0)
+    assert summary["all"].same_side_rate == pytest.approx(1.0)
+
+
+def test_format_state_pair_summary_lists_each_group() -> None:
+    """表示用の表に、集計名ごとの行と指標が入ることの確認。"""
+    records = [
+        *make_state_records("a", 0.9, 0.1, domain="x"),
+        *make_state_records("b", 0.8, 0.8, domain="y"),
+    ]
+    lines = format_state_pair_summary(summarize_state_pairs(records)).splitlines()
+    assert lines[0].startswith("集計名")
+    assert [line.split("\t")[0] for line in lines[1:]] == [
+        "all",
+        "domain=x",
+        "domain=y",
+    ]
+    assert lines[1].split("\t")[1] == "2"
+
+
+def test_format_state_pair_summary_handles_empty() -> None:
+    """集計が空のとき、見出しの行だけが返ることの確認。"""
+    assert len(format_state_pair_summary({}).splitlines()) == 1
+
+
+def test_main_state_target_reads_custom_state_pairs_and_prints(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`--state-pairs` の別ファイルを読み、`--output-dir` なしで標準出力に表を出すことの確認。"""
+    custom = tmp_path / "custom.json"
+    custom.write_text(
+        json.dumps(
+            {"pairs": [make_state_raw(id="support-refund")]}, ensure_ascii=False
+        ),
+        encoding="utf-8",
+    )
+    pair = load_state_pairs(custom)[0]
+
+    def query(payload: dict[str, Any]) -> tuple[int, Any]:
+        probability = 0.9 if payload["state"] == pair.state else 0.1
+        answers = {
+            question_id: {
+                "type": "noul",
+                "noul": probability,
+                "gating": {"route": "fallback", "is_ood": False},
+            }
+            for question_id in payload["questions"]
+        }
+        return 200, {"answers": answers}
+
+    monkeypatch.setattr(noul_diagnostic, "http_query_fn", lambda *_: query)
+    noul_diagnostic.main(["--target", "state", "--state-pairs", str(custom)])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1].split("\t")[:2] == ["all", "1"]
+
+
+def test_main_state_target_saves_items_records_and_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--target state` で、State の対照の項目、記録、集計が保存されることの確認。"""
+    monkeypatch.setattr(
+        noul_diagnostic, "http_query_fn", lambda *_: make_state_server("reader")
+    )
+    output_dir = tmp_path / "out"
+    noul_diagnostic.main(["--target", "state", "--output-dir", str(output_dir)])
+    pairs = load_state_pairs()
+    lines = (output_dir / "records.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2 * len(pairs)
+    assert json.loads(lines[0])["id"].startswith("noul-spair-")
+    items = [
+        json.loads(line)
+        for line in (output_dir / "items.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert len(items) == len(lines)
+    assert items[0]["state"] == pairs[0].state
+    assert items[1]["state"] == pairs[0].changed_state
+    assert items[0]["question"] == items[1]["question"]
+    summary = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["all"]["count_pairs"] == len(pairs)
+    assert summary["all"]["mean_margin"] == pytest.approx(0.9)

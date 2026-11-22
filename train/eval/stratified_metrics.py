@@ -16,7 +16,10 @@
 
 Score の段階数 M が異なる記録は、指標の意味が揃わないため 1 つの層にまとめない。
 このため Score には、全体とドメインだけの層は存在しない。
-層ごとの件数は小さくなりやすい。ECE などの解釈には、各指標の `count` を併せて確認する。
+層ごとの件数は小さくなりやすく、ECE は件数が少ないほど大きく振れる。
+このため各層には、主要な指標のブートストラップ信頼区間 (`Stratum.intervals`) を付ける。
+件数が `min_count` に満たない層は、`Stratum.is_reference` を真にして参考値と明示する。
+参考値の指標は計算するが、基準の合否や層間の比較には使わない。
 
 サイズの区間を持つ層には、`status` が `ok` で型が一致する記録だけを入れる。
 推論に失敗した記録は候補数を持たないため、区間に分けられない。
@@ -27,7 +30,7 @@ Score の段階数 M が異なる記録は、指標の意味が揃わないた�
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from eval.metrics import (
@@ -42,12 +45,30 @@ from eval.metrics import (
     compute_score_metrics,
     compute_selective_metrics,
 )
+from eval.significance import (
+    DEFAULT_CONFIDENCE,
+    DEFAULT_NUM_RESAMPLES,
+    DEFAULT_SEED,
+    ConfidenceInterval,
+    IndexArray,
+    bootstrap_intervals,
+)
 
 UNSPECIFIED_DOMAIN = "(未指定)"
 """`meta["domain"]` を持たない記録に割り当てるドメイン名。"""
 
 TypeMetrics = ChoiceMetrics | ScoreMetrics | NoulMetrics
 """型ごとの指標のいずれか。"""
+
+DEFAULT_MIN_COUNT = 30
+"""層を参考値にしない最小の件数の既定値。これ未満の層は `Stratum.is_reference` が真になる。"""
+
+INTERVAL_METRICS: dict[str, tuple[str, ...]] = {
+    "choice": ("accuracy", "adaptive_ece", "brier", "nll"),
+    "score": ("qwk", "mae", "spearman", "normalized_rps", "mean_stage_ece"),
+    "noul": ("accuracy", "auc", "adaptive_ece"),
+}
+"""型ごとの、信頼区間を求める指標の名前。型ごとの指標クラスの属性名に対応する。"""
 
 
 @dataclass(frozen=True)
@@ -105,11 +126,17 @@ class Stratum:
         key (StratumKey): 層のキー。
         metrics (TypeMetrics): 型ごとの指標。`key.record_type` に対応する型になる。
         selective (SelectiveMetrics): 層内の選択的分類の指標。
+        is_reference (bool): 件数が `min_count` に満たず、参考値として扱う層なら真。
+        intervals (dict[str, ConfidenceInterval | None]): 指標名から信頼区間への対応。
+            指標名は `INTERVAL_METRICS` を参照する。指標が定義できない場合は None。
+            再標本化の回数が 0 の場合は空。
     """
 
     key: StratumKey
     metrics: TypeMetrics
     selective: SelectiveMetrics
+    is_reference: bool = False
+    intervals: dict[str, ConfidenceInterval | None] = field(default_factory=dict)
 
 
 def candidate_band(num_candidates: int) -> CandidateBand:
@@ -202,10 +229,42 @@ def _has_valid_record(records: Sequence[dict[str, Any]]) -> bool:
     )
 
 
+def _is_valid_record(record: dict[str, Any], record_type: str) -> bool:
+    """記録が指定した型で、`status` が `ok` かつ正解を持つかを返す。"""
+    return (
+        record.get("type") == record_type
+        and record.get("status", "ok") == "ok"
+        and record.get("label") is not None
+    )
+
+
+def _stratum_intervals(
+    members: Sequence[dict[str, Any]],
+    spec: _TypeSpec,
+    num_bins: int,
+    num_resamples: int,
+    confidence: float,
+    seed: int,
+) -> dict[str, ConfidenceInterval | None]:
+    """層の記録を再標本化して、主要な指標の信頼区間を求める。"""
+    valid = [r for r in members if _is_valid_record(r, spec.record_type)]
+    names = INTERVAL_METRICS[spec.record_type]
+
+    def statistics(indices: IndexArray) -> dict[str, float | None]:
+        metrics = spec.compute([valid[i] for i in indices], num_bins)
+        return {name: getattr(metrics, name) for name in names}
+
+    return bootstrap_intervals(len(valid), statistics, num_resamples, confidence, seed)
+
+
 def compute_stratified_metrics(
     records: Iterable[dict[str, Any]],
     num_bins: int = DEFAULT_NUM_BINS,
     target_accuracies: Sequence[float] = DEFAULT_TARGET_ACCURACIES,
+    min_count: int = DEFAULT_MIN_COUNT,
+    num_resamples: int = DEFAULT_NUM_RESAMPLES,
+    confidence: float = DEFAULT_CONFIDENCE,
+    seed: int = DEFAULT_SEED,
 ) -> list[Stratum]:
     """記録を K の区間とドメインで層別して、層ごとの指標を計算する。
 
@@ -216,25 +275,43 @@ def compute_stratified_metrics(
         records (Iterable[dict[str, Any]]): 収集済みの記録。
         num_bins (int): Adaptive ECE のビン数。
         target_accuracies (Sequence[float]): 選択的分類で自動実行率を求める選択精度。
+        min_count (int): 参考値にしない最小の件数。集計に使った件数がこれ未満の層は参考値になる。
+        num_resamples (int): 信頼区間のブートストラップの再標本化の回数。0 なら区間を求めない。
+        confidence (float): 信頼区間の信頼水準。
+        seed (int): ブートストラップの乱数のシード。層ごとに同じ値で始めるため、層の並びに依存しない。
 
     Returns:
         list[Stratum]: 層ごとの指標。対象の記録が 1 件も無い場合は空のリスト。
 
     Raises:
-        ValueError: Choice の候補数が区間の範囲外、または各指標の入力が不正な場合。
+        ValueError: Choice の候補数が区間の範囲外、各指標の入力が不正、
+            または `min_count` が負、`num_resamples` が負の場合。
         TypeError: `meta` または `domain` の形式が不正な場合。
     """
+    if min_count < 0 or num_resamples < 0:
+        raise ValueError(
+            f"min_count と num_resamples は 0 以上にする必要があります: {min_count}、{num_resamples}。"
+        )
     materialized = list(records)
     strata: list[Stratum] = []
 
     def add(key: StratumKey, members: list[dict[str, Any]], spec: _TypeSpec) -> None:
         if not _has_valid_record(members):
             return
+        metrics = spec.compute(members, num_bins)
         strata.append(
             Stratum(
                 key=key,
-                metrics=spec.compute(members, num_bins),
+                metrics=metrics,
                 selective=compute_selective_metrics(members, target_accuracies),
+                is_reference=metrics.count < min_count,
+                intervals=(
+                    _stratum_intervals(
+                        members, spec, num_bins, num_resamples, confidence, seed
+                    )
+                    if num_resamples > 0
+                    else {}
+                ),
             )
         )
 

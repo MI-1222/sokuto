@@ -12,6 +12,7 @@ from eval.collect_model_outputs import EvalItem, build_failure_record, build_rec
 from eval.metrics import ChoiceMetrics, compute_choice_metrics, compute_score_metrics
 from eval.stratified_metrics import (
     CHOICE_K_BANDS,
+    INTERVAL_METRICS,
     UNSPECIFIED_DOMAIN,
     StratumKey,
     candidate_band,
@@ -401,3 +402,145 @@ def test_compute_stratified_metrics_accepts_generator_and_collected_records() ->
 def test_empty_input_returns_no_strata() -> None:
     """記録が無い場合に、空のリストを返すことの確認。"""
     assert compute_stratified_metrics([]) == []
+
+
+def test_strata_below_min_count_are_marked_as_reference() -> None:
+    records = [choice_record(f"a{i}", 3, i % 2 == 0, domain="大") for i in range(40)]
+    records += [choice_record(f"b{i}", 3, True, domain="小") for i in range(5)]
+    strata = {
+        (s.key.size_group, s.key.domain): s
+        for s in compute_stratified_metrics(records, num_resamples=20)
+    }
+    assert not strata[(None, None)].is_reference
+    assert not strata[(None, "大")].is_reference
+    assert strata[(None, "小")].is_reference
+    assert strata[("2-5", "小")].is_reference
+
+
+def test_min_count_boundary_is_inclusive() -> None:
+    records = [choice_record(f"a{i}", 3, True) for i in range(30)]
+    stratum = compute_stratified_metrics(records, min_count=30, num_resamples=5)[0]
+    assert not stratum.is_reference
+    stratum = compute_stratified_metrics(records, min_count=31, num_resamples=5)[0]
+    assert stratum.is_reference
+
+
+def test_strata_have_intervals_around_point_estimates() -> None:
+    records = [choice_record(f"a{i}", 3, i % 4 != 0) for i in range(80)]
+    stratum = compute_stratified_metrics(records, num_resamples=200)[0]
+    accuracy = stratum.intervals["accuracy"]
+    assert accuracy is not None
+    assert accuracy.estimate == pytest.approx(stratum.metrics.accuracy)
+    assert accuracy.lower <= accuracy.estimate <= accuracy.upper
+    assert set(stratum.intervals) == {"accuracy", "adaptive_ece", "brier", "nll"}
+
+
+def test_smaller_strata_have_wider_intervals() -> None:
+    def accuracy_width(size: int) -> float:
+        records = [choice_record(f"a{i}", 3, i % 2 == 0) for i in range(size)]
+        interval = compute_stratified_metrics(records, num_resamples=300)[0].intervals[
+            "accuracy"
+        ]
+        assert interval is not None
+        return interval.upper - interval.lower
+
+    assert accuracy_width(10) > accuracy_width(100)
+
+
+def test_interval_is_none_for_undefined_metric() -> None:
+    records = [
+        {
+            "id": f"n{i}",
+            "status": "ok",
+            "type": "noul",
+            "probability": 0.9,
+            "label": True,
+        }
+        for i in range(10)
+    ]
+    stratum = compute_stratified_metrics(records, num_resamples=20)[0]
+    assert stratum.intervals["auc"] is None
+    assert stratum.intervals["accuracy"] is not None
+
+
+def test_zero_resamples_skips_intervals() -> None:
+    records = [choice_record(f"a{i}", 3, True) for i in range(5)]
+    stratum = compute_stratified_metrics(records, num_resamples=0)[0]
+    assert stratum.intervals == {}
+
+
+@pytest.mark.parametrize("kwargs", [{"min_count": -1}, {"num_resamples": -1}])
+def test_negative_options_are_rejected(kwargs: dict[str, int]) -> None:
+    with pytest.raises(ValueError, match="0 以上"):
+        compute_stratified_metrics([choice_record("a", 3, True)], **kwargs)
+
+
+def test_score_strata_have_expected_interval_keys() -> None:
+    """Score の層が、定義した指標の信頼区間を持つことの確認。"""
+    records = [score_record(f"s{i}", 4, i % 4) for i in range(40)]
+    stratum = compute_stratified_metrics(records, num_resamples=20)[0]
+    assert set(stratum.intervals) == set(INTERVAL_METRICS["score"])
+
+
+def test_noul_strata_have_expected_interval_keys() -> None:
+    """Noul の層が、定義した指標の信頼区間を持つことの確認。"""
+    records = [noul_record(f"n{i}", 0.2 + 0.6 * (i % 2), i % 3 != 0) for i in range(40)]
+    stratum = compute_stratified_metrics(records, num_resamples=20)[0]
+    assert set(stratum.intervals) == set(INTERVAL_METRICS["noul"])
+    assert stratum.intervals["auc"] is not None
+
+
+def test_reference_flag_counts_only_valid_records() -> None:
+    """無効な記録を件数に含めず、参考値の判定をすることの確認。"""
+    records = [choice_record(f"a{i}", 3, True) for i in range(29)]
+    records += [choice_record(f"e{i}", 3, True, status="error") for i in range(10)]
+    stratum = compute_stratified_metrics(records, min_count=30, num_resamples=5)[0]
+    assert stratum.metrics.count == 29
+    assert stratum.is_reference
+    records.append(choice_record("a29", 3, True))
+    stratum = compute_stratified_metrics(records, min_count=30, num_resamples=5)[0]
+    assert not stratum.is_reference
+
+
+def test_intervals_do_not_depend_on_other_strata() -> None:
+    """他の層の記録の有無に関わらず、同じ層の信頼区間が変わらないことの確認。"""
+    records = [
+        choice_record(f"a{i}", 3, i % 3 != 0, domain="甲" if i % 2 else "乙")
+        for i in range(60)
+    ]
+    only_otsu = [r for r in records if r["meta"]["domain"] == "乙"]
+
+    def otsu_intervals(items: list[dict[str, Any]]) -> dict[str, Any]:
+        strata = compute_stratified_metrics(items, num_resamples=50)
+        return next(
+            s.intervals
+            for s in strata
+            if (s.key.size_group, s.key.domain) == (None, "乙")
+        )
+
+    assert otsu_intervals(records) == otsu_intervals(only_otsu)
+
+
+def test_confidence_and_seed_are_passed_to_intervals() -> None:
+    """信頼水準とシードが、信頼区間の計算に渡ることの確認。"""
+    records = [choice_record(f"a{i}", 3, i % 3 != 0) for i in range(60)]
+
+    def accuracy_interval(**kwargs: Any) -> Any:
+        stratum = compute_stratified_metrics(records, num_resamples=200, **kwargs)[0]
+        return stratum.intervals["accuracy"]
+
+    narrow, wide = accuracy_interval(confidence=0.8), accuracy_interval(confidence=0.99)
+    assert narrow.confidence == 0.8
+    assert wide.confidence == 0.99
+    assert wide.upper - wide.lower > narrow.upper - narrow.lower
+    assert accuracy_interval(seed=1) == accuracy_interval(seed=1)
+    assert accuracy_interval(seed=1) != accuracy_interval(seed=2)
+
+
+def test_num_bins_is_passed_to_interval_metrics() -> None:
+    """ビン数が、区間の点推定にも反映されることの確認。"""
+    records = [choice_record(f"a{i}", 3, i % 3 != 0) for i in range(60)]
+    stratum = compute_stratified_metrics(records, num_bins=2, num_resamples=10)[0]
+    interval = stratum.intervals["adaptive_ece"]
+    assert interval is not None
+    assert interval.estimate == pytest.approx(stratum.metrics.adaptive_ece)

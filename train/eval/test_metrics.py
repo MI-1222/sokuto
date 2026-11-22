@@ -13,6 +13,7 @@ import pytest
 from eval.collect_model_outputs import write_jsonl
 from eval.metrics import (
     DEFAULT_TARGET_ACCURACIES,
+    PROBABILITY_FLOOR,
     adaptive_ece,
     aurc,
     compute_choice_metrics,
@@ -271,14 +272,45 @@ def test_compute_choice_metrics_rejects_unknown_label() -> None:
         compute_choice_metrics([choice_record("c1", [0.8, 0.2], "z")])
 
 
-def test_compute_choice_metrics_rejects_mixed_candidate_counts() -> None:
-    """候補数が異なる記録が混ざる場合に、分けて渡すよう促す ValueError を送出することの確認。"""
+def test_compute_choice_metrics_accepts_mixed_candidate_counts() -> None:
+    """候補数が異なる記録が混ざっても、記録ごとに計算した場合と同じ指標になることの確認。"""
     records = [
         choice_record("c1", [0.8, 0.2], "a"),
-        choice_record("c2", [0.5, 0.3, 0.2], "a"),
+        choice_record("c2", [0.2, 0.3, 0.5], "b"),
+        choice_record("c3", [0.1, 0.1, 0.1, 0.7], "d"),
     ]
-    with pytest.raises(ValueError, match="候補数"):
-        compute_choice_metrics(records)
+    metrics = compute_choice_metrics(records, num_bins=1)
+    assert metrics.count == 3
+    assert metrics.accuracy == pytest.approx(2 / 3)
+    # 確信度は [0.8, 0.5, 0.7]、平均 2/3、正解率も 2/3。
+    assert metrics.adaptive_ece == pytest.approx(0.0)
+    # Brier: c1 は 0.08、c2 は 0.2^2 + 0.7^2 + 0.5^2 = 0.78、c3 は 0.03 + 0.09 = 0.12。
+    assert metrics.brier == pytest.approx((0.08 + 0.78 + 0.12) / 3)
+    assert metrics.nll == pytest.approx(
+        (-math.log(0.8) - math.log(0.3) - math.log(0.7)) / 3
+    )
+    assert metrics.signed_calibration_error == pytest.approx(0.0)
+
+
+def test_compute_choice_metrics_floors_zero_probability_for_nll() -> None:
+    """正解候補の確率が 0 のとき、下限で丸めて有限の NLL を返すことの確認。"""
+    metrics = compute_choice_metrics([choice_record("c1", [1.0, 0.0], "b")])
+    assert metrics.nll == pytest.approx(-math.log(PROBABILITY_FLOOR))
+
+
+def test_compute_choice_metrics_accepts_omitted_status() -> None:
+    """`status` が省略された記録を `ok` として集計することの確認。"""
+    record = choice_record("c1", [0.8, 0.2], "a")
+    del record["status"]
+    assert compute_choice_metrics([record]).count == 1
+
+
+def test_compute_choice_metrics_rejects_length_mismatch() -> None:
+    """候補数と確率の長さが合わない場合に、記録の id を含む ValueError を送出することの確認。"""
+    record = choice_record("bad_len", [0.8, 0.2], "a")
+    record["probabilities"] = [0.8]
+    with pytest.raises(ValueError, match="bad_len"):
+        compute_choice_metrics([record])
 
 
 def test_compute_choice_metrics_rejects_empty_input() -> None:
@@ -319,6 +351,21 @@ def test_compute_score_metrics_returns_none_for_undefined_spearman() -> None:
         score_record("s2", [0.2, 0.6, 0.2], 2),
     ]
     assert compute_score_metrics(records).spearman is None
+
+
+def test_compute_score_metrics_returns_none_for_undefined_qwk() -> None:
+    """予測と正解がすべて同じ段階の場合に、QWK が None となることの確認。"""
+    records = [
+        score_record("s1", [0.1, 0.8, 0.1], 1),
+        score_record("s2", [0.2, 0.6, 0.2], 1),
+    ]
+    assert compute_score_metrics(records).qwk is None
+
+
+def test_compute_score_metrics_rejects_single_stage() -> None:
+    """段階数が 2 未満の場合に、ValueError を送出することの確認。"""
+    with pytest.raises(ValueError, match="2 段階以上"):
+        compute_score_metrics([score_record("s1", [1.0], 0)])
 
 
 def test_compute_score_metrics_detects_bimodal_distribution() -> None:
@@ -389,6 +436,12 @@ def test_compute_noul_metrics_counts_skipped_records() -> None:
     assert metrics.skipped == 2
 
 
+def test_compute_noul_metrics_rejects_empty_input() -> None:
+    """対象の記録が無い場合に、ValueError を送出することの確認。"""
+    with pytest.raises(ValueError, match="Noul"):
+        compute_noul_metrics([choice_record("c1", [0.8, 0.2], "a")])
+
+
 # ---------------------------------------------------------------------------
 # 選択的分類
 # ---------------------------------------------------------------------------
@@ -414,6 +467,21 @@ def test_compute_selective_metrics_merges_all_types() -> None:
     point = metrics.operating_points[0]
     assert point.coverage == pytest.approx(3 / 5)
     assert point.threshold == pytest.approx(0.8)
+
+
+def test_compute_selective_metrics_accepts_mixed_choice_candidate_counts() -> None:
+    """候補数の異なる Choice が混在しても、選択的分類の指標を計算できることの確認。"""
+    records = [
+        choice_record("c1", [0.9, 0.1], "a"),
+        choice_record("c2", [0.1, 0.2, 0.7], "c"),
+        choice_record("c3", [0.1, 0.1, 0.2, 0.6], "a"),
+    ]
+    metrics = compute_selective_metrics(records, target_accuracies=(0.95,))
+    assert metrics.count == 3
+    assert metrics.error_rate == pytest.approx(1 / 3)
+    point = metrics.operating_points[0]
+    assert point.coverage == pytest.approx(2 / 3)
+    assert point.threshold == pytest.approx(0.7)
 
 
 def test_compute_selective_metrics_uses_default_targets() -> None:
@@ -450,4 +518,12 @@ def test_load_records_reports_line_number_of_invalid_json(tmp_path: Path) -> Non
     path = tmp_path / "broken.jsonl"
     path.write_text('{"id": "a"}\n{broken\n', encoding="utf-8")
     with pytest.raises(ValueError, match="2 行目"):
+        load_records(path)
+
+
+def test_load_records_rejects_non_object_line(tmp_path: Path) -> None:
+    """JSON オブジェクトではない行がある場合に、行番号を含む TypeError を送出することの確認。"""
+    path = tmp_path / "list.jsonl"
+    path.write_text("[1, 2]\n", encoding="utf-8")
+    with pytest.raises(TypeError, match="1 行目"):
         load_records(path)

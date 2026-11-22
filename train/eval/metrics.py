@@ -19,6 +19,7 @@ Choice、Score、Noul の指標と、選択的分類の指標を計算する。
     - Noul: 真偽値 (`bool`)。
 
 各関数の結果には、集計に使った件数 (`count`) と、除外した件数 (`skipped`) を含める。
+Choice の指標は、候補数が異なる記録が混ざっていてもよい。
 Score の指標は、段階数が記録間で同一であることを要求する。
 段階数が異なる記録は、呼び出し側で分けてから渡す。
 """
@@ -463,6 +464,10 @@ def _distribution_samples(
 ) -> _DistributionSamples:
     """Choice または Score の記録から、確率と正解の添字の配列を作る。
 
+    Choice は候補数が異なる記録を受け付け、最大の候補数まで確率を 0 で埋める。
+    0 の確率は最大確率、Brier スコア、NLL のいずれも変えないため、指標の値は変わらない。
+    Score は段階数ごとに意味が変わるため、段階数が揃うことを要求する。
+
     Args:
         records (Iterable[dict[str, Any]]): 収集済みの記録。
         record_type (str): `"choice"` または `"score"`。
@@ -471,7 +476,7 @@ def _distribution_samples(
         _DistributionSamples: 確率、正解の添字、除外した件数。
 
     Raises:
-        ValueError: 候補数が揃わない、確率が候補数と合わない、または正解が不正な場合。
+        ValueError: Score の段階数が揃わない、確率が候補数と合わない、または正解が不正な場合。
     """
     probabilities: list[list[float]] = []
     labels: list[int] = []
@@ -491,7 +496,11 @@ def _distribution_samples(
                 f"{_record_id(record)}: 候補数と確率の数が一致しません: "
                 f"{len(candidates)} と {len(record_probabilities)}。"
             )
-        if probabilities and len(record_probabilities) != len(probabilities[0]):
+        if (
+            record_type == "score"
+            and probabilities
+            and len(record_probabilities) != len(probabilities[0])
+        ):
             raise ValueError(
                 f"{_record_id(record)}: 候補数が他の記録と異なります: "
                 f"{len(record_probabilities)} と {len(probabilities[0])}。"
@@ -499,8 +508,10 @@ def _distribution_samples(
             )
         probabilities.append(record_probabilities)
         labels.append(_label_index(record, record_type, candidates))
+    width = max((len(row) for row in probabilities), default=0)
+    padded = [row + [0.0] * (width - len(row)) for row in probabilities]
     return _DistributionSamples(
-        probabilities=np.asarray(probabilities, dtype=np.float64),
+        probabilities=np.asarray(padded, dtype=np.float64),
         labels=np.asarray(labels, dtype=np.int64),
         skipped=skipped,
     )
@@ -586,7 +597,7 @@ def compute_choice_metrics(
         ChoiceMetrics: Choice の指標。
 
     Raises:
-        ValueError: 対象の記録が無い、候補数が揃わない、または正解が候補に無い場合。
+        ValueError: 対象の記録が無い、または正解が候補に無い場合。
     """
     samples = _distribution_samples(records, "choice")
     count = samples.labels.size

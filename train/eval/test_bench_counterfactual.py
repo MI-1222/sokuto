@@ -622,8 +622,8 @@ def test_terminal_labels_normalize_like_server() -> None:
     }
     assert _terminal_label_descriptions(dag) == {
         "blank": "blank",
-        "obj": '{"a": 2, "b": 1}',
-        "arr": "[1, 2]",
+        "obj": '{"a":2,"b":1}',
+        "arr": "[1,2]",
     }
 
 
@@ -739,3 +739,11 @@ def test_adapter_counts_monolithic_errors(tmp_path: Path) -> None:
     assert domain.monolithic_misapplication_rate == pytest.approx(1 - both_correct / 4)
     assert domain.monolithic_misapplication_rate > 0.0
     assert result.overall_dag_misapplication_rate == 0.0
+
+
+def test_real_measurement_requires_executor() -> None:
+    """`simulated=False` で実行器が無いとき、乱数の値に戻らず拒否することの確認。"""
+    with pytest.raises(ValueError):
+        CounterfactualEvaluator().evaluate_suite(
+            _load_suite(), simulated=False, dag_executor=None
+        )

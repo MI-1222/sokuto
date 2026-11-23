@@ -25,6 +25,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from unittest.mock import AsyncMock
+from urllib.parse import urlparse
 
 # ワークスペースルートおよび関連パッケージを sys.path に追加する。
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -33,8 +34,9 @@ sys.path.insert(0, str(WORKSPACE_ROOT / "sdk" / "python"))
 
 from pydantic import BaseModel, Field
 
-from eval.bench_counterfactual import CounterfactualEvaluator
+from eval.bench_counterfactual import CounterfactualEvaluator, SokutoDagExecutor
 from eval.bench_multiclass import MulticlassEvaluator
+from schema.client import SokutoClient
 
 
 @dataclass
@@ -183,12 +185,51 @@ def parse_args() -> argparse.Namespace:
         help="実モデル (ONNX/Runtime) 推論モード (モデルファイル必須のリリース検証用)。",
     )
     parser.add_argument(
+        "--server-url",
+        type=str,
+        default=None,
+        help=(
+            "反事実対照テストの実測に使う sokuto-server の URL (例: http://localhost:8080)。"
+            "`--no-simulated` で `--subsystem` が `all` か `dag` のときに必須。"
+        ),
+    )
+    parser.add_argument(
         "--model-path",
         type=str,
         default=None,
         help="実モデル推論評価時のモデルチェックポイントまたは ONNX ファイルパス。",
     )
     return parser.parse_args()
+
+
+def build_dag_executor(
+    simulated: bool, server_url: str | None
+) -> SokutoDagExecutor | None:
+    """反事実対照テストの実測に使う DAG 実行器を作る。
+
+    Args:
+        simulated: シミュレーション推論フラグ。True のときは実行器を作らない。
+        server_url: sokuto-server の URL (スキームが http か https で、ホストを含むもの)。
+
+    Returns:
+        SokutoDagExecutor | None: 実測のときは実行器。シミュレーションのときは None。
+
+    Raises:
+        ValueError: 実測なのに `server_url` が無い、または形式が不正な場合。
+    """
+    if simulated:
+        return None
+    url = (server_url or "").strip()
+    if not url:
+        raise ValueError(
+            "実測 (`--no-simulated`) には `--server-url` の指定が必要です。"
+        )
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(
+            f"`--server-url` は http://ホスト または https://ホスト の形式で指定してください: {url}"
+        )
+    return SokutoDagExecutor(SokutoClient(base_url=url))
 
 
 def run_rust_dag_benchmark() -> tuple[bool, str]:
@@ -228,6 +269,7 @@ def evaluate_dag_control(
     contrast_dir: Path,
     simulated: bool,
     skip_rust: bool,
+    dag_executor: Any = None,
 ) -> SubsystemEvaluationReport:
     """複合推論制御 (Banking77-ja & 反事実対照 & Rust DAG) の定量評価を実行する。
 
@@ -243,10 +285,19 @@ def evaluate_dag_control(
         contrast_dir: Contrast Sets ディレクトリパス。
         simulated: シミュレーション推論フラグ。
         skip_rust: Rust テストスキップフラグ。
+        dag_executor: 反事実対照テストの実測に使う DAG 実行器。
+            `simulated=False` のときは必須で、`simulated=True` のときは使われない。
+
+    Raises:
+        ValueError: `simulated=False` で `dag_executor` が無い場合。
 
     Returns:
         SubsystemEvaluationReport: 複合推論制御評価レポート。
     """
+    if not simulated and dag_executor is None:
+        raise ValueError(
+            "実測 (`simulated=False`) には `dag_executor` の指定が必要です。"
+        )
     print("\n▶ [1/5] 複合推論制御 (DAG Routing & Contrast Sets) 評価中...")
 
     # 1. 多クラス意図分類ベンチマーク
@@ -259,11 +310,10 @@ def evaluate_dag_control(
 
     # 2. 前提可変対照テスト
     cf_evaluator = CounterfactualEvaluator()
-    cf_dag_executor = None
     cf_result = cf_evaluator.evaluate_directory(
         contrast_dir=contrast_dir,
         simulated=simulated,
-        dag_executor=cf_dag_executor,
+        dag_executor=dag_executor,
     )
 
     # 3. Rust ランタイム側のオーバーヘッド検証
@@ -290,8 +340,8 @@ def evaluate_dag_control(
         details={"latency_ms": hier_res.p50_latency_ms},
     )
 
-    # 実測には DAG 実行器が要る。渡していない間の結果は乱数のシミュレーションであり、判定しない。
-    is_measured = cf_dag_executor is not None
+    # シミュレーションの結果は乱数であり、判定しない。実測は DAG 実行器を渡したときだけ成立する。
+    is_measured = not simulated
     c3 = CriterionResult(
         name="動的ルール誤適用率 (Contrast Sets)",
         target_metric="誤適用率の片側 95% 上限",
@@ -954,12 +1004,21 @@ def main() -> None:
 
     target = args.subsystem
     if target in ("all", "dag"):
-        rep_dag = evaluate_dag_control(
-            banking77_path=b77_path,
-            contrast_dir=contrast_dir,
-            simulated=args.simulated,
-            skip_rust=args.skip_rust,
-        )
+        try:
+            dag_executor = build_dag_executor(args.simulated, args.server_url)
+        except ValueError as e:
+            sys.exit(f"❌ {e}")
+        try:
+            rep_dag = evaluate_dag_control(
+                banking77_path=b77_path,
+                contrast_dir=contrast_dir,
+                simulated=args.simulated,
+                skip_rust=args.skip_rust,
+                dag_executor=dag_executor,
+            )
+        finally:
+            if dag_executor is not None:
+                dag_executor.client.close()
         subsystem_reports.append(rep_dag)
 
     if target in ("all", "guardrail"):

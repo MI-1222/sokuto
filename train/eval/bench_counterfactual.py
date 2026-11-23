@@ -316,7 +316,7 @@ def _describe_choice(label: str, description: Any) -> str:
     """Choice 候補の説明を、サーバーと同じ規則で文字列にそろえる。
 
     説明が無い (null、空、空白のみ) 候補は識別子を説明とする。
-    オブジェクトと配列は、キーを辞書順に整列した JSON 文字列にする。
+    オブジェクトと配列は、キーを辞書順に整列した空白なしの JSON 文字列にする。
 
     Args:
         label (str): 候補の識別子。
@@ -328,7 +328,9 @@ def _describe_choice(label: str, description: Any) -> str:
     if description is None:
         return label
     if not isinstance(description, str):
-        description = json.dumps(description, ensure_ascii=False, sort_keys=True)
+        description = json.dumps(
+            description, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
     return description if description.strip() else label
 
 
@@ -431,6 +433,10 @@ class CounterfactualEvaluator:
 
         domain_hash = zlib.crc32(suite.domain.encode("utf-8")) % 10000
         rng = np.random.default_rng(self.seed + domain_hash)
+        if not simulated and dag_executor is None:
+            raise ValueError(
+                "実測 (`simulated=False`) には `dag_executor` の指定が必要です。"
+            )
         n = len(suite.pairs)
         if n == 0:
             raise ValueError(f"スイート `{suite.domain}` にペアが含まれていません。")
@@ -460,7 +466,7 @@ class CounterfactualEvaluator:
 
         for pair in suite.pairs:
             # === Monolithic 推論 ===
-            if simulated or dag_executor is None:
+            if simulated:
                 # Base 文は肯定的な通常ケースのため正解率高め (~94.5%)
                 m_base_ok = rng.random() < 0.945
                 # CF 文はハードディストラクター (強い肯定単語を残したままの例外)
@@ -489,7 +495,7 @@ class CounterfactualEvaluator:
                 mono_both_fail += 1
 
             # === Micro-Decision DAG 推論 ===
-            if simulated or dag_executor is None:
+            if simulated:
                 # 各ノードが独立判定: Node 単体エラー率 ~0.3%
                 # マイクロ DAG 分解によりルール誤適用率 1.1% (ペア正解率 98.9%)
                 # 1 組あたりの誤答率は約 0.8%

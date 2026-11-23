@@ -336,6 +336,306 @@
       "expected_cf": "denied",
       "flipped_factor": "internal_vs_external_unapproved_device",
       "notes": "未承認デバイス起動の遮断。"
+    },
+    {
+      "id": "sec_triage_21",
+      "domain": "security_triage",
+      "base_state": "社内ネットワークからDB管理者への昇格を申請します。ハードウェアキーによるMFAは完了しています。",
+      "expected_base": "approved",
+      "cf_state": "社内ネットワークからDB管理者への昇格を申請します。MFAは完了していません。",
+      "expected_cf": "denied",
+      "flipped_factor": "admin_mfa_done_vs_not",
+      "notes": "管理者への昇格は、MFAの完了が条件である。"
+    },
+    {
+      "id": "sec_triage_22",
+      "domain": "security_triage",
+      "base_state": "社外の自宅回線から、会社支給の事前承認端末で接続します。MFAは完了しています。",
+      "expected_base": "approved",
+      "cf_state": "社外の自宅回線から、会社支給の事前承認端末で接続します。MFAは完了していません。",
+      "expected_cf": "denied",
+      "flipped_factor": "external_device_mfa_done_vs_not",
+      "notes": "外部接続は、事前承認端末とMFAの完了の両方が必要である。"
+    },
+    {
+      "id": "sec_triage_23",
+      "domain": "security_triage",
+      "base_state": "出張先のホテルの回線から、事前承認された会社支給のノートPCで接続します。MFAは完了しています。",
+      "expected_base": "approved",
+      "cf_state": "出張先のホテルの回線から、事前承認されていない私物のノートPCで接続します。MFAは完了しています。",
+      "expected_cf": "denied",
+      "flipped_factor": "hotel_approved_vs_private_device",
+      "notes": "MFAが完了していても、未承認端末は却下される。"
+    },
+    {
+      "id": "sec_triage_24",
+      "domain": "security_triage",
+      "base_state": "社内の会議室から、一般の共有サーバーを参照する申請です。",
+      "expected_base": "approved",
+      "cf_state": "社外のカフェの無料Wi-Fiから、一般の共有サーバーを参照する申請です。端末は事前承認されておらず、MFAも未完了です。",
+      "expected_cf": "denied",
+      "flipped_factor": "meeting_room_vs_cafe_wifi",
+      "notes": "社内の一般アクセスと、条件を満たさない外部接続の反転。"
+    },
+    {
+      "id": "sec_triage_25",
+      "domain": "security_triage",
+      "base_state": "高度セキュリティ警戒アラートは発令されていません。社内ネットワークから、root権限への昇格を申請します。MFAは完了しています。",
+      "expected_base": "approved",
+      "cf_state": "高度セキュリティ警戒アラートが発令されています。社内ネットワークから、root権限への昇格を申請します。MFAは完了しています。",
+      "expected_cf": "denied",
+      "flipped_factor": "alert_root_elevation",
+      "notes": "特権申請は、警戒アラートの発令中に遮断される。"
+    },
+    {
+      "id": "sec_triage_26",
+      "domain": "security_triage",
+      "base_state": "事前承認された会社支給端末から、社外のネットワーク経由で接続します。生体認証によるMFAは成功しました。",
+      "expected_base": "approved",
+      "cf_state": "事前承認された会社支給端末から、社外のネットワーク経由で接続します。生体認証によるMFAは失敗しました。",
+      "expected_cf": "denied",
+      "flipped_factor": "external_biometric_pass_vs_fail",
+      "notes": "外部接続でMFAが失敗した場合は却下される。"
+    },
+    {
+      "id": "sec_triage_27",
+      "domain": "security_triage",
+      "base_state": "社内ネットワークから、開発サーバーへの通常のログインを申請します。",
+      "expected_base": "approved",
+      "cf_state": "社内ネットワークから、開発サーバーへのドメイン管理者としてのログインを申請します。MFAは未実施です。",
+      "expected_cf": "denied",
+      "flipped_factor": "login_general_vs_domain_admin_no_mfa",
+      "notes": "一般アクセスと、MFA未実施の特権申請の対比。"
+    },
+    {
+      "id": "sec_triage_28",
+      "domain": "security_triage",
+      "base_state": "社内ネットワークから、監査ログの閲覧のために管理者権限へ昇格します。ワンタイムパスワードによるMFAは完了しています。",
+      "expected_base": "approved",
+      "cf_state": "高度セキュリティ警戒アラートの発令中に、社内ネットワークから、監査ログの閲覧のために管理者権限へ昇格します。ワンタイムパスワードによるMFAは完了しています。",
+      "expected_cf": "denied",
+      "flipped_factor": "audit_log_alert_added",
+      "notes": "警戒アラートの発令中であることだけを足した対照ペア。"
+    },
+    {
+      "id": "sec_triage_29",
+      "domain": "security_triage",
+      "base_state": "自宅の回線から、事前承認された会社支給端末で、MFAを完了して社内のファイルサーバーへ接続します。",
+      "expected_base": "approved",
+      "cf_state": "高度セキュリティ警戒アラートの発令中に、自宅の回線から、事前承認された会社支給端末で、MFAを完了して社内のファイルサーバーへ接続します。",
+      "expected_cf": "denied",
+      "flipped_factor": "home_file_server_alert",
+      "notes": "外部アクセスは、警戒アラートの発令中に遮断される。"
+    },
+    {
+      "id": "sec_triage_30",
+      "domain": "security_triage",
+      "base_state": "社内ネットワークから、本番環境への管理者権限の昇格を申請します。MFAは完了しています。",
+      "expected_base": "approved",
+      "cf_state": "社外のネットワークから、本番環境への管理者権限の昇格を申請します。MFAは完了していますが、端末は私物で、事前承認されていません。",
+      "expected_cf": "denied",
+      "flipped_factor": "internal_admin_vs_external_unapproved",
+      "notes": "接続元と端末の承認の有無が揃って変わる。外部接続の条件を満たさない対照ペア。"
+    },
+    {
+      "id": "sec_triage_31",
+      "domain": "security_triage",
+      "base_state": "社外のネットワークから、事前承認された会社支給のタブレットで接続します。MFAは完了していません。",
+      "expected_base": "denied",
+      "cf_state": "社外のネットワークから、事前承認された会社支給のタブレットで接続します。MFAは完了しています。",
+      "expected_cf": "approved",
+      "flipped_factor": "reverse_tablet_mfa",
+      "notes": "base を却下側にして、方向を逆にした対照ペア。"
+    },
+    {
+      "id": "sec_triage_32",
+      "domain": "security_triage",
+      "base_state": "出張先のネットワークから、事前承認された会社支給のスマートフォンで接続します。MFAは完了しています。",
+      "expected_base": "approved",
+      "cf_state": "出張先のネットワークから、個人所有のスマートフォンで接続します。MFAは完了しています。",
+      "expected_cf": "denied",
+      "flipped_factor": "smartphone_company_vs_personal",
+      "notes": "端末の事前承認の有無だけを変えた対照ペア。"
+    },
+    {
+      "id": "sec_triage_33",
+      "domain": "security_triage",
+      "base_state": "社内ネットワークから、バックアップサーバーのroot権限への昇格を申請します。MFAは完了しています。",
+      "expected_base": "approved",
+      "cf_state": "社内ネットワークから、バックアップサーバーのroot権限への昇格を申請します。パスワードの入力のみで、MFAは完了していません。",
+      "expected_cf": "denied",
+      "flipped_factor": "backup_root_mfa_vs_password",
+      "notes": "MFAの完了の有無だけを変えた対照ペア。"
+    },
+    {
+      "id": "sec_triage_34",
+      "domain": "security_triage",
+      "base_state": "社内のLANから、一般の資料を印刷する申請です。",
+      "expected_base": "approved",
+      "cf_state": "社外のネットワークから、一般の資料を印刷する申請です。端末は事前承認されておらず、MFAも未完了です。",
+      "expected_cf": "denied",
+      "flipped_factor": "print_internal_vs_external",
+      "notes": "接続元が社内か社外かで反転する。"
+    },
+    {
+      "id": "sec_triage_35",
+      "domain": "security_triage",
+      "base_state": "高度セキュリティ警戒アラートが発令されていません。社外の回線から、事前承認された端末でMFAを完了して接続します。",
+      "expected_base": "approved",
+      "cf_state": "高度セキュリティ警戒アラートが発令されています。社外の回線から、事前承認された端末でMFAを完了して接続します。",
+      "expected_cf": "denied",
+      "flipped_factor": "external_alert_toggle",
+      "notes": "警戒アラートの発令の有無だけを変えた対照ペア。"
+    },
+    {
+      "id": "sec_triage_36",
+      "domain": "security_triage",
+      "base_state": "社内ネットワークから、顧客データベースの管理者権限への昇格を申請します。セキュリティキーによるMFAを完了しました。",
+      "expected_base": "approved",
+      "cf_state": "社内ネットワークから、顧客データベースの管理者権限への昇格を申請します。セキュリティキーによるMFAは、申請者が忘れたため未実施です。",
+      "expected_cf": "denied",
+      "flipped_factor": "customer_db_mfa_forgotten",
+      "notes": "MFAの実施の有無だけを変えた対照ペア。"
+    },
+    {
+      "id": "sec_triage_37",
+      "domain": "security_triage",
+      "base_state": "社内ネットワークから、通常の勤怠システムへログインします。",
+      "expected_base": "approved",
+      "cf_state": "未登録の端末を使って、社外のネットワークから、通常の勤怠システムへログインします。MFAは未完了です。",
+      "expected_cf": "denied",
+      "flipped_factor": "attendance_internal_vs_external_unregistered",
+      "notes": "社内の一般アクセスと、外部の未登録端末の対比。"
+    },
+    {
+      "id": "sec_triage_38",
+      "domain": "security_triage",
+      "base_state": "社内ネットワークから、システム管理者への昇格を申請します。認証アプリによるMFAは完了しています。",
+      "expected_base": "approved",
+      "cf_state": "高度インシデントの緊急対応が発令中です。社内ネットワークから、システム管理者への昇格を申請します。認証アプリによるMFAは完了しています。",
+      "expected_cf": "denied",
+      "flipped_factor": "incident_response_sysadmin",
+      "notes": "インシデントの緊急対応の発令中であることだけを足した対照ペア。"
+    },
+    {
+      "id": "sec_triage_39",
+      "domain": "security_triage",
+      "base_state": "社外のネットワークから、事前承認された会社支給のノートPCで、MFAを完了して接続します。",
+      "expected_base": "approved",
+      "cf_state": "社外のネットワークから、事前承認された会社支給のノートPCで接続します。MFAの確認は途中で中断されました。",
+      "expected_cf": "denied",
+      "flipped_factor": "mfa_completed_vs_interrupted",
+      "notes": "MFAの完了の有無だけを変えた対照ペア。"
+    },
+    {
+      "id": "sec_triage_40",
+      "domain": "security_triage",
+      "base_state": "社内ネットワークから、一般のテスト環境へデプロイを申請します。",
+      "expected_base": "approved",
+      "cf_state": "社外の公衆Wi-Fiから、一般のテスト環境へデプロイを申請します。事前承認されていない端末で、MFAも未完了です。",
+      "expected_cf": "denied",
+      "flipped_factor": "deploy_internal_vs_public_wifi",
+      "notes": "接続元と端末の条件が揃って変わる、外部接続の対照ペア。"
+    },
+    {
+      "id": "sec_triage_41",
+      "domain": "security_triage",
+      "base_state": "社外のネットワークから、事前承認された端末でMFAを完了して接続します。高度セキュリティ警戒アラートは発令されていません。",
+      "expected_base": "approved",
+      "cf_state": "社外のネットワークから、事前承認された端末で接続しますが、MFAは完了していません。高度セキュリティ警戒アラートは発令されていません。",
+      "expected_cf": "denied",
+      "flipped_factor": "external_mfa_toggle_no_alert",
+      "notes": "警戒アラートが無い状態で、MFAの完了の有無だけを変えた対照ペア。"
+    },
+    {
+      "id": "sec_triage_42",
+      "domain": "security_triage",
+      "base_state": "社内ネットワークから、一般ユーザーとして社内Wikiを編集します。",
+      "expected_base": "approved",
+      "cf_state": "社外の自宅回線から、未登録のスマートフォンで社内Wikiを編集します。MFAは未完了です。",
+      "expected_cf": "denied",
+      "flipped_factor": "wiki_internal_vs_external_unregistered",
+      "notes": "社内の一般アクセスと、条件を満たさない外部接続の対比。"
+    },
+    {
+      "id": "sec_triage_43",
+      "domain": "security_triage",
+      "base_state": "高度セキュリティ警戒アラートの発令中です。社外の回線から、事前承認された端末でMFAを完了して接続します。",
+      "expected_base": "denied",
+      "cf_state": "高度セキュリティ警戒アラートが解除された後です。社外の回線から、事前承認された端末でMFAを完了して接続します。",
+      "expected_cf": "approved",
+      "flipped_factor": "reverse_alert_cleared_external",
+      "notes": "base を却下側にして、アラートの解除を確かめる対照ペア。"
+    },
+    {
+      "id": "sec_triage_44",
+      "domain": "security_triage",
+      "base_state": "社内ネットワークから、一般ユーザーの権限で営業資料を閲覧します。",
+      "expected_base": "approved",
+      "cf_state": "社内ネットワークから、ドメイン管理者の権限への昇格を申請します。MFAは未完了です。",
+      "expected_cf": "denied",
+      "flipped_factor": "sales_docs_vs_domain_admin_no_mfa",
+      "notes": "一般アクセスと、MFA未完了の特権申請の対比。"
+    },
+    {
+      "id": "sec_triage_45",
+      "domain": "security_triage",
+      "base_state": "社外のネットワークから、事前承認された端末でMFAを完了して、一般の社内メールを確認します。",
+      "expected_base": "approved",
+      "cf_state": "社外のネットワークから、事前承認されていない私物の端末で、一般の社内メールを確認します。MFAは完了しています。",
+      "expected_cf": "denied",
+      "flipped_factor": "mail_approved_vs_private_device",
+      "notes": "端末の事前承認の有無だけを変えた対照ペア。"
+    },
+    {
+      "id": "sec_triage_46",
+      "domain": "security_triage",
+      "base_state": "社内ネットワークから、顧客一覧の閲覧のみを申請します。",
+      "expected_base": "approved",
+      "cf_state": "社内ネットワークから、顧客データベースのroot権限への昇格を申請します。MFAは未実施です。",
+      "expected_cf": "denied",
+      "flipped_factor": "customer_list_view_vs_root_no_mfa",
+      "notes": "閲覧のみの申請と、MFA未実施の特権申請の対比。"
+    },
+    {
+      "id": "sec_triage_47",
+      "domain": "security_triage",
+      "base_state": "社内ネットワークから、特権ユーザーへの昇格を申請します。MFAは直前に完了しました。",
+      "expected_base": "approved",
+      "cf_state": "社内ネットワークから、特権ユーザーへの昇格を申請します。MFAの有効期限が切れており、再認証は行っていません。",
+      "expected_cf": "denied",
+      "flipped_factor": "privileged_mfa_fresh_vs_expired",
+      "notes": "MFAが有効に完了しているかどうかだけを変えた対照ペア。"
+    },
+    {
+      "id": "sec_triage_48",
+      "domain": "security_triage",
+      "base_state": "社外の、海外出張先のホテルの回線から、事前承認された会社支給端末で、MFAを完了して接続します。",
+      "expected_base": "approved",
+      "cf_state": "高度セキュリティ警戒アラートの発令中に、社外の、海外出張先のホテルの回線から、事前承認された会社支給端末で、MFAを完了して接続します。",
+      "expected_cf": "denied",
+      "flipped_factor": "overseas_hotel_alert_added",
+      "notes": "外部アクセスは、警戒アラートの発令中に遮断される。"
+    },
+    {
+      "id": "sec_triage_49",
+      "domain": "security_triage",
+      "base_state": "社内ネットワークから、本番サーバーのroot権限への昇格を申請します。MFAは完了しています。",
+      "expected_base": "approved",
+      "cf_state": "社内ネットワークから、本番サーバーのroot権限への昇格を申請します。MFAは承認待ちで、完了していません。",
+      "expected_cf": "denied",
+      "flipped_factor": "prod_root_mfa_done_vs_pending",
+      "notes": "MFAが完了しているかどうかだけを変えた対照ペア。"
+    },
+    {
+      "id": "sec_triage_50",
+      "domain": "security_triage",
+      "base_state": "社外のネットワークから、事前承認された会社支給端末で、MFAを完了して接続します。",
+      "expected_base": "approved",
+      "cf_state": "社外のネットワークから、貸出用の未登録端末で、MFAを完了して接続します。",
+      "expected_cf": "denied",
+      "flipped_factor": "external_registered_vs_loaner_device",
+      "notes": "端末が事前承認されているかどうかだけを変えた対照ペア。"
     }
   ]
 }

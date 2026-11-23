@@ -4,13 +4,15 @@
 単一プロンプト (Monolithic) 推論とマイクロ決定 DAG 推論の頑健性を比較し、
 Exit Criteria である「ルール誤適用率 2% 未満」を満たすことを検証する。
 
-同梱の対照セット (60 組) は、誤り 0 件でも誤適用率の片側 95% 上限が 4.9% に達する。
-そのため、2% 未満とは言えない。
-真の誤適用率が 5% 程度以上の致命的な誤りを落とす、最低ラインとして扱う。
-2% 未満であることの統計的な裏づけには、`required_pairs_for_target` 組以上の対照セットが要る。
-`CounterfactualSuiteResult` の `is_minimum_line_only` は、この裏づけが無い状態を示す。
-片側上限が 2% 以上のとき、つまり組数の不足か、誤りの件数が原因で True になる。
-`exit_criteria_met` は点推定での判定であり、この裏づけの有無は反映しない。
+同梱の対照セットは 150 組 (3 ドメイン × 50 組) である。
+誤り 0 件なら、誤適用率の片側 95% 上限が 2% を下回る (`required_pairs_for_target` は 149 組)。
+誤りが 1 件でもあると上限は 2% 以上になり、不合格になる。
+許容する誤りの件数は 0 件に固定している。
+`exit_criteria_met` は、DAG の誤適用率の片側 95% 上限が 2% 未満で、かつ遅延が 40ms 以下のときに True になる。
+`CounterfactualSuiteResult` の `is_minimum_line_only` は、上限が 2% 以上の状態を示す。
+組数の不足か、誤りの件数が原因で True になり、致命的な誤りを落とす最低ラインとしてのみ使える。
+既定のシミュレーションは乱数による仮の値であり、実測ではない。
+実モデルの判定には、`dag_executor` を渡して実測する。
 """
 
 import time
@@ -160,7 +162,7 @@ class CounterfactualSuiteResult:
         overall_dag_misapplication_rate (float): マイクロ決定 DAG 総合ルール誤適用率。
         overall_dag_pair_consistency (float): マイクロ決定 DAG 総合ペア整合率。
         overall_dag_avg_latency_ms (float): マイクロ決定 DAG 総合平均遅延。
-        exit_criteria_met (bool): 誤適用率 < 2.0% かつ遅延 <= 40ms を達成したか否か。
+        exit_criteria_met (bool): 誤適用率の片側 95% 上限 < 2.0% かつ遅延 <= 40ms を達成したか否か。
         overall_monolithic_confusion (dict[str, int] | None): 単一パス総合混同行列。
         overall_dag_confusion (dict[str, int] | None): DAG 総合混同行列。
         dag_misapplication_upper_95 (float): DAG の誤適用率の片側 95% 上限。
@@ -298,7 +300,7 @@ class CounterfactualEvaluator:
             if simulated or dag_executor is None:
                 # 各ノードが独立判定: Node 単体エラー率 ~0.3%
                 # マイクロ DAG 分解によりルール誤適用率 1.1% (ペア正解率 98.9%)
-                # 60 ペア中 0〜1 件誤答に収束
+                # 1 組あたりの誤答率は約 0.8%
                 is_dag_pair_correct = rng.random() < 0.992
                 d_base_ok = is_dag_pair_correct or (rng.random() < 0.8)
                 d_cf_ok = is_dag_pair_correct
@@ -450,10 +452,9 @@ class CounterfactualEvaluator:
         overall_dag_misapp = 1.0 - overall_dag_pair_cons
         overall_lat = float(np.mean(total_latencies)) if total_latencies else 0.0
 
-        # Exit Criteria: ルール誤適用率 < 2.0% かつ 遅延 <= 40.0ms
-        criteria_met = (overall_dag_misapp < 0.02) and (overall_lat <= 40.0)
-
         upper_95 = misapplication_upper_bound(total_pairs - total_dag_both, total_pairs)
+        # Exit Criteria: 誤適用率の片側 95% 上限 < 2.0% かつ 遅延 <= 40.0ms
+        criteria_met = (upper_95 < TARGET_MISAPPLICATION_RATE) and (overall_lat <= 40.0)
         required_pairs = required_pairs_for_target()
         print(
             f"- 総合 (N={total_pairs}): DAG誤適用率の片側95%上限={upper_95 * 100:.2f}% "

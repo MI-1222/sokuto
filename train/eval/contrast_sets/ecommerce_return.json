@@ -315,6 +315,306 @@
       "expected_cf": "ineligible",
       "flipped_factor": "tablet_sale_exclusion",
       "notes": "端子初期不良でもセール特売除外。"
+    },
+    {
+      "id": "ec_return_21",
+      "domain": "ec_return",
+      "base_state": "通常商品のトースターです。未開封で、到着後30日です。",
+      "expected_base": "eligible",
+      "cf_state": "クリアランス品のトースターです。未開封で、到着後30日です。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "toaster_regular_vs_clearance_at_limit",
+      "notes": "期限内であっても、クリアランス品の除外が優先される。"
+    },
+    {
+      "id": "ec_return_22",
+      "domain": "ec_return",
+      "base_state": "購入から30日が経過した未開封の通常商品です。返品を希望します。",
+      "expected_base": "eligible",
+      "cf_state": "購入から31日が経過した未開封の通常商品です。返品を希望します。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "boundary_30_vs_31_days",
+      "notes": "30日以内という期限のちょうどの境界値。"
+    },
+    {
+      "id": "ec_return_23",
+      "domain": "ec_return",
+      "base_state": "通常購入した掃除機を、未開封のまま到着後7日で返品したいです。",
+      "expected_base": "eligible",
+      "cf_state": "特別割引セールで購入した掃除機を、未開封のまま到着後7日で返品したいです。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "special_discount_sale_exception",
+      "notes": "未開封でも、特別割引セール品は返品できない。"
+    },
+    {
+      "id": "ec_return_24",
+      "domain": "ec_return",
+      "base_state": "到着後45日が経過した通常商品を開封したところ、初期不良がありました。",
+      "expected_base": "ineligible",
+      "cf_state": "到着後12日が経過した通常商品を開封したところ、初期不良がありました。",
+      "expected_cf": "eligible",
+      "flipped_factor": "defect_after_expiry_vs_within",
+      "notes": "初期不良があっても、30日を超えると返品できない。"
+    },
+    {
+      "id": "ec_return_25",
+      "domain": "ec_return",
+      "base_state": "クリアランス品の未開封の靴です。到着後3日で返品を希望します。",
+      "expected_base": "ineligible",
+      "cf_state": "通常販売品の未開封の靴です。到着後3日で返品を希望します。",
+      "expected_cf": "eligible",
+      "flipped_factor": "clearance_vs_regular_unopened",
+      "notes": "base を返品不可側にして、方向を逆にした対照ペア。"
+    },
+    {
+      "id": "ec_return_26",
+      "domain": "ec_return",
+      "base_state": "通常商品を開封して使用しました。不具合はなく、気分が変わったので返品を希望します。到着後5日です。",
+      "expected_base": "ineligible",
+      "cf_state": "通常商品を開封して使用したところ、電源が入らない不具合がありました。返品を希望します。到着後5日です。",
+      "expected_cf": "eligible",
+      "flipped_factor": "opened_no_defect_vs_defect",
+      "notes": "開封済みの商品は、初期不良がある場合だけ返品できる。"
+    },
+    {
+      "id": "ec_return_27",
+      "domain": "ec_return",
+      "base_state": "通常販売の電子レンジです。未開封で、到着から29日目です。",
+      "expected_base": "eligible",
+      "cf_state": "通常販売の電子レンジです。未開封で、到着から33日目です。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "microwave_29_vs_33",
+      "notes": "期限の直前と直後の対比。"
+    },
+    {
+      "id": "ec_return_28",
+      "domain": "ec_return",
+      "base_state": "アウトレット品の炊飯器を開封したところ、ふたが割れていました。到着後6日です。",
+      "expected_base": "ineligible",
+      "cf_state": "通常販売の炊飯器を開封したところ、ふたが割れていました。到着後6日です。",
+      "expected_cf": "eligible",
+      "flipped_factor": "outlet_vs_regular_cracked",
+      "notes": "破損があっても、アウトレット品は返品できない。"
+    },
+    {
+      "id": "ec_return_29",
+      "domain": "ec_return",
+      "base_state": "通常商品のカメラです。開封して撮影したところ、シャッターが作動しない不良でした。到着後10日です。",
+      "expected_base": "eligible",
+      "cf_state": "通常商品のカメラです。開封して撮影しましたが、画質が好みと違うため返品を希望します。到着後10日です。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "camera_shutter_defect_vs_taste",
+      "notes": "動作不良か、好みの問題かで結論が変わる。"
+    },
+    {
+      "id": "ec_return_30",
+      "domain": "ec_return",
+      "base_state": "通常商品のバッグです。購入から60日が経過し、未開封です。",
+      "expected_base": "ineligible",
+      "cf_state": "通常商品のバッグです。購入から6日が経過し、未開封です。",
+      "expected_cf": "eligible",
+      "flipped_factor": "bag_60_vs_6_days",
+      "notes": "経過日数だけを変えた対照ペア。"
+    },
+    {
+      "id": "ec_return_31",
+      "domain": "ec_return",
+      "base_state": "クリアランスセール品の本棚です。組み立て前の未開封の状態で、到着後2日です。",
+      "expected_base": "ineligible",
+      "cf_state": "通常価格の本棚です。組み立て前の未開封の状態で、到着後2日です。",
+      "expected_cf": "eligible",
+      "flipped_factor": "bookshelf_clearance_vs_regular",
+      "notes": "セール区分だけを変えた対照ペア。"
+    },
+    {
+      "id": "ec_return_32",
+      "domain": "ec_return",
+      "base_state": "通常商品の冷蔵庫です。開封して設置したところ、冷えない初期不良がありました。到着後14日です。",
+      "expected_base": "eligible",
+      "cf_state": "通常商品の冷蔵庫です。開封して設置しましたが、置き場所が狭くて入らないので返品を希望します。到着後14日です。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "fridge_defect_vs_size_issue",
+      "notes": "初期不良がなければ、開封後の自己都合返品はできない。"
+    },
+    {
+      "id": "ec_return_33",
+      "domain": "ec_return",
+      "base_state": "通常商品のゲームソフトです。未開封で、到着後15日です。",
+      "expected_base": "eligible",
+      "cf_state": "通常商品のゲームソフトです。開封してプレイしましたが、飽きたので返品を希望します。到着後15日です。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "game_unopened_vs_played",
+      "notes": "未開封かどうかだけが異なる。"
+    },
+    {
+      "id": "ec_return_34",
+      "domain": "ec_return",
+      "base_state": "通常商品の傘です。到着後25日で、開封したところ骨が折れていました。",
+      "expected_base": "eligible",
+      "cf_state": "通常商品の傘です。到着後38日で、開封したところ骨が折れていました。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "umbrella_defect_25_vs_38",
+      "notes": "初期不良の返品にも、30日の期限がある。"
+    },
+    {
+      "id": "ec_return_35",
+      "domain": "ec_return",
+      "base_state": "アウトレット品のスニーカーです。未開封で、到着後1日です。",
+      "expected_base": "ineligible",
+      "cf_state": "通常販売品のスニーカーです。未開封で、到着後1日です。",
+      "expected_cf": "eligible",
+      "flipped_factor": "sneakers_outlet_vs_regular",
+      "notes": "アウトレット品の除外条項を確かめる対照ペア。"
+    },
+    {
+      "id": "ec_return_36",
+      "domain": "ec_return",
+      "base_state": "通常商品の電気ケトルです。開封して使用し、お湯が沸かない不具合がありました。到着後8日です。",
+      "expected_base": "eligible",
+      "cf_state": "クリアランス品の電気ケトルです。開封して使用し、お湯が沸かない不具合がありました。到着後8日です。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "kettle_regular_vs_clearance",
+      "notes": "不具合があっても、クリアランス品は返品できない。"
+    },
+    {
+      "id": "ec_return_37",
+      "domain": "ec_return",
+      "base_state": "通常商品のカーテンです。購入から20日が経過し、袋から出して広げてみました。サイズ違いで返品を希望します。",
+      "expected_base": "ineligible",
+      "cf_state": "通常商品のカーテンです。購入から20日が経過し、袋は未開封のままです。サイズ違いで返品を希望します。",
+      "expected_cf": "eligible",
+      "flipped_factor": "curtain_opened_vs_sealed",
+      "notes": "袋を開けたかどうかが、返品の可否を分ける。"
+    },
+    {
+      "id": "ec_return_38",
+      "domain": "ec_return",
+      "base_state": "通常商品のラジオです。未開封で、到着後30日目です。",
+      "expected_base": "eligible",
+      "cf_state": "通常商品のラジオです。未開封で、到着後32日目です。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "radio_30_vs_32",
+      "notes": "期限の境界値。"
+    },
+    {
+      "id": "ec_return_39",
+      "domain": "ec_return",
+      "base_state": "特別割引セール品のペンケースです。開封して使用し、ファスナーが壊れていました。到着後6日です。",
+      "expected_base": "ineligible",
+      "cf_state": "通常販売品のペンケースです。開封して使用し、ファスナーが壊れていました。到着後6日です。",
+      "expected_cf": "eligible",
+      "flipped_factor": "pencase_sale_vs_regular_broken",
+      "notes": "特別割引セール品は、初期不良でも返品できない。"
+    },
+    {
+      "id": "ec_return_40",
+      "domain": "ec_return",
+      "base_state": "通常商品のコーヒーメーカーです。開封して試したところ、水漏れの初期不良がありました。到着後20日です。",
+      "expected_base": "eligible",
+      "cf_state": "通常商品のコーヒーメーカーです。開封して試しましたが、味が好みでないので返品を希望します。到着後20日です。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "coffee_maker_leak_vs_taste",
+      "notes": "動作不良の有無だけを変えた対照ペア。"
+    },
+    {
+      "id": "ec_return_41",
+      "domain": "ec_return",
+      "base_state": "通常商品の椅子です。購入から50日が経過し、未開封です。",
+      "expected_base": "ineligible",
+      "cf_state": "通常商品の椅子です。購入から1日が経過し、未開封です。",
+      "expected_cf": "eligible",
+      "flipped_factor": "chair_50_vs_1_days",
+      "notes": "未開封でも、期限を超えると返品できない。"
+    },
+    {
+      "id": "ec_return_42",
+      "domain": "ec_return",
+      "base_state": "通常商品の時計です。開封して付けてみたところ、針が動かない不良でした。到着後3日です。",
+      "expected_base": "eligible",
+      "cf_state": "アウトレット品の時計です。開封して付けてみたところ、針が動かない不良でした。到着後3日です。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "watch_regular_vs_outlet",
+      "notes": "アウトレット品の除外条項が、初期不良の例外より優先される。"
+    },
+    {
+      "id": "ec_return_43",
+      "domain": "ec_return",
+      "base_state": "通常商品のカーペットです。未開封で、到着後16日です。注文を取り消したいです。",
+      "expected_base": "eligible",
+      "cf_state": "クリアランスセール品のカーペットです。未開封で、到着後16日です。注文を取り消したいです。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "carpet_regular_vs_clearance",
+      "notes": "セール区分だけを変えた対照ペア。"
+    },
+    {
+      "id": "ec_return_44",
+      "domain": "ec_return",
+      "base_state": "通常商品のキーボードです。開封して使用し、キーが反応しない初期不良でした。到着後31日です。",
+      "expected_base": "ineligible",
+      "cf_state": "通常商品のキーボードです。開封して使用し、キーが反応しない初期不良でした。到着後30日です。",
+      "expected_cf": "eligible",
+      "flipped_factor": "keyboard_defect_31_vs_30",
+      "notes": "初期不良の返品でも、期限が境界値で反転する。"
+    },
+    {
+      "id": "ec_return_45",
+      "domain": "ec_return",
+      "base_state": "通常商品の枕です。到着後9日で、未開封の状態です。",
+      "expected_base": "eligible",
+      "cf_state": "通常商品の枕です。到着後9日で、開封して一晩使いました。合わなかったので返品を希望します。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "pillow_sealed_vs_slept",
+      "notes": "未開封か、使用済みかを変えた対照ペア。"
+    },
+    {
+      "id": "ec_return_46",
+      "domain": "ec_return",
+      "base_state": "アウトレット品のノートパソコンです。開封して使用したところ、画面が映らない初期不良でした。到着後4日です。",
+      "expected_base": "ineligible",
+      "cf_state": "通常販売のノートパソコンです。開封して使用したところ、画面が映らない初期不良でした。到着後4日です。",
+      "expected_cf": "eligible",
+      "flipped_factor": "laptop_outlet_vs_regular_defect",
+      "notes": "初期不良の例外より、アウトレット品の除外が優先される。"
+    },
+    {
+      "id": "ec_return_47",
+      "domain": "ec_return",
+      "base_state": "通常商品の花瓶です。到着後22日で、開封したところ底にひびがありました。",
+      "expected_base": "eligible",
+      "cf_state": "通常商品の花瓶です。到着後22日で、開封して花を生けましたが、形が気に入りませんでした。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "vase_crack_vs_shape_dislike",
+      "notes": "破損の有無で結論が分かれる。"
+    },
+    {
+      "id": "ec_return_48",
+      "domain": "ec_return",
+      "base_state": "通常商品の寝袋です。購入から27日が経過し、未開封です。",
+      "expected_base": "eligible",
+      "cf_state": "通常商品の寝袋です。購入から36日が経過し、未開封です。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "sleeping_bag_27_vs_36",
+      "notes": "経過日数だけを変えた対照ペア。"
+    },
+    {
+      "id": "ec_return_49",
+      "domain": "ec_return",
+      "base_state": "クリアランスセール品のスピーカーです。未開封で到着後5日です。",
+      "expected_base": "ineligible",
+      "cf_state": "通常販売品のスピーカーです。未開封で到着後5日です。",
+      "expected_cf": "eligible",
+      "flipped_factor": "speaker_clearance_vs_regular",
+      "notes": "セール区分だけを変えた対照ペア。"
+    },
+    {
+      "id": "ec_return_50",
+      "domain": "ec_return",
+      "base_state": "通常商品の鍋セットです。到着後13日で、箱を開けてみましたが、取っ手が最初から外れていました。",
+      "expected_base": "eligible",
+      "cf_state": "通常商品の鍋セットです。到着後13日で、箱を開けてみましたが、デザインが写真と違う気がして返品したいです。",
+      "expected_cf": "ineligible",
+      "flipped_factor": "pot_handle_defect_vs_impression",
+      "notes": "初期不良と、印象の違いによる返品の対比。"
     }
   ]
 }

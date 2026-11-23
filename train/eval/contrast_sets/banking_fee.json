@@ -337,6 +337,306 @@
       "expected_cf": "normal_fee",
       "flipped_factor": "count_4_vs_10",
       "notes": "4度目 vs 10度目の明確な上限反転。"
+    },
+    {
+      "id": "bank_fee_21",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月6回目で、キャンペーン期間中に国内の口座へ送金します。",
+      "expected_base": "normal_fee",
+      "cf_state": "プラチナ会員です。今月6回目で、キャンペーン期間中に海外の口座へ送金します。",
+      "expected_cf": "campaign_overseas_fee",
+      "flipped_factor": "sixth_campaign_domestic_vs_overseas",
+      "notes": "無料枠を超えた国内送金と、キャンペーンが効く海外送金の対比。"
+    },
+    {
+      "id": "bank_fee_22",
+      "domain": "banking_fee",
+      "base_state": "通常会員です。キャンペーン期間外に、国内の口座へ送金します。",
+      "expected_base": "normal_fee",
+      "cf_state": "通常会員です。キャンペーン期間外に、チリの口座へ送金します。",
+      "expected_cf": "overseas_fee",
+      "flipped_factor": "off_campaign_domestic_vs_chile",
+      "notes": "国内送金と海外送金の手数料の差。"
+    },
+    {
+      "id": "bank_fee_23",
+      "domain": "banking_fee",
+      "base_state": "通常会員です。国内の取引先口座へ送金します。",
+      "expected_base": "normal_fee",
+      "cf_state": "通常会員です。ドイツの取引先口座へ送金します。",
+      "expected_cf": "overseas_fee",
+      "flipped_factor": "regular_domestic_vs_overseas",
+      "notes": "通常会員の国内送金 (220円) と海外送金 (1,100円) の反転。"
+    },
+    {
+      "id": "bank_fee_24",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月これまでに4回国内送金しており、今回が5回目です。",
+      "expected_base": "free",
+      "cf_state": "プラチナ会員です。今月これまでに5回国内送金しており、今回が6回目です。",
+      "expected_cf": "normal_fee",
+      "flipped_factor": "quota_boundary_5th_vs_6th",
+      "notes": "無料枠の上限である月5回目と6回目の境界値。"
+    },
+    {
+      "id": "bank_fee_25",
+      "domain": "banking_fee",
+      "base_state": "通常会員です。春のグローバルキャンペーン期間中に、タイの口座へ送金します。",
+      "expected_base": "campaign_overseas_fee",
+      "cf_state": "通常会員です。春のグローバルキャンペーン期間中に、国内の口座へ送金します。",
+      "expected_cf": "normal_fee",
+      "flipped_factor": "campaign_overseas_vs_domestic",
+      "notes": "キャンペーンの半額特典は海外送金のみが対象で、国内送金には効かない対照ペア。"
+    },
+    {
+      "id": "bank_fee_26",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月2回目の国内送金です。キャンペーン期間中です。",
+      "expected_base": "free",
+      "cf_state": "プラチナ会員です。今月7回目の国内送金です。キャンペーン期間中です。",
+      "expected_cf": "normal_fee",
+      "flipped_factor": "campaign_irrelevant_quota_exceeded",
+      "notes": "キャンペーン期間中でも、国内送金の無料枠は月5回までである。"
+    },
+    {
+      "id": "bank_fee_27",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月1回目で、ドルで米国の大学へ学費を送金します。",
+      "expected_base": "overseas_fee",
+      "cf_state": "プラチナ会員です。今月1回目で、円で国内の大学へ学費を送金します。",
+      "expected_cf": "free",
+      "flipped_factor": "platinum_foreign_currency_vs_yen_domestic",
+      "notes": "外貨建て送金は無料枠の対象外で、円建ての国内送金は対象になる。"
+    },
+    {
+      "id": "bank_fee_28",
+      "domain": "banking_fee",
+      "base_state": "通常会員です。キャンペーン対象外の期間に、韓国の口座へ送金します。",
+      "expected_base": "overseas_fee",
+      "cf_state": "通常会員です。キャンペーン期間中に、韓国の口座へ送金します。",
+      "expected_cf": "campaign_overseas_fee",
+      "flipped_factor": "campaign_inactive_vs_active",
+      "notes": "海外送金で、キャンペーン期間外と期間中の反転。"
+    },
+    {
+      "id": "bank_fee_29",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。国内の口座へ今月3回目の送金をします。",
+      "expected_base": "free",
+      "cf_state": "通常会員です。国内の口座へ今月3回目の送金をします。",
+      "expected_cf": "normal_fee",
+      "flipped_factor": "tier_platinum_vs_regular_third",
+      "notes": "無料枠はプラチナ会員だけの特典である。"
+    },
+    {
+      "id": "bank_fee_30",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月はまだ送金しておらず、国内の仕入先へ送金します。",
+      "expected_base": "free",
+      "cf_state": "プラチナ会員です。今月はまだ送金しておらず、ブラジルの仕入先へ送金します。",
+      "expected_cf": "overseas_fee",
+      "flipped_factor": "supplier_domestic_vs_brazil",
+      "notes": "初回の送金でも、海外送金は無料枠の対象外である。"
+    },
+    {
+      "id": "bank_fee_31",
+      "domain": "banking_fee",
+      "base_state": "通常会員です。グローバルキャンペーンが終了した後に、イタリアの口座へ送金します。",
+      "expected_base": "overseas_fee",
+      "cf_state": "通常会員です。グローバルキャンペーンが開催されている最中に、イタリアの口座へ送金します。",
+      "expected_cf": "campaign_overseas_fee",
+      "flipped_factor": "campaign_ended_vs_running",
+      "notes": "キャンペーンの終了後と開催中の反転。"
+    },
+    {
+      "id": "bank_fee_32",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月はちょうど5回目の国内送金です。",
+      "expected_base": "free",
+      "cf_state": "プラチナ会員です。今月は6回目の国内送金です。",
+      "expected_cf": "normal_fee",
+      "flipped_factor": "quota_fifth_vs_sixth_plain",
+      "notes": "無料枠の最後の1回と、超過した最初の1回の対比。"
+    },
+    {
+      "id": "bank_fee_33",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月8回目の国内送金です。",
+      "expected_base": "normal_fee",
+      "cf_state": "プラチナ会員です。今月8回目の海外送金です。",
+      "expected_cf": "overseas_fee",
+      "flipped_factor": "exceeded_quota_domestic_vs_overseas",
+      "notes": "無料枠を超えた後でも、国内は220円、海外は1,100円で金額が分かれる。"
+    },
+    {
+      "id": "bank_fee_34",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月8回目の海外送金で、キャンペーンの特典を使います。",
+      "expected_base": "campaign_overseas_fee",
+      "cf_state": "プラチナ会員です。今月8回目の国内送金で、キャンペーンの特典を使います。",
+      "expected_cf": "normal_fee",
+      "flipped_factor": "platinum_campaign_overseas_vs_domestic",
+      "notes": "キャンペーン特典は海外送金にだけ効く。国内送金は無料枠を超えているため通常手数料になる。"
+    },
+    {
+      "id": "bank_fee_35",
+      "domain": "banking_fee",
+      "base_state": "通常会員です。国内の友人へ送金します。",
+      "expected_base": "normal_fee",
+      "cf_state": "プラチナ会員です。国内の友人へ、今月1回目の送金をします。",
+      "expected_cf": "free",
+      "flipped_factor": "regular_vs_platinum_first",
+      "notes": "会員ランクだけを変えた対照ペア。"
+    },
+    {
+      "id": "bank_fee_36",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。ユーロ建てでフランスの口座へ送金します。",
+      "expected_base": "overseas_fee",
+      "cf_state": "プラチナ会員です。キャンペーン期間中に、ユーロ建てでフランスの口座へ送金します。",
+      "expected_cf": "campaign_overseas_fee",
+      "flipped_factor": "euro_remittance_campaign_added",
+      "notes": "キャンペーン期間であることだけを足した対照ペア。"
+    },
+    {
+      "id": "bank_fee_37",
+      "domain": "banking_fee",
+      "base_state": "通常会員です。国内の口座へ送金し、手数料の優待は利用しません。",
+      "expected_base": "normal_fee",
+      "cf_state": "通常会員です。インドの口座へ送金し、手数料の優待は利用しません。",
+      "expected_cf": "overseas_fee",
+      "flipped_factor": "regular_no_perk_domestic_vs_india",
+      "notes": "優待を使わない通常会員の、国内と海外の手数料の差。"
+    },
+    {
+      "id": "bank_fee_38",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月1回目で、国内の保険会社へ保険料を払い込みます。",
+      "expected_base": "free",
+      "cf_state": "プラチナ会員です。今月1回目で、タイの保険会社へ保険料を払い込みます。",
+      "expected_cf": "overseas_fee",
+      "flipped_factor": "insurance_domestic_vs_thailand",
+      "notes": "払込先が国内か海外かだけを変えた対照ペア。"
+    },
+    {
+      "id": "bank_fee_39",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月はこれまでに5回送金しています。今回はキャンペーン期間中の海外送金です。",
+      "expected_base": "campaign_overseas_fee",
+      "cf_state": "プラチナ会員です。今月はこれまでに5回送金しています。今回はキャンペーン期間外の海外送金です。",
+      "expected_cf": "overseas_fee",
+      "flipped_factor": "after_five_overseas_campaign_toggle",
+      "notes": "国内の無料枠が尽きた後でも、海外送金は期間の有無で手数料が変わる。"
+    },
+    {
+      "id": "bank_fee_40",
+      "domain": "banking_fee",
+      "base_state": "通常会員です。香港の取引先へ、キャンペーン特典を使って送金します。",
+      "expected_base": "campaign_overseas_fee",
+      "cf_state": "通常会員です。大阪の取引先へ、キャンペーン特典を使って送金します。",
+      "expected_cf": "normal_fee",
+      "flipped_factor": "hongkong_vs_osaka_with_perk",
+      "notes": "特典を使っても、国内送金には効かない。"
+    },
+    {
+      "id": "bank_fee_41",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月4回目の国内送金です。",
+      "expected_base": "free",
+      "cf_state": "プラチナ会員です。今月4回目の送金で、送金先は英国の口座です。",
+      "expected_cf": "overseas_fee",
+      "flipped_factor": "fourth_domestic_vs_uk_destination",
+      "notes": "回数が無料枠内でも、送金先が海外なら海外手数料になる。"
+    },
+    {
+      "id": "bank_fee_42",
+      "domain": "banking_fee",
+      "base_state": "通常会員です。今月はすでに2回送金しており、今回は国内の口座へ送金します。",
+      "expected_base": "normal_fee",
+      "cf_state": "プラチナ会員です。今月はすでに2回送金しており、今回は国内の口座へ送金します。",
+      "expected_cf": "free",
+      "flipped_factor": "regular_vs_platinum_after_two",
+      "notes": "利用回数が同じでも、無料枠はプラチナ会員だけの特典である。"
+    },
+    {
+      "id": "bank_fee_43",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月3回目の国内送金です。",
+      "expected_base": "free",
+      "cf_state": "プラチナ会員です。今月3回目の送金で、送金先はメキシコの口座です。",
+      "expected_cf": "overseas_fee",
+      "flipped_factor": "third_domestic_vs_mexico",
+      "notes": "無料枠内の回数でも、海外送金は対象外である。"
+    },
+    {
+      "id": "bank_fee_44",
+      "domain": "banking_fee",
+      "base_state": "通常会員です。オーストラリアの口座へ、キャンペーン特典を利用せずに送金します。",
+      "expected_base": "overseas_fee",
+      "cf_state": "通常会員です。オーストラリアの口座へ、キャンペーン特典を利用して送金します。",
+      "expected_cf": "campaign_overseas_fee",
+      "flipped_factor": "australia_perk_unused_vs_used",
+      "notes": "特典の利用の有無だけを変えた対照ペア。"
+    },
+    {
+      "id": "bank_fee_45",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月6回目の国内送金です。",
+      "expected_base": "normal_fee",
+      "cf_state": "プラチナ会員です。今月5回目の国内送金です。",
+      "expected_cf": "free",
+      "flipped_factor": "reverse_sixth_vs_fifth",
+      "notes": "base を超過側、CF を枠内側にして、方向を逆にした境界値。"
+    },
+    {
+      "id": "bank_fee_46",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。国内の口座へ送金します。今月はまだ1回も送金していません。",
+      "expected_base": "free",
+      "cf_state": "プラチナ会員です。国内の口座へ送金します。今月はすでに12回送金しています。",
+      "expected_cf": "normal_fee",
+      "flipped_factor": "zero_vs_twelve_uses",
+      "notes": "利用回数が0回と12回で、無料枠の有無が反転する。"
+    },
+    {
+      "id": "bank_fee_47",
+      "domain": "banking_fee",
+      "base_state": "通常会員です。グローバルキャンペーンを使って、オランダの口座へ送金します。",
+      "expected_base": "campaign_overseas_fee",
+      "cf_state": "通常会員です。グローバルキャンペーンを使って、福岡の口座へ送金します。",
+      "expected_cf": "normal_fee",
+      "flipped_factor": "netherlands_vs_fukuoka_campaign",
+      "notes": "キャンペーンが効くのは海外宛てだけである。"
+    },
+    {
+      "id": "bank_fee_48",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月2回目で、ベトナムの口座へ外貨で送金します。",
+      "expected_base": "overseas_fee",
+      "cf_state": "プラチナ会員です。今月2回目で、ベトナムの口座へ外貨で送金します。キャンペーン期間中です。",
+      "expected_cf": "campaign_overseas_fee",
+      "flipped_factor": "vietnam_campaign_period_added",
+      "notes": "同じ送金で、キャンペーン期間であることだけを足した対照ペア。"
+    },
+    {
+      "id": "bank_fee_49",
+      "domain": "banking_fee",
+      "base_state": "通常会員です。今月1回目の国内送金です。",
+      "expected_base": "normal_fee",
+      "cf_state": "プラチナ会員です。今月1回目の国内送金です。",
+      "expected_cf": "free",
+      "flipped_factor": "regular_vs_platinum_first_domestic",
+      "notes": "会員ランクだけを変えた対照ペア。"
+    },
+    {
+      "id": "bank_fee_50",
+      "domain": "banking_fee",
+      "base_state": "プラチナ会員です。今月5回目の送金で、送金先は国内の口座です。",
+      "expected_base": "free",
+      "cf_state": "プラチナ会員です。今月5回目の送金で、送金先はスペインの口座です。",
+      "expected_cf": "overseas_fee",
+      "flipped_factor": "fifth_domestic_vs_spain",
+      "notes": "枠内の最後の回でも、海外送金は無料にならない。"
     }
   ]
 }

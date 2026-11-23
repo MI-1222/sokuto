@@ -1,0 +1,505 @@
+{
+  "source": "CLINC150 (clinc/oos-eval, plus) の test の範囲外 (oos) の発話を、日本語に訳したもの。原典は CC BY 3.0。MASSIVE の意図と話題が重なる発話 (ニュース、映画、交通、SNS 投稿、計算、音楽の検索、近隣の店舗や施設の検索) は除いた。",
+  "items": [
+    {
+      "id": "clinc150_oos_test_4515",
+      "english": "how is my driving",
+      "utterance": "私の運転はどうですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4527",
+      "english": "wash windshield",
+      "utterance": "フロントガラスを洗って。"
+    },
+    {
+      "id": "clinc150_oos_test_4536",
+      "english": "how many steps have i taken today",
+      "utterance": "今日は何歩歩きましたか。"
+    },
+    {
+      "id": "clinc150_oos_test_4540",
+      "english": "what are the different types of tvs",
+      "utterance": "テレビにはどんな種類がありますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4543",
+      "english": "how many miles does my car currently have",
+      "utterance": "今の車の走行距離は何マイルですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4548",
+      "english": "what is the best product for removing soap scum",
+      "utterance": "石けんかすを落とすのに、いちばんよい製品は何ですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4551",
+      "english": "show me a list of top rated airlines",
+      "utterance": "評価の高い航空会社の一覧を見せて。"
+    },
+    {
+      "id": "clinc150_oos_test_4558",
+      "english": "who were the superbowl 23 champions",
+      "utterance": "スーパーボウル 23 回大会の優勝チームはどこですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4587",
+      "english": "can you tell me the score of the heat game",
+      "utterance": "ヒートの試合のスコアを教えてくれますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4593",
+      "english": "why is the sky blue",
+      "utterance": "空はなぜ青いのですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4600",
+      "english": "can you tell me how to get gum out of my rug",
+      "utterance": "敷物についたガムの取り方を教えてくれますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4607",
+      "english": "what are the highest-rated android phones",
+      "utterance": "評価の高い Android スマートフォンはどれですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4628",
+      "english": "what are some good games for my android phone",
+      "utterance": "Android スマートフォン向けのおすすめゲームは何ですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4634",
+      "english": "how much memory do i have left on this phone",
+      "utterance": "このスマートフォンのメモリは、あとどれだけ残っていますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4643",
+      "english": "delete the contact uncle john from my phone",
+      "utterance": "スマートフォンから連絡先の「ジョンおじさん」を削除して。"
+    },
+    {
+      "id": "clinc150_oos_test_4668",
+      "english": "what's the way for delta to cancel a flight",
+      "utterance": "デルタ航空のフライトをキャンセルするにはどうすればいいですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4675",
+      "english": "what's the extended zipcode for my address",
+      "utterance": "私の住所の拡張郵便番号は何ですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4689",
+      "english": "how can i repair a broken watch",
+      "utterance": "壊れた腕時計はどうすれば直せますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4695",
+      "english": "i need to find a black suit under $100",
+      "utterance": "100 ドル以下の黒いスーツを探したい。"
+    },
+    {
+      "id": "clinc150_oos_test_4701",
+      "english": "look up prices for parking at the airport over the weekend",
+      "utterance": "週末の空港の駐車料金を調べて。"
+    },
+    {
+      "id": "clinc150_oos_test_4707",
+      "english": "check battery health on this device",
+      "utterance": "この端末のバッテリーの状態を確認して。"
+    },
+    {
+      "id": "clinc150_oos_test_4713",
+      "english": "i would like to find a stylish suit for a party",
+      "utterance": "パーティー向けのおしゃれなスーツを探したい。"
+    },
+    {
+      "id": "clinc150_oos_test_4716",
+      "english": "i need a laptop with 16gb of ram",
+      "utterance": "メモリが 16GB のノートパソコンが欲しい。"
+    },
+    {
+      "id": "clinc150_oos_test_4719",
+      "english": "what is a good chemistry experiment to learn from",
+      "utterance": "学びになる化学の実験は何がいいですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4725",
+      "english": "erase all voicemails in my inbox please",
+      "utterance": "受信箱のボイスメールをすべて消してください。"
+    },
+    {
+      "id": "clinc150_oos_test_4732",
+      "english": "what size pipes are used for sinks",
+      "utterance": "洗面台にはどのくらいの太さの配管を使いますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4738",
+      "english": "what store has the best deals going on right now",
+      "utterance": "今いちばんお買い得な店はどこですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4740",
+      "english": "am i currently connected to wifi",
+      "utterance": "今、Wi-Fi につながっていますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4744",
+      "english": "check the status of my amazon orders for me",
+      "utterance": "Amazon の注文の状況を確認して。"
+    },
+    {
+      "id": "clinc150_oos_test_4753",
+      "english": "can you give me some stress management tips",
+      "utterance": "ストレスの対処法を教えてくれますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4759",
+      "english": "how do i change my windshield wipers",
+      "utterance": "ワイパーの交換のしかたを教えて。"
+    },
+    {
+      "id": "clinc150_oos_test_4764",
+      "english": "please activate a wireless hotspot so i can use the internet",
+      "utterance": "ネットを使えるように、ワイヤレスのホットスポットを有効にして。"
+    },
+    {
+      "id": "clinc150_oos_test_4771",
+      "english": "what is my current signal strength",
+      "utterance": "今の電波の強さはどのくらいですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4778",
+      "english": "can you tell me local crime in my area",
+      "utterance": "この近所の犯罪の状況を教えてくれますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4780",
+      "english": "what is the warranty on my microwave",
+      "utterance": "電子レンジの保証はどうなっていますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4784",
+      "english": "what is the highest quality carpet available",
+      "utterance": "手に入るなかで最も品質の高いカーペットは何ですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4790",
+      "english": "what amendment guarantees the freedom of speech to americans",
+      "utterance": "アメリカ人に言論の自由を保障しているのは、憲法のどの修正条項ですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4802",
+      "english": "who created the world in greek mythology",
+      "utterance": "ギリシャ神話では、誰が世界を創ったのですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4808",
+      "english": "where's the best place to hike in the rockies",
+      "utterance": "ロッキー山脈でいちばんおすすめのハイキング先はどこですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4820",
+      "english": "is insomnia curable",
+      "utterance": "不眠症は治りますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4826",
+      "english": "what's the most practiced form of mma in the world",
+      "utterance": "世界でいちばん広く行われている総合格闘技の形式は何ですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4844",
+      "english": "what's the cost of buying a sump pump",
+      "utterance": "排水ポンプを買うと、いくらかかりますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4850",
+      "english": "give me a suggestion for roofers",
+      "utterance": "屋根職人を紹介してください。"
+    },
+    {
+      "id": "clinc150_oos_test_4852",
+      "english": "what's the safest pet to be around toddlers",
+      "utterance": "幼い子どもがいる家でいちばん安全なペットは何ですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4862",
+      "english": "please give me a listing of all the bottled water brands in the area",
+      "utterance": "この地域で売られているボトル入り飲料水のブランドを一覧にして。"
+    },
+    {
+      "id": "clinc150_oos_test_4871",
+      "english": "how much is the new nikon camera",
+      "utterance": "ニコンの新しいカメラはいくらですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4876",
+      "english": "how safe is it to consume the substance h2o",
+      "utterance": "H2O という物質を摂取するのは、どのくらい安全ですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4877",
+      "english": "how many elements are on the periodic table",
+      "utterance": "周期表には元素がいくつありますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4883",
+      "english": "what is a normal resting heart rate",
+      "utterance": "安静時の心拍数の正常値はどのくらいですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4884",
+      "english": "should i run every day",
+      "utterance": "毎日走ったほうがいいですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4889",
+      "english": "what are popular lifestyle magazines",
+      "utterance": "人気のライフスタイル雑誌は何ですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4901",
+      "english": "i need for you to look up some of the major gods in mythology",
+      "utterance": "神話に出てくる主な神々を調べてください。"
+    },
+    {
+      "id": "clinc150_oos_test_4907",
+      "english": "what zelda games are available on the switch",
+      "utterance": "Switch で遊べるゼルダのゲームは何ですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4913",
+      "english": "what should i do if it hurts when i pee",
+      "utterance": "排尿のときに痛むなら、どうすればいいですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4919",
+      "english": "how long is the school year",
+      "utterance": "学年の期間はどのくらいですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4925",
+      "english": "who teaches english near me",
+      "utterance": "近くに英語を教えている人はいますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4943",
+      "english": "when are the winter olympic games",
+      "utterance": "冬季オリンピックはいつ開かれますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4949",
+      "english": "how many people live in vermillion",
+      "utterance": "バーミリオンには何人が住んでいますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4955",
+      "english": "what does a flashing yellow light mean",
+      "utterance": "黄色の点滅信号は何を意味しますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4961",
+      "english": "where can i get the flu shot",
+      "utterance": "インフルエンザの予防接種はどこで受けられますか。"
+    },
+    {
+      "id": "clinc150_oos_test_4967",
+      "english": "i need you to check the resistance of a coil wrapped 6 times with an id of 25mm",
+      "utterance": "内径 25mm の筒に 6 回巻いたコイルの抵抗を調べてください。"
+    },
+    {
+      "id": "clinc150_oos_test_4973",
+      "english": "when should you mow your grass after it's rained",
+      "utterance": "雨が降ったあと、芝刈りはいつすればいいですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4986",
+      "english": "which medicine to relieve my cough",
+      "utterance": "咳を和らげるには、どの薬がいいですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4992",
+      "english": "how to fix walls",
+      "utterance": "壁を修理するにはどうすればいいですか。"
+    },
+    {
+      "id": "clinc150_oos_test_4998",
+      "english": "where should i go if i hammered a nail through my foot",
+      "utterance": "足に釘を打ち込んでしまったら、どこへ行けばいいですか。"
+    },
+    {
+      "id": "clinc150_oos_test_5004",
+      "english": "i need to hire a grass treatment specialist",
+      "utterance": "芝生の手入れの専門家を雇いたい。"
+    },
+    {
+      "id": "clinc150_oos_test_5010",
+      "english": "when was albert einstein born",
+      "utterance": "アルベルト・アインシュタインはいつ生まれましたか。"
+    },
+    {
+      "id": "clinc150_oos_test_5016",
+      "english": "tell me more about bill gates",
+      "utterance": "ビル・ゲイツについてもっと教えて。"
+    },
+    {
+      "id": "clinc150_oos_test_5020",
+      "english": "adjust the contrast of the black and white photos",
+      "utterance": "白黒写真のコントラストを調整して。"
+    },
+    {
+      "id": "clinc150_oos_test_5035",
+      "english": "tell me how to perform cpr",
+      "utterance": "心肺蘇生のやり方を教えて。"
+    },
+    {
+      "id": "clinc150_oos_test_5036",
+      "english": "create a for-while loop that continues 10 times",
+      "utterance": "10 回繰り返す for-while ループを作って。"
+    },
+    {
+      "id": "clinc150_oos_test_5041",
+      "english": "do you own the mineral rights to gold nuggets you find in your back yard",
+      "utterance": "自宅の裏庭で見つけた金塊の鉱業権は、自分のものになりますか。"
+    },
+    {
+      "id": "clinc150_oos_test_5047",
+      "english": "what's the main export by the peoples of greenland",
+      "utterance": "グリーンランドの人々の主な輸出品は何ですか。"
+    },
+    {
+      "id": "clinc150_oos_test_5066",
+      "english": "start a speech on microbes for me",
+      "utterance": "微生物についてのスピーチを始めてください。"
+    },
+    {
+      "id": "clinc150_oos_test_5076",
+      "english": "what do you do if your cat eats an octopus",
+      "utterance": "猫がタコを食べてしまったら、どうすればいいですか。"
+    },
+    {
+      "id": "clinc150_oos_test_5078",
+      "english": "look up the top 3 selling post modern artists in the united states",
+      "utterance": "アメリカで売れているポストモダンの芸術家の上位 3 人を調べて。"
+    },
+    {
+      "id": "clinc150_oos_test_5091",
+      "english": "program my new robot to bring me snacks",
+      "utterance": "新しいロボットに、おやつを持ってこさせるようプログラムして。"
+    },
+    {
+      "id": "clinc150_oos_test_5097",
+      "english": "see if you can purchase a spacesuit online",
+      "utterance": "宇宙服をオンラインで買えるか調べて。"
+    },
+    {
+      "id": "clinc150_oos_test_5105",
+      "english": "how to plan for weddings",
+      "utterance": "結婚式の計画の立て方を教えて。"
+    },
+    {
+      "id": "clinc150_oos_test_5117",
+      "english": "pull up the classifieds and read the career section to me",
+      "utterance": "案内広告を開いて、求人欄を読み上げて。"
+    },
+    {
+      "id": "clinc150_oos_test_5123",
+      "english": "show me all biographies on teddy kennedy",
+      "utterance": "テッド・ケネディの伝記をすべて見せて。"
+    },
+    {
+      "id": "clinc150_oos_test_5129",
+      "english": "look up ways for me to advance my job placement",
+      "utterance": "仕事での昇進の方法を調べて。"
+    },
+    {
+      "id": "clinc150_oos_test_5135",
+      "english": "tell me who makes the best dvd's for movie storage",
+      "utterance": "映画の保存用に、いちばんよい DVD を作っているのはどこですか。"
+    },
+    {
+      "id": "clinc150_oos_test_5141",
+      "english": "tell me what my current eyeglasses prescription is",
+      "utterance": "今の眼鏡の度数を教えて。"
+    },
+    {
+      "id": "clinc150_oos_test_5147",
+      "english": "show me the goals of my local police department in terms of reducing crime",
+      "utterance": "地元の警察が掲げている、犯罪を減らすための目標を見せて。"
+    },
+    {
+      "id": "clinc150_oos_test_5153",
+      "english": "give me the number of a traffic attorney near here",
+      "utterance": "この近くの交通問題を扱う弁護士の番号を教えて。"
+    },
+    {
+      "id": "clinc150_oos_test_5159",
+      "english": "tell me where to go to get my son enrolled in public kindergarten",
+      "utterance": "息子を公立の幼稚園に入れるには、どこへ行けばいいですか。"
+    },
+    {
+      "id": "clinc150_oos_test_5165",
+      "english": "give me a list of the top 5 issues people have in this country",
+      "utterance": "この国で人々が抱えている問題の上位 5 つを挙げて。"
+    },
+    {
+      "id": "clinc150_oos_test_5171",
+      "english": "tell me how to make a lesson plan",
+      "utterance": "授業計画の作り方を教えて。"
+    },
+    {
+      "id": "clinc150_oos_test_5177",
+      "english": "tell me what the best shampoo is for someone with dry scalp",
+      "utterance": "乾燥した頭皮にいちばん合うシャンプーは何ですか。"
+    },
+    {
+      "id": "clinc150_oos_test_5180",
+      "english": "how do i set the time on my tag heuer",
+      "utterance": "タグ・ホイヤーの時刻はどうやって合わせますか。"
+    },
+    {
+      "id": "clinc150_oos_test_5195",
+      "english": "are all the street lamps working on my street",
+      "utterance": "私の通りの街灯は、すべて点いていますか。"
+    },
+    {
+      "id": "clinc150_oos_test_5201",
+      "english": "where can i get 100% merino wool t-shirts on the internet",
+      "utterance": "メリノウール 100% の T シャツは、ネットのどこで買えますか。"
+    },
+    {
+      "id": "clinc150_oos_test_5207",
+      "english": "tell me about the amusement park",
+      "utterance": "その遊園地について教えて。"
+    },
+    {
+      "id": "clinc150_oos_test_5213",
+      "english": "compare prices of malt-o-meal to kelloggs",
+      "utterance": "モルトオミールとケロッグの価格を比べて。"
+    },
+    {
+      "id": "clinc150_oos_test_5237",
+      "english": "accept incoming phone call",
+      "utterance": "かかってきた電話に出て。"
+    },
+    {
+      "id": "clinc150_oos_test_5243",
+      "english": "google \"odell beckham free agency\"",
+      "utterance": "Google で「オデル・ベッカム フリーエージェント」を検索して。"
+    },
+    {
+      "id": "clinc150_oos_test_5249",
+      "english": "look on amazon for the price of a nitendo switch",
+      "utterance": "Amazon で Nintendo Switch の値段を調べて。"
+    },
+    {
+      "id": "clinc150_oos_test_5316",
+      "english": "describe to me how i can learn to make small talk",
+      "utterance": "世間話のしかたを身につける方法を説明して。"
+    },
+    {
+      "id": "clinc150_oos_test_5348",
+      "english": "can you enable subtitles",
+      "utterance": "字幕を有効にしてもらえますか。"
+    }
+  ]
+}

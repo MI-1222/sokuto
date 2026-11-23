@@ -747,3 +747,267 @@ def test_real_measurement_requires_executor() -> None:
         CounterfactualEvaluator().evaluate_suite(
             _load_suite(), simulated=False, dag_executor=None
         )
+
+
+# --- ノードごとの正解率 (到達可能性での判定) ---
+
+
+def _two_level_dag() -> dict:
+    """2 段の分岐を持つ DAG 定義 (a -> b または deny、b -> free または fee)。"""
+
+    def choice(labels: list[str]) -> dict:
+        return {
+            "type": "choice",
+            "instructions": "判定",
+            "criteria": {x: x for x in labels},
+        }
+
+    def noul(target_true: str, target_false: str) -> dict:
+        return {
+            "node_type": "inference",
+            "question": {"type": "noul", "instructions": "質問"},
+            "conditions": [
+                {
+                    "field": "answer",
+                    "op": "eq",
+                    "value": True,
+                    "target_node": target_true,
+                },
+                {
+                    "field": "answer",
+                    "op": "eq",
+                    "value": False,
+                    "target_node": target_false,
+                },
+            ],
+        }
+
+    return {
+        "dag_id": "t",
+        "entry_node": "a",
+        "nodes": {
+            "a": noul("b", "deny"),
+            "b": noul("free", "fee"),
+            "free": {"node_type": "inference", "question": choice(["free"])},
+            "fee": {"node_type": "inference", "question": choice(["fee"])},
+            "deny": {"node_type": "inference", "question": choice(["denied"])},
+        },
+    }
+
+
+def test_reachable_labels_collects_terminal_labels_per_node() -> None:
+    """各ノードから到達できる終端ラベルの集合を求められることの確認。"""
+    from eval.bench_counterfactual import reachable_labels
+
+    labels = reachable_labels(_two_level_dag())
+    assert labels["a"] == {"free", "fee", "denied"}
+    assert labels["b"] == {"free", "fee"}
+    assert labels["free"] == {"free"}
+
+
+def test_score_node_choices_marks_all_correct_on_expected_path() -> None:
+    """期待ラベルへ至る経路では、全ノードが正解になることの確認。"""
+    from eval.bench_counterfactual import score_node_choices
+
+    scores = score_node_choices(_two_level_dag(), ["a", "b", "fee"], "fee")
+    assert scores == {"a": True, "b": True}
+
+
+def test_score_node_choices_blames_first_node_leaving_expected_labels() -> None:
+    """期待ラベルへ到達できない分岐を選んだノードだけが誤りになり、終端ノードは採点されないことの確認。"""
+    from eval.bench_counterfactual import score_node_choices
+
+    scores = score_node_choices(_two_level_dag(), ["a", "deny"], "fee")
+    assert scores == {"a": False}
+
+
+def test_score_node_choices_blames_second_node_when_first_is_fine() -> None:
+    """途中までは正しく、2 つ目の分岐で外れた場合に、そのノードだけが誤りになることの確認。"""
+    from eval.bench_counterfactual import score_node_choices
+
+    scores = score_node_choices(_two_level_dag(), ["a", "b", "free"], "fee")
+    assert scores == {"a": True, "b": False}
+
+
+def test_score_node_choices_treats_escalation_as_error_at_last_node() -> None:
+    """遷移先を持つノードで止まった場合 (エスカレーションなど) は、最後のノードが誤りになることの確認。"""
+    from eval.bench_counterfactual import score_node_choices
+
+    scores = score_node_choices(_two_level_dag(), ["a", "b"], "fee")
+    assert scores == {"a": True, "b": False}
+
+
+def test_score_node_choices_returns_empty_for_empty_path() -> None:
+    """経路が空 (経路を返さない実行器) なら、採点対象が無いことの確認。"""
+    from eval.bench_counterfactual import score_node_choices
+
+    assert score_node_choices(_two_level_dag(), [], "fee") == {}
+
+
+def test_adapter_extracts_execution_path() -> None:
+    """応答の経路 (`execution_path`) が、実行結果に引き継がれることの確認。"""
+    from eval.bench_counterfactual import SokutoDagExecutor
+
+    response = _dag_response("fee")
+    response["execution_path"] = ["a", "b", "fee"]
+    result = SokutoDagExecutor(_FakeClient(response)).execute_dag({}, "入力")
+    assert result.execution_path == ("a", "b", "fee")
+
+
+def test_evaluate_suite_reports_node_accuracy_from_real_paths() -> None:
+    """実測では、ノードごとの到達数と正解数が集計されることの確認。"""
+    from eval.bench_counterfactual import CounterfactualEvaluator, DagExecution
+    from eval.prompt_recipe import ContrastPair, ContrastSetSuite
+
+    dag = _two_level_dag()
+    pairs = [
+        ContrastPair(
+            id=f"p{i}",
+            domain="d",
+            base_state=f"b{i}",
+            expected_base="free",
+            cf_state=f"c{i}",
+            expected_cf="fee",
+            flipped_factor=f"f{i}",
+        )
+        for i in range(2)
+    ]
+    suite = ContrastSetSuite(
+        domain="d", policy_description="規約", dag_definition=dag, pairs=pairs
+    )
+
+    class Executor:
+        def evaluate_monolithic(self, state, expected, suite):
+            return True
+
+        def execute_dag(self, dag_definition, state):
+            if state == "c1":  # 2 組目の CF 側だけ、deny へ外れる。
+                return DagExecution("denied", 2, 1.0, False, ("a", "deny"))
+            decision = "free" if state.startswith("b") else "fee"
+            return DagExecution(decision, 3, 1.0, False, ("a", "b", decision))
+
+    result = CounterfactualEvaluator().evaluate_suite(
+        suite, simulated=False, dag_executor=Executor()
+    )
+    assert result.dag_node_accuracy is not None
+    assert result.dag_node_accuracy["a"] == {
+        "reached": 4,
+        "correct": 3,
+        "accuracy": 0.75,
+    }
+    assert result.dag_node_accuracy["b"] == {
+        "reached": 3,
+        "correct": 3,
+        "accuracy": 1.0,
+    }
+    assert "deny" not in result.dag_node_accuracy
+    assert "fee" not in result.dag_node_accuracy
+
+
+def test_evaluate_suite_omits_node_accuracy_when_simulated() -> None:
+    """シミュレーションでは、ノードごとの正解率を出さないことの確認。"""
+    from eval.bench_counterfactual import CounterfactualEvaluator
+
+    suite = _load_suite("banking_fee")
+    assert CounterfactualEvaluator().evaluate_suite(suite).dag_node_accuracy is None
+
+
+def test_reachable_labels_terminates_on_cycle() -> None:
+    """循環を含む DAG でも、到達可能なラベルの集合を求めて停止することの確認。"""
+    from eval.bench_counterfactual import reachable_labels
+
+    dag = _two_level_dag()
+    # b の偽側を a へ戻す循環にする。
+    dag["nodes"]["b"]["conditions"][1]["target_node"] = "a"
+    labels = reachable_labels(dag)
+    assert labels["a"] == {"free", "denied"}
+    assert labels["b"] == {"free", "denied"}
+
+
+def test_reachable_labels_follows_parallel_join_node() -> None:
+    """並列ノードは、合流先 (`join_node`) の先へ到達できるものとして扱うことの確認。"""
+    from eval.bench_counterfactual import reachable_labels
+
+    dag = _two_level_dag()
+    dag["nodes"]["p"] = {
+        "node_type": "parallel",
+        "parallel_nodes": ["a"],
+        "join_node": "fee",
+    }
+    assert reachable_labels(dag)["p"] == {"fee"}
+
+
+def test_score_node_choices_accepts_branch_reaching_expected_via_both_sides() -> None:
+    """どちらの分岐からも期待ラベルへ到達できるノードは、どちらを選んでも正解になることの確認。"""
+    from eval.bench_counterfactual import score_node_choices
+
+    dag = _two_level_dag()
+    dag["nodes"]["deny"] = dag["nodes"]["fee"]  # a の偽側も fee へ到達する。
+    assert score_node_choices(dag, ["a", "deny"], "fee")["a"] is True
+    assert score_node_choices(dag, ["a", "b", "fee"], "fee")["a"] is True
+
+
+def test_score_node_choices_keeps_last_score_for_revisited_node() -> None:
+    """同じノードを複数回通った場合は、最後の採点が残ることの確認。"""
+    from eval.bench_counterfactual import score_node_choices
+
+    dag = _two_level_dag()
+    dag["nodes"]["b"]["conditions"][1]["target_node"] = "a"
+    # a -> b -> a (戻る) -> deny で終わる。a の最後の遷移先 deny は期待ラベル fee へ到達できない。
+    scores = score_node_choices(dag, ["a", "b", "a", "deny"], "fee")
+    assert scores["a"] is False
+
+
+def test_score_node_choices_does_not_score_multi_label_terminal() -> None:
+    """複数ラベルを持つ終端ノードも、採点の対象外であることの確認。"""
+    from eval.bench_counterfactual import score_node_choices
+
+    dag = _two_level_dag()
+    dag["nodes"]["fee"]["question"]["criteria"] = {"fee": "手数料", "free": "無料"}
+    scores = score_node_choices(dag, ["a", "b", "fee"], "fee")
+    assert scores == {"a": True, "b": True}
+
+
+def test_adapter_extracts_execution_path_on_escalation() -> None:
+    """エスカレーション応答でも、経路が実行結果に引き継がれることの確認。"""
+    from eval.bench_counterfactual import SokutoDagExecutor
+
+    response = _dag_response(None, status="escalated", steps=2)
+    response["execution_path"] = ["a", "b"]
+    result = SokutoDagExecutor(_FakeClient(response)).execute_dag({}, "入力")
+    assert result.execution_path == ("a", "b")
+    assert result.decision is None
+
+
+def test_evaluate_suite_omits_node_accuracy_when_executor_returns_no_path() -> None:
+    """実測でも、経路を返さない実行器ではノードごとの正解率が出ないことの確認。"""
+    from eval.bench_counterfactual import CounterfactualEvaluator, DagExecution
+
+    suite = _load_suite("banking_fee")
+
+    class NoPathExecutor:
+        def evaluate_monolithic(self, state, expected, suite):
+            return True
+
+        def execute_dag(self, dag_definition, state):
+            expected = {p.base_state: p.expected_base for p in suite.pairs}
+            expected.update({p.cf_state: p.expected_cf for p in suite.pairs})
+            return DagExecution(expected[state], 1, 1.0, False)
+
+    result = CounterfactualEvaluator().evaluate_suite(
+        suite, simulated=False, dag_executor=NoPathExecutor()
+    )
+    assert result.dag_node_accuracy is None
+
+
+@pytest.mark.parametrize("name", ["banking_fee", "ecommerce_return", "security_triage"])
+def test_bundled_dags_reach_every_expected_label_from_entry(name: str) -> None:
+    """同梱の対照セットで、入口ノードから、すべての期待ラベルへ到達できることの確認。"""
+    from eval.bench_counterfactual import reachable_labels
+
+    suite = _load_suite(name)
+    labels = reachable_labels(suite.dag_definition)[suite.dag_definition["entry_node"]]
+    expected = {p.expected_base for p in suite.pairs} | {
+        p.expected_cf for p in suite.pairs
+    }
+    assert expected <= labels

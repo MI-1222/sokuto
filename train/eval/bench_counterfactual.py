@@ -18,6 +18,7 @@ Exit Criteria である「ルール誤適用率 2% 未満」を満たすこと�
 
 import json
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -132,6 +133,11 @@ class CounterfactualDomainResult:
         dag_misapplication_rate (float): マイクロ決定 DAG でのルール誤適用率。
         dag_avg_steps (float): DAG 実行時の平均推論ステップ数 (Short-circuit 効果)。
         dag_avg_latency_ms (float): DAG 実行時の平均レイテンシ (ミリ秒)。
+        monolithic_confusion (dict[str, int] | None): 単一パスの混同行列。
+        dag_confusion (dict[str, int] | None): DAG の混同行列。
+        dag_node_accuracy (dict[str, dict[str, float]] | None): DAG のノードごとの
+            到達数 (`reached`)、正解数 (`correct`)、正解率 (`accuracy`)。
+            実測で、実行器が経路を返した場合のみ値を持つ。採点は `score_node_choices` に従う。
     """
 
     domain: str
@@ -148,6 +154,7 @@ class CounterfactualDomainResult:
     dag_avg_latency_ms: float
     monolithic_confusion: dict[str, int] | None = None
     dag_confusion: dict[str, int] | None = None
+    dag_node_accuracy: dict[str, dict[str, float]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """辞書表現に変換する。"""
@@ -216,12 +223,15 @@ class DagExecution:
         steps_count (int): 実行されたステップ数。
         duration_ms (float): サーバー側の DAG 全体の所要時間 (ミリ秒)。
         escalated (bool): エスカレーションで終了したか。
+        execution_path (tuple[str, ...]): 実行したノード ID を実行順に並べたもの。
+            経路を返さない実行器では空で、ノードごとの正解率は集計されない。
     """
 
     decision: str | None
     steps_count: int
     duration_ms: float
     escalated: bool
+    execution_path: tuple[str, ...] = ()
 
 
 class SokutoDagExecutor:
@@ -273,6 +283,7 @@ class SokutoDagExecutor:
             steps_count=int(usage["steps_executed"]),
             duration_ms=float(usage["total_duration_ms"]),
             escalated=escalated,
+            execution_path=tuple(response.get("execution_path", [])),
         )
 
     def evaluate_monolithic(
@@ -373,6 +384,84 @@ def _terminal_label_descriptions(dag_definition: dict[str, Any]) -> dict[str, st
     return descriptions
 
 
+def _successors(node: dict[str, Any]) -> list[str]:
+    """ノードの遷移先 (条件の遷移先、または並列ノードの合流先) を返す。"""
+    if node.get("node_type") == "parallel":
+        return [node["join_node"]]
+    return [condition["target_node"] for condition in node.get("conditions", [])]
+
+
+def reachable_labels(dag_definition: dict[str, Any]) -> dict[str, set[str]]:
+    """各ノードから到達できる終端の判定ラベルの集合を求める。
+
+    終端ノードは、遷移先を持たない Choice 推論ノードで、`criteria` のキーがラベルになる。
+    ノード自身が終端なら、自身のラベルを含む。循環があっても停止する。
+
+    Args:
+        dag_definition (dict[str, Any]): DAG 定義。
+
+    Returns:
+        dict[str, set[str]]: ノード ID から、到達できるラベルの集合への対応。
+    """
+    nodes: dict[str, Any] = dag_definition.get("nodes", {})
+    result: dict[str, set[str]] = {}
+    for start in nodes:
+        labels: set[str] = set()
+        seen: set[str] = set()
+        stack = [start]
+        while stack:
+            node_id = stack.pop()
+            if node_id in seen or node_id not in nodes:
+                continue
+            seen.add(node_id)
+            node = nodes[node_id]
+            successors = _successors(node)
+            question = node.get("question")
+            if not successors and question and question.get("type") == "choice":
+                labels.update(question["criteria"])
+            stack.extend(successors)
+        result[start] = labels
+    return result
+
+
+def score_node_choices(
+    dag_definition: dict[str, Any],
+    execution_path: Sequence[str],
+    expected_label: str,
+) -> dict[str, bool]:
+    """1 回の DAG 実行について、通った分岐ノードごとの正誤を採点する。
+
+    正誤は到達可能性で決める。ノードは、次に選んだノードから期待ラベルへ到達できれば
+    正解とする。どちらの分岐からも期待ラベルへ到達できるノードは、常に正解になる。
+    遷移先を持たない終端ノードは、分岐を選ばないため採点しない。
+    上流の誤分岐で到達した終端ノードを誤りと数えないためである。
+    遷移先を持つノードで経路が終わった場合 (エスカレーションや打ち切り) は、
+    そのノードを誤りとする。
+    同じノードを複数回通った場合は、最後の採点を残す。
+
+    Args:
+        dag_definition (dict[str, Any]): DAG 定義。
+        execution_path (Sequence[str]): 実行したノード ID の列。
+        expected_label (str): 期待される判定ラベル。
+
+    Returns:
+        dict[str, bool]: 分岐ノードの ID から正誤への対応。経路が空なら空の辞書。
+    """
+    if not execution_path:
+        return {}
+    nodes: dict[str, Any] = dag_definition.get("nodes", {})
+    labels = reachable_labels(dag_definition)
+    scores: dict[str, bool] = {}
+    for index, node_id in enumerate(execution_path):
+        if index + 1 < len(execution_path):
+            scores[node_id] = expected_label in labels.get(
+                execution_path[index + 1], set()
+            )
+        elif node_id in nodes and _successors(nodes[node_id]):
+            scores[node_id] = False
+    return scores
+
+
 class CounterfactualEvaluator:
     """前提可変・反事実対照テスト評価エンジン。
 
@@ -463,6 +552,8 @@ class CounterfactualEvaluator:
 
         steps_list: list[float] = []
         latencies: list[float] = []
+        node_reached: dict[str, int] = {}
+        node_correct: dict[str, int] = {}
 
         for pair in suite.pairs:
             # === Monolithic 推論 ===
@@ -518,6 +609,20 @@ class CounterfactualEvaluator:
                 )
                 d_base_ok = base_res.decision == pair.expected_base
                 d_cf_ok = cf_res.decision == pair.expected_cf
+                for res, expected in (
+                    (base_res, pair.expected_base),
+                    (cf_res, pair.expected_cf),
+                ):
+                    node_scores = score_node_choices(
+                        suite.dag_definition,
+                        getattr(res, "execution_path", ()),
+                        expected,
+                    )
+                    for node_id, is_correct in node_scores.items():
+                        node_reached[node_id] = node_reached.get(node_id, 0) + 1
+                        node_correct[node_id] = node_correct.get(node_id, 0) + int(
+                            is_correct
+                        )
                 steps = (base_res.steps_count + cf_res.steps_count) / 2
                 latency_ms = (base_ms + cf_ms) / 2
 
@@ -576,6 +681,15 @@ class CounterfactualEvaluator:
             dag_avg_latency_ms=float(np.mean(latencies)),
             monolithic_confusion=mono_conf,
             dag_confusion=dag_conf,
+            dag_node_accuracy={
+                node_id: {
+                    "reached": reached,
+                    "correct": node_correct[node_id],
+                    "accuracy": node_correct[node_id] / reached,
+                }
+                for node_id, reached in node_reached.items()
+            }
+            or None,
         )
 
     def evaluate_directory(

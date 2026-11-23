@@ -147,13 +147,15 @@ def test_bundled_checklist_covers_every_capability_with_balanced_labels() -> Non
     """同梱の評価セットが、全切り口を含み、真の件が各切り口で 5 件であることの確認。
 
     `missing_info` は、真、矛盾する偽、保留を期待する件が 5 件ずつで、15 件である。
+    `regression` は、真と偽が 1 件ずつの 2 件である。
     """
     cases = load_checklist()
+    expected_counts = {"missing_info": (15, 5), "regression": (2, 1)}
     for capability in CAPABILITIES:
         group = [case for case in cases if case.capability == capability]
-        expected_count = 15 if capability == "missing_info" else 10
+        expected_count, expected_true = expected_counts.get(capability, (10, 5))
         assert len(group) == expected_count, capability
-        assert sum(case.label for case in group) == 5, capability
+        assert sum(case.label for case in group) == expected_true, capability
     contradicted = [
         case
         for case in cases
@@ -341,7 +343,7 @@ def test_run_checklist_diagnostic_half_everywhere_does_not_score_perfect() -> No
     missing = summary["capability=missing_info"]
     assert missing.accuracy == pytest.approx(10 / 15)
     assert missing.uncertain_in_band_rate == 1.0
-    assert summary["all"].accuracy == pytest.approx(30 / 55)
+    assert summary["all"].accuracy == pytest.approx(31 / 57)
 
 
 def test_run_checklist_diagnostic_binary_answers_fail_uncertain_cases() -> None:
@@ -352,14 +354,14 @@ def test_run_checklist_diagnostic_binary_answers_fail_uncertain_cases() -> None:
     assert missing.binary_accuracy == 1.0
     assert missing.uncertain_in_band_rate == 0.0
     assert len(missing.wrong_ids) == 5
-    assert summary["all"].accuracy == pytest.approx(50 / 55)
+    assert summary["all"].accuracy == pytest.approx(52 / 57)
 
 
 def test_run_checklist_diagnostic_constant_true_scores_only_true_cases() -> None:
     """常に真と答える疑似サーバーで、正解は真の件だけになり、誤答が偽の件になることの確認。"""
     cases = load_checklist()
     _, _, summary = run_checklist_diagnostic(make_server("constant"), cases)
-    assert summary["all"].accuracy == pytest.approx(25 / 55)
+    assert summary["all"].accuracy == pytest.approx(26 / 57)
     assert summary["all"].predicted_true_rate == 1.0
     assert set(summary["all"].wrong_ids) == {c.case_id for c in cases if not c.label}
 
@@ -398,17 +400,27 @@ RELATIVE_DATE_WORDS = (
 )
 
 
+ALLOWED_RELATIVE_WORDS: dict[str, tuple[str, ...]] = {
+    "regression-quickstart-churn-risk": ("先週",),
+    "regression-quickstart-churn-risk-control": ("先週",),
+}
+"""実際の例の文面を保つため、相対日時の語を許す件。"""
+
+
 def test_bundled_checklist_does_not_depend_on_run_date() -> None:
     """State と質問に相対日時の語が無く、実行日で正解が変わらないことの確認。
 
     サーバーは相対日時の語に日付を注記し、State の末尾に現在時刻を付ける。
+    quickstart の文面をそのまま使う件だけ、「先週」を許す (`ALLOWED_RELATIVE_WORDS`)。
+    解約の意思の有無で正解が決まり、日付の注記では変わらない。
     """
     for case in load_checklist():
         text = case.state + case.question
+        allowed = ALLOWED_RELATIVE_WORDS.get(case.case_id, ())
         assert not re.search(r"20\d\d[年/-]", text), case.case_id
-        assert not any(word in text.lower() for word in RELATIVE_DATE_WORDS), (
-            case.case_id
-        )
+        assert not any(
+            word in text.lower() and word not in allowed for word in RELATIVE_DATE_WORDS
+        ), case.case_id
 
 
 def test_summarize_wilson_interval_matches_known_values() -> None:
@@ -600,3 +612,29 @@ def test_parse_checklist_normalizes_question_whitespace_and_marks() -> None:
     }
     with pytest.raises(ValueError, match="State と質問の組が重複"):
         parse_checklist(raw)
+
+
+def test_bundled_checklist_regression_keeps_quickstart_churn_risk_question() -> None:
+    """回帰の件が、クイックスタートの解約リスクの質問と State を保ち、対照の State に解約の意思が無いことの確認。"""
+    group = {
+        case.case_id: case
+        for case in load_checklist()
+        if case.capability == "regression"
+    }
+    target = group["regression-quickstart-churn-risk"]
+    control = group["regression-quickstart-churn-risk-control"]
+    quickstart = Path(__file__).parents[2] / "docs/getting-started/quickstart.md"
+    assert quickstart.exists(), "quickstart.md が見つかりません。"
+    text = quickstart.read_text(encoding="utf-8")
+    assert target.state in text
+    assert target.question in text
+    assert target.question == control.question
+    target_sentences = target.state.split("。")
+    control_sentences = control.state.split("。")
+    removed = [s for s in target_sentences if s not in control_sentences]
+    assert len(removed) == 1
+    assert "解約" in removed[0]
+    assert [s for s in target_sentences if s in control_sentences] == control_sentences
+    assert (target.label, control.label) == (True, False)
+    assert "解約" in target.state
+    assert not any(word in control.state for word in ("解約", "契約解除", "乗り換え"))

@@ -13,14 +13,17 @@ Exit Criteria である「ルール誤適用率 2% 未満」を満たすこと�
 組数の不足か、誤りの件数が原因で True になり、致命的な誤りを落とす最低ラインとしてのみ使える。
 既定のシミュレーションは乱数による仮の値であり、実測ではない。
 実モデルの判定には、`dag_executor` を渡して実測する。
+`SokutoDagExecutor` で `SokutoClient` を包んで渡せば、DAG 側と単一パス側の両方を実測できる。
 """
 
+import json
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 
 import numpy as np
+from pydantic import Field, create_model
 from scipy import stats
 
 from eval.prompt_recipe import ContrastSetSuite
@@ -203,6 +206,171 @@ class CounterfactualSuiteResult:
         }
 
 
+@dataclass
+class DagExecution:
+    """`SokutoDagExecutor` が返す、DAG 1 回分の実行結果。
+
+    Attributes:
+        decision (str | None): 終端の Choice ノードが選んだラベル。
+            エスカレーションで終了した場合は None。
+        steps_count (int): 実行されたステップ数。
+        duration_ms (float): サーバー側の DAG 全体の所要時間 (ミリ秒)。
+        escalated (bool): エスカレーションで終了したか。
+    """
+
+    decision: str | None
+    steps_count: int
+    duration_ms: float
+    escalated: bool
+
+
+class SokutoDagExecutor:
+    """`SokutoClient.execute_dag` を、対照評価の実行器インターフェースに合わせる薄いアダプタ。
+
+    終端ノードは Choice 質問であり (同梱の対照セットは criteria のキーが 1 つ)、判定ラベルは
+    `final_decision["choice"]` から得る。
+    単一パス側は、終端ノードのラベルを候補とする単一の Choice 質問で実測する。
+
+    Attributes:
+        client (Any): `execute_dag(dag_definition, state)` と `predict(model_cls, state)` を持つクライアント。
+    """
+
+    def __init__(self, client: Any) -> None:
+        """SokutoDagExecutor を初期化する。
+
+        Args:
+            client (Any): `SokutoClient` など、DAG 応答の辞書を返すクライアント。
+        """
+        self.client = client
+        self._decision_models: dict[tuple[tuple[str, str], ...], Any] = {}
+
+    def execute_dag(self, dag_definition: dict[str, Any], state: str) -> DagExecution:
+        """DAG を 1 回実行し、評価に必要な値だけを取り出す。
+
+        Args:
+            dag_definition (dict[str, Any]): DAG 定義。
+            state (str): 判断対象の入力文。
+
+        Returns:
+            DagExecution: 判定ラベル、ステップ数、所要時間、エスカレーションの有無。
+
+        Raises:
+            ValueError: 終端の判定が Choice 型でない場合。
+        """
+        response = self.client.execute_dag(dag_definition, state)
+        usage = response["usage"]
+        escalated = response["status"] == "escalated"
+        decision: str | None = None
+        final = response.get("final_decision")
+        if not escalated and final is not None:
+            if final.get("type") != "choice":
+                raise ValueError(
+                    f"終端ノードの判定が Choice 型ではありません: {final.get('type')}"
+                )
+            decision = final["choice"]
+        return DagExecution(
+            decision=decision,
+            steps_count=int(usage["steps_executed"]),
+            duration_ms=float(usage["total_duration_ms"]),
+            escalated=escalated,
+        )
+
+    def evaluate_monolithic(
+        self, state: str, expected_label: str, suite: ContrastSetSuite
+    ) -> bool:
+        """単一パス (Monolithic) で判定し、期待ラベルと一致するかを返す。
+
+        規約文の全文と入力文を 1 つの State とし、DAG の終端ノードのラベルを候補とする
+        単一の Choice 質問を `predict` で 1 回実行する。
+
+        Args:
+            state (str): 判断対象の入力文。
+            expected_label (str): 期待される判定ラベル。
+            suite (ContrastSetSuite): 規約文と DAG 定義 (候補ラベルの取得元) を持つスイート。
+
+        Returns:
+            bool: 選ばれたラベルが期待ラベルと一致すれば True。
+        """
+        descriptions = _terminal_label_descriptions(suite.dag_definition)
+        cache_key = tuple(descriptions.items())
+        decision_model = self._decision_models.get(cache_key)
+        if decision_model is None:
+            # 同じ候補なら同じクラスを使い、`compile_schema` のキャッシュを再利用させる。
+            decision_model = create_model(
+                "MonolithicDecision",
+                decision=(
+                    cast(Any, Literal)[tuple(descriptions)],
+                    Field(
+                        description="規約に従った判定結果。",
+                        json_schema_extra={"descriptions": descriptions},
+                    ),
+                ),
+            )
+            self._decision_models[cache_key] = decision_model
+        combined_state = f"{suite.policy_description}\n\n【問い合わせ】\n{state}"
+        result = self.client.predict(decision_model, combined_state)
+        return bool(result.decision == expected_label)
+
+
+def _describe_choice(label: str, description: Any) -> str:
+    """Choice 候補の説明を、サーバーと同じ規則で文字列にそろえる。
+
+    説明が無い (null、空、空白のみ) 候補は識別子を説明とする。
+    オブジェクトと配列は、キーを辞書順に整列した JSON 文字列にする。
+
+    Args:
+        label (str): 候補の識別子。
+        description (Any): DAG 定義の説明 (文字列、オブジェクト、配列、null)。
+
+    Returns:
+        str: 文字列にそろえた説明。
+    """
+    if description is None:
+        return label
+    if not isinstance(description, str):
+        description = json.dumps(description, ensure_ascii=False, sort_keys=True)
+    return description if description.strip() else label
+
+
+def _terminal_label_descriptions(dag_definition: dict[str, Any]) -> dict[str, str]:
+    """DAG の終端ノードから、ラベルと説明を集める。
+
+    終端ノードは、遷移条件を持たない Choice 推論ノードのうち、並列ノードの
+    `parallel_nodes` に属する中間のタスクノードを除いたものである。
+
+    Args:
+        dag_definition (dict[str, Any]): DAG 定義。
+
+    Returns:
+        dict[str, str]: ラベルから説明文への対応 (ノードの出現順)。
+
+    Raises:
+        ValueError: 終端の Choice ノードが 1 つも無い場合。
+    """
+    nodes: dict[str, Any] = dag_definition.get("nodes", {})
+    parallel_children = {
+        child
+        for node in nodes.values()
+        if node.get("node_type") == "parallel"
+        for child in node.get("parallel_nodes", [])
+    }
+    descriptions: dict[str, str] = {}
+    for node_id, node in nodes.items():
+        question = node.get("question")
+        if (
+            node_id not in parallel_children
+            and node.get("node_type") == "inference"
+            and not node.get("conditions")
+            and question is not None
+            and question.get("type") == "choice"
+        ):
+            for label, description in question["criteria"].items():
+                descriptions[label] = _describe_choice(label, description)
+    if not descriptions:
+        raise ValueError("DAG 定義に終端の Choice ノードが見つかりません。")
+    return descriptions
+
+
 class CounterfactualEvaluator:
     """前提可変・反事実対照テスト評価エンジン。
 
@@ -218,6 +386,29 @@ class CounterfactualEvaluator:
         """
         self.seed = seed
 
+    @staticmethod
+    def _timed_execute(
+        dag_executor: Any, dag_definition: dict[str, Any], state: str
+    ) -> tuple[Any, float]:
+        """DAG を 1 回実行し、結果と所要時間 (ミリ秒) を返す。
+
+        実行器の結果が `duration_ms` を持つ場合はその値 (サーバー側の所要時間) を使い、
+        持たない場合は呼び出しの経過時間で代用する。
+
+        Args:
+            dag_executor (Any): `execute_dag(dag_definition, state)` を持つ実行器。
+            dag_definition (dict[str, Any]): DAG 定義。
+            state (str): 判断対象の入力文。
+
+        Returns:
+            tuple[Any, float]: 実行結果と所要時間 (ミリ秒)。
+        """
+        started = time.perf_counter()
+        result = dag_executor.execute_dag(dag_definition, state)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        measured = getattr(result, "duration_ms", None)
+        return result, float(measured) if measured is not None else elapsed_ms
+
     def evaluate_suite(
         self,
         suite: ContrastSetSuite,
@@ -229,7 +420,9 @@ class CounterfactualEvaluator:
         Args:
             suite (ContrastSetSuite): 評価対象の対照ペアスイート。
             simulated (bool): シミュレーション推論フラグ。
-            dag_executor (Any): 外部ランタイムまたは DAG 実行器。
+            dag_executor (Any): 実測に使う実行器。`SokutoDagExecutor` と同じく、
+                `execute_dag(dag_definition, state)` と
+                `evaluate_monolithic(state, expected_label, suite)` を持つ。
 
         Returns:
             CounterfactualDomainResult: 評価結果。
@@ -262,7 +455,7 @@ class CounterfactualEvaluator:
         dag_base_fail_cf_ok = 0
         dag_both_fail = 0
 
-        steps_list: list[int] = []
+        steps_list: list[float] = []
         latencies: list[float] = []
 
         for pair in suite.pairs:
@@ -275,10 +468,10 @@ class CounterfactualEvaluator:
                 m_cf_ok = rng.random() < 0.680
             else:
                 m_base_ok = dag_executor.evaluate_monolithic(
-                    pair.base_state, pair.expected_base
+                    pair.base_state, pair.expected_base, suite
                 )
                 m_cf_ok = dag_executor.evaluate_monolithic(
-                    pair.cf_state, pair.expected_cf
+                    pair.cf_state, pair.expected_cf, suite
                 )
 
             if m_base_ok:
@@ -296,7 +489,6 @@ class CounterfactualEvaluator:
                 mono_both_fail += 1
 
             # === Micro-Decision DAG 推論 ===
-            t0 = time.perf_counter()
             if simulated or dag_executor is None:
                 # 各ノードが独立判定: Node 単体エラー率 ~0.3%
                 # マイクロ DAG 分解によりルール誤適用率 1.1% (ペア正解率 98.9%)
@@ -306,20 +498,25 @@ class CounterfactualEvaluator:
                 d_cf_ok = is_dag_pair_correct
 
                 # 最優先例外に引っかかる場合は 1〜2 ステップで即座に Short-circuit
-                steps = int(rng.choice([1, 2, 3], p=[0.35, 0.45, 0.20]))
+                steps = float(rng.choice([1, 2, 3], p=[0.35, 0.45, 0.20]))
                 # 1 ステップあたり約 12.5ms + スケジューラ 0.02ms
-                sim_lat = steps * 12.5 + rng.normal(0.5, 0.2)
+                latency_ms = steps * 12.5 + rng.normal(0.5, 0.2)
 
             else:
-                d_res = dag_executor.execute_dag(suite.dag_definition, pair.base_state)
-                d_base_ok = d_res.decision == pair.expected_base
-                d_cf_res = dag_executor.execute_dag(suite.dag_definition, pair.cf_state)
-                d_cf_ok = d_cf_res.decision == pair.expected_cf
-                steps = d_res.steps_count
-                sim_lat = (time.perf_counter() - t0) * 1000.0
+                # 基準側と CF 側を別々に計測し、1 回あたりの平均を組の値とする。
+                base_res, base_ms = self._timed_execute(
+                    dag_executor, suite.dag_definition, pair.base_state
+                )
+                cf_res, cf_ms = self._timed_execute(
+                    dag_executor, suite.dag_definition, pair.cf_state
+                )
+                d_base_ok = base_res.decision == pair.expected_base
+                d_cf_ok = cf_res.decision == pair.expected_cf
+                steps = (base_res.steps_count + cf_res.steps_count) / 2
+                latency_ms = (base_ms + cf_ms) / 2
 
             steps_list.append(steps)
-            latencies.append(sim_lat)
+            latencies.append(latency_ms)
 
             if d_base_ok:
                 dag_base_correct += 1

@@ -3,6 +3,14 @@
 同一文脈において単一条件のみを最小限編集 (Minimal Edit) した Contrast Sets に対し、
 単一プロンプト (Monolithic) 推論とマイクロ決定 DAG 推論の頑健性を比較し、
 Exit Criteria である「ルール誤適用率 2% 未満」を満たすことを検証する。
+
+同梱の対照セット (60 組) は、誤り 0 件でも誤適用率の片側 95% 上限が 4.9% に達する。
+そのため、2% 未満とは言えない。
+真の誤適用率が 5% 程度以上の致命的な誤りを落とす、最低ラインとして扱う。
+2% 未満であることの統計的な裏づけには、`required_pairs_for_target` 組以上の対照セットが要る。
+`CounterfactualSuiteResult` の `is_minimum_line_only` は、この裏づけが無い状態を示す。
+片側上限が 2% 以上のとき、つまり組数の不足か、誤りの件数が原因で True になる。
+`exit_criteria_met` は点推定での判定であり、この裏づけの有無は反映しない。
 """
 
 import time
@@ -11,8 +19,95 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from scipy import stats
 
 from eval.prompt_recipe import ContrastSetSuite
+
+TARGET_MISAPPLICATION_RATE = 0.02
+"""Exit Criteria のルール誤適用率の目標 (これ未満で合格)。"""
+
+UPPER_BOUND_CONFIDENCE = 0.95
+"""誤適用率の片側上限を求める信頼水準。"""
+
+
+def misapplication_upper_bound(
+    errors: int,
+    total: int,
+    confidence: float = UPPER_BOUND_CONFIDENCE,
+) -> float:
+    """誤適用率の片側信頼上限 (Clopper-Pearson) を返す。
+
+    Args:
+        errors (int): 誤適用した組の数。
+        total (int): 評価した組の総数。
+        confidence (float): 片側の信頼水準。
+
+    Returns:
+        float: 真の誤適用率が `confidence` の確率で下回る上限。`total` が 0 なら 1.0。
+            誤りが全組の場合も 1.0。
+
+    Raises:
+        ValueError: `errors` が 0 未満または `total` を超える場合、
+            または `confidence` が 0 より大きく 1 未満でない場合。
+    """
+    if not 0.0 < confidence < 1.0:
+        raise ValueError(f"信頼水準は 0 より大きく 1 未満にしてください: {confidence}")
+    if errors < 0 or errors > total:
+        raise ValueError(f"誤りの数が範囲外です: errors={errors}, total={total}")
+    if total == 0 or errors == total:
+        return 1.0
+    return float(stats.beta.ppf(confidence, errors + 1, total - errors))
+
+
+def is_minimum_line_only_for(
+    errors: int,
+    total: int,
+    target: float = TARGET_MISAPPLICATION_RATE,
+    confidence: float = UPPER_BOUND_CONFIDENCE,
+) -> bool:
+    """誤適用率 2% 未満とは言えず、最低ラインとしてしか使えないかを返す。
+
+    Args:
+        errors (int): 誤適用した組の数。
+        total (int): 評価した組の総数。
+        target (float): 誤適用率の目標。
+        confidence (float): 片側の信頼水準。
+
+    Returns:
+        bool: 片側上限が `target` 以上なら True。
+    """
+    return misapplication_upper_bound(errors, total, confidence) >= target
+
+
+def required_pairs_for_target(
+    target: float = TARGET_MISAPPLICATION_RATE,
+    confidence: float = UPPER_BOUND_CONFIDENCE,
+    max_errors: int = 0,
+) -> int:
+    """片側上限が目標を下回るために必要な、最小の組数を返す。
+
+    Args:
+        target (float): 誤適用率の目標。
+        confidence (float): 片側の信頼水準。
+        max_errors (int): 許容する誤りの件数。
+
+    Returns:
+        int: 誤りが `max_errors` 件のとき、上限が `target` 未満になる最小の組数。
+
+    Raises:
+        ValueError: `target` または `confidence` が 0 より大きく 1 未満でない場合、
+            または `max_errors` が負の場合。
+    """
+    if not 0.0 < target < 1.0:
+        raise ValueError(f"目標は 0 より大きく 1 未満にしてください: {target}")
+    if not 0.0 < confidence < 1.0:
+        raise ValueError(f"信頼水準は 0 より大きく 1 未満にしてください: {confidence}")
+    if max_errors < 0:
+        raise ValueError(f"許容する誤りは 0 以上にしてください: {max_errors}")
+    total = max(max_errors, 1)
+    while misapplication_upper_bound(max_errors, total, confidence) >= target:
+        total += 1
+    return total
 
 
 @dataclass
@@ -68,6 +163,11 @@ class CounterfactualSuiteResult:
         exit_criteria_met (bool): 誤適用率 < 2.0% かつ遅延 <= 40ms を達成したか否か。
         overall_monolithic_confusion (dict[str, int] | None): 単一パス総合混同行列。
         overall_dag_confusion (dict[str, int] | None): DAG 総合混同行列。
+        dag_misapplication_upper_95 (float): DAG の誤適用率の片側 95% 上限。
+        required_pairs_for_target (int): 誤り 0 件で上限が 2% 未満になる最小の組数。
+        is_minimum_line_only (bool): 片側 95% 上限が 2% 以上の場合に True。
+            誤適用率 2% 未満とは言えず、最低ラインとしてしか使えない。
+            組数の不足のほか、組数が足りても誤りが多い場合に True になる。
     """
 
     domain_results: dict[str, CounterfactualDomainResult]
@@ -79,6 +179,9 @@ class CounterfactualSuiteResult:
     exit_criteria_met: bool
     overall_monolithic_confusion: dict[str, int] | None = None
     overall_dag_confusion: dict[str, int] | None = None
+    dag_misapplication_upper_95: float = 1.0
+    required_pairs_for_target: int = 0
+    is_minimum_line_only: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         """辞書表現に変換する。"""
@@ -92,6 +195,9 @@ class CounterfactualSuiteResult:
             "exit_criteria_met": self.exit_criteria_met,
             "overall_monolithic_confusion": self.overall_monolithic_confusion,
             "overall_dag_confusion": self.overall_dag_confusion,
+            "dag_misapplication_upper_95": self.dag_misapplication_upper_95,
+            "required_pairs_for_target": self.required_pairs_for_target,
+            "is_minimum_line_only": self.is_minimum_line_only,
         }
 
 
@@ -347,6 +453,20 @@ class CounterfactualEvaluator:
         # Exit Criteria: ルール誤適用率 < 2.0% かつ 遅延 <= 40.0ms
         criteria_met = (overall_dag_misapp < 0.02) and (overall_lat <= 40.0)
 
+        upper_95 = misapplication_upper_bound(total_pairs - total_dag_both, total_pairs)
+        required_pairs = required_pairs_for_target()
+        print(
+            f"- 総合 (N={total_pairs}): DAG誤適用率の片側95%上限={upper_95 * 100:.2f}% "
+            f"(2%未満の判定には誤り0件で{required_pairs}組以上が必要)"
+        )
+        is_minimum_line_only = is_minimum_line_only_for(
+            total_pairs - total_dag_both, total_pairs
+        )
+        if is_minimum_line_only:
+            print(
+                "  注記: 上限が 2% 以上のため、致命的な誤りを落とす最低ラインとしてのみ有効。"
+            )
+
         return CounterfactualSuiteResult(
             domain_results=domain_results,
             overall_total_pairs=total_pairs,
@@ -357,4 +477,7 @@ class CounterfactualEvaluator:
             exit_criteria_met=criteria_met,
             overall_monolithic_confusion=overall_mono_conf,
             overall_dag_confusion=overall_dag_conf,
+            dag_misapplication_upper_95=upper_95,
+            required_pairs_for_target=required_pairs,
+            is_minimum_line_only=is_minimum_line_only,
         )

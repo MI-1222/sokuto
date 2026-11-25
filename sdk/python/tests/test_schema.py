@@ -30,6 +30,7 @@ from sokuto.schema import (
     compile_schema,
     sokuto_schema,
 )
+from sokuto.schema.wrapper import label_score_probabilities
 
 
 class PriorityEnum(enum.Enum):
@@ -449,6 +450,89 @@ def test_sokuto_meta_keeps_keys_without_legend() -> None:
         }
     )
     assert partial_legend.probabilities == {"低": 0.4, "1": 0.6}
+
+
+@pytest.mark.parametrize(
+    ("probabilities", "legend", "expected"),
+    [
+        pytest.param(
+            {"0": 0.4, "1": 0.6},
+            {"0": "低", "1": "高"},
+            [("低", 0.4), ("高", 0.6)],
+            id="unique",
+        ),
+        pytest.param(
+            {"0": 0.2, "1": 0.3, "2": 0.5},
+            {"0": "低", "1": "高", "2": "高"},
+            [("低", 0.2), ("高(段階 1)", 0.3), ("高(段階 2)", 0.5)],
+            id="duplicated",
+        ),
+        pytest.param(
+            {"0": 0.4, "1": 0.6},
+            {"0": "高", "1": "\u3000高 "},
+            [("高(段階 0)", 0.4), ("\u3000高 (段階 1)", 0.6)],
+            id="duplicated_ignoring_surrounding_whitespace",
+        ),
+        pytest.param(
+            {"0": 0.4, "1": 0.6},
+            {"0": "1", "1": "1"},
+            [("1(段階 0)", 0.4), ("1(段階 1)", 0.6)],
+            id="filled_index_duplicates_written_number",
+        ),
+        pytest.param(
+            {"0": 0.2, "1": 0.3, "2": 0.5},
+            {"0": "高", "1": "高", "2": "高(段階 0)"},
+            [("0", 0.2), ("1", 0.3), ("2", 0.5)],
+            id="note_collides_with_another_label",
+        ),
+        pytest.param(
+            {"0": 0.4, "1": 0.6},
+            {"0": "1", "1": "0"},
+            [("1", 0.4), ("0", 0.6)],
+            id="labels_that_look_like_other_indices",
+        ),
+        pytest.param(
+            {"0": 0.4, "1": 0.6},
+            {},
+            [("0", 0.4), ("1", 0.6)],
+            id="empty_legend",
+        ),
+        pytest.param(
+            {"0": 0.4, "1": 0.6},
+            {"0": "低"},
+            [("低", 0.4), ("1", 0.6)],
+            id="partial_legend",
+        ),
+        pytest.param(
+            {"0": 0.4, "1": 0.6},
+            {"0": "1"},
+            [("0", 0.4), ("1", 0.6)],
+            id="partial_legend_collides_with_raw_key",
+        ),
+        pytest.param({}, {"0": "低"}, [], id="empty_probabilities"),
+    ],
+)
+def test_label_score_probabilities(
+    probabilities: dict[str, float],
+    legend: dict[str, str],
+    expected: list[tuple[str, float]],
+) -> None:
+    """段階の確率が、重複する説明文があっても欠けず、順序を保って置き換わることを検証する。"""
+    assert list(label_score_probabilities(probabilities, legend).items()) == expected
+
+
+def test_sokuto_meta_keeps_all_levels_with_duplicated_labels() -> None:
+    """重複する段階を持つ応答でも、すべての段階の確率が残ることを検証する。"""
+    meta = SokutoMeta.from_answer_dict(
+        {
+            "type": "score",
+            "score": 1.3,
+            "confidence": 0.5,
+            "legend": {"0": "低", "1": "高", "2": "高"},
+            "probabilities": {"0": 0.2, "1": 0.3, "2": 0.5},
+        }
+    )
+    assert meta.probabilities == {"低": 0.2, "高(段階 1)": 0.3, "高(段階 2)": 0.5}
 
 
 def test_deserialize_uncertain_decision() -> None:

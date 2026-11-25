@@ -6,7 +6,91 @@
  * 上位 2 候補を対等な対立構図として中立的に提示する Adversarial Balanced Guided CoT プロンプトを生成する。
  */
 
-import type { GatingDecision, TriagePrompt } from "./types.js";
+import type { Criteria, GatingDecision, TriagePrompt } from "./types.js";
+
+/**
+ * 2 つの文字列を、文字コード (コードポイント) の順に比較する。
+ *
+ * 既定の `sort` は UTF-16 の順で、サロゲートペアの文字の位置がサーバーと異なる。
+ */
+function compareByCodePoint(left: string, right: string): number {
+  const leftPoints = Array.from(left, (char) => char.codePointAt(0) ?? 0);
+  const rightPoints = Array.from(right, (char) => char.codePointAt(0) ?? 0);
+  const shared = Math.min(leftPoints.length, rightPoints.length);
+  for (let i = 0; i < shared; i++) {
+    if (leftPoints[i] !== rightPoints[i]) {
+      return leftPoints[i] - rightPoints[i];
+    }
+  }
+  return leftPoints.length - rightPoints.length;
+}
+
+/**
+ * 値を、オブジェクトのキーを文字コード順に並べた JSON 文字列にする。
+ *
+ * オブジェクトに詰め直すと整数の形のキーが数値順で先頭に並ぶため、文字列を直接組み立てる。
+ * JSON にできない値 (未定義、関数) は `undefined` を返す。
+ */
+function canonicalJson(value: unknown): string | undefined {
+  const toJson = (value as { toJSON?: unknown } | null | undefined)?.toJSON;
+  const target: unknown =
+    typeof toJson === "function" ? toJson.call(value) : value;
+  if (Array.isArray(target)) {
+    const items = Array.from(target, (item) => canonicalJson(item) ?? "null");
+    return `[${items.join(",")}]`;
+  }
+  if (target !== null && typeof target === "object") {
+    const record = target as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .sort(compareByCodePoint)
+      .flatMap((name) => {
+        const text = canonicalJson(record[name]);
+        return text === undefined ? [] : [`${JSON.stringify(name)}:${text}`];
+      });
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(target);
+}
+
+/**
+ * 評価基準の要素を、文面に載せる文字列にする。
+ *
+ * `null` と未定義は空文字、文字列以外はキーを文字コード順に並べた JSON 文字列とする。
+ */
+function criteriaText(value: unknown): string {
+  if (value === null || value === undefined) {
+    return "";
+  }
+  if (typeof value === "string") {
+    return value;
+  }
+  return canonicalJson(value) ?? "";
+}
+
+/**
+ * 評価基準から、候補名と説明文の対応を作る。
+ *
+ * 配列 (Score) は段階の添字を候補名とし、空の段階はサーバーと同じく添字を説明文とする。
+ * オブジェクトでも配列でもない値 (文字列、数値など) は、候補が無いものとする。
+ */
+function describeCandidates(
+  criteria: Criteria | null | undefined,
+): Map<string, string> {
+  if (!criteria || typeof criteria !== "object") {
+    return new Map();
+  }
+  if (Array.isArray(criteria)) {
+    return new Map(
+      criteria.map((level, index) => {
+        const text = criteriaText(level);
+        return [String(index), text.trim() ? text : String(index)];
+      }),
+    );
+  }
+  return new Map(
+    Object.entries(criteria).map(([key, value]) => [key, criteriaText(value)]),
+  );
+}
 
 /**
  * アンカリング思考汚染を防ぐニュートラル対比型エスカレーションプロンプトを合成する。
@@ -18,7 +102,7 @@ export function synthesizeTriagePrompt(params: {
   state: unknown;
   instruction: string;
   gating: GatingDecision;
-  criteria?: Record<string, string> | string[] | null;
+  criteria?: Criteria | null;
   allowNoneOfTheAbove?: boolean;
   contextReducer?: (state: unknown) => string;
 }): TriagePrompt {
@@ -48,32 +132,23 @@ export function synthesizeTriagePrompt(params: {
   const topCandidates = params.gating.topCandidates;
   const candidateSections: string[] = [];
 
-  const criteriaMap: Record<string, string> = {};
-  if (params.criteria) {
-    if (Array.isArray(params.criteria)) {
-      for (const c of params.criteria) {
-        criteriaMap[c] = c;
-      }
-    } else {
-      Object.assign(criteriaMap, params.criteria);
-    }
-  }
+  const criteriaMap = describeCandidates(params.criteria);
+  const suffixOf = (name: string): string => {
+    const desc = criteriaMap.get(name);
+    return desc ? ` (${desc})` : "";
+  };
 
   if (topCandidates.length >= 2) {
     const [candAName] = topCandidates[0];
     const [candBName] = topCandidates[1];
-    const descA = criteriaMap[candAName] ? ` (${criteriaMap[candAName]})` : "";
-    const descB = criteriaMap[candBName] ? ` (${criteriaMap[candBName]})` : "";
-
-    candidateSections.push(`- 候補 A: \`${candAName}\`${descA}`);
-    candidateSections.push(`- 候補 B: \`${candBName}\`${descB}`);
+    candidateSections.push(`- 候補 A: \`${candAName}\`${suffixOf(candAName)}`);
+    candidateSections.push(`- 候補 B: \`${candBName}\`${suffixOf(candBName)}`);
   } else if (topCandidates.length === 1) {
     const [candName] = topCandidates[0];
-    const desc = criteriaMap[candName] ? ` (${criteriaMap[candName]})` : "";
-    candidateSections.push(`- 候補: \`${candName}\`${desc}`);
+    candidateSections.push(`- 候補: \`${candName}\`${suffixOf(candName)}`);
   } else {
-    for (const [key, desc] of Object.entries(criteriaMap)) {
-      candidateSections.push(`- 選択肢: \`${key}\` (${desc})`);
+    for (const name of criteriaMap.keys()) {
+      candidateSections.push(`- 選択肢: \`${name}\`${suffixOf(name)}`);
     }
   }
 

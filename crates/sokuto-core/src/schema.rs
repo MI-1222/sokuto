@@ -55,7 +55,10 @@ pub enum Criteria {
     /// オブジェクトと配列は、キーを辞書順に整列した JSON 文字列に直して保持する。
     /// `null` は空文字として保持し、説明が無い候補は識別子だけで解釈される。
     #[serde(deserialize_with = "deserialize_choice_map")]
-    #[cfg_attr(feature = "openapi", schema(value_type = std::collections::HashMap<String, Object>))]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(value_type = std::collections::HashMap<String, CriteriaElement>)
+    )]
     Map(IndexMap<String, String>),
     /// Score 型向け: 順序付けられた評価段階基準の配列(2〜10段階)。
     ///
@@ -63,7 +66,42 @@ pub enum Criteria {
     /// オブジェクトと配列は、キーを辞書順に整列した JSON 文字列に直して保持する。
     /// `null`、空文字、空白のみの要素は、0 から始まる段階の添字(`"0"`, `"1"`, ...)を
     /// 説明文として補って保持する。
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<CriteriaElement>))]
     List(#[serde(deserialize_with = "deserialize_score_list")] Vec<String>),
+}
+
+/// OpenAPI 仕様書で、`Criteria` の候補の説明文と評価段階に指定できる型を表す。
+///
+/// 読み込みで受け付ける型は、`text_from_value` と一致させる。
+#[cfg(feature = "openapi")]
+struct CriteriaElement;
+
+#[cfg(feature = "openapi")]
+impl utoipa::PartialSchema for CriteriaElement {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{
+            ArrayBuilder, ObjectBuilder, OneOfBuilder, SchemaType, Type,
+        };
+
+        let typed = |schema_type: Type| ObjectBuilder::new().schema_type(schema_type);
+        let any = ObjectBuilder::new().schema_type(SchemaType::AnyValue);
+        OneOfBuilder::new()
+            .item(typed(Type::String))
+            .item(typed(Type::Object))
+            .item(ArrayBuilder::new().items(any))
+            .item(typed(Type::Null))
+            .description(Some(
+                "候補の説明文、または評価段階。数値と真偽値は指定できない。",
+            ))
+            .into()
+    }
+}
+
+#[cfg(feature = "openapi")]
+impl utoipa::ToSchema for CriteriaElement {
+    fn name() -> std::borrow::Cow<'static, str> {
+        "CriteriaElement".into()
+    }
 }
 
 /// 自然言語の入力として受け付ける JSON 値を、プロンプトに埋め込む文字列へ直す。

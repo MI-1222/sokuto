@@ -322,7 +322,7 @@ export function evaluateGating(params: {
         freeEnergy: resolvedFreeEnergy ?? undefined,
         isOod: false,
         reason: `Score 双峰性検知 (BC=${bc.toFixed(3)} > ${bimodalityThreshold}: 評価対立)。`,
-        topCandidates: [[`score_${Math.round(meanVal)}`, confidence]],
+        topCandidates: [[String(Math.round(meanVal)), confidence]],
       };
     }
 
@@ -335,7 +335,7 @@ export function evaluateGating(params: {
         freeEnergy: resolvedFreeEnergy ?? undefined,
         isOod: false,
         reason: `Score 分散過大検知 (Dispersion=${dispersion.toFixed(3)} > ${scoreVarThreshold})。`,
-        topCandidates: [[`score_${Math.round(meanVal)}`, confidence]],
+        topCandidates: [[String(Math.round(meanVal)), confidence]],
       };
     }
 
@@ -347,7 +347,7 @@ export function evaluateGating(params: {
       freeEnergy: resolvedFreeEnergy ?? undefined,
       isOod: false,
       reason: "Score 条件充足 (安定単峰性スコア)。",
-      topCandidates: [[`score_${Math.round(meanVal)}`, confidence]],
+      topCandidates: [[String(Math.round(meanVal)), confidence]],
     };
   }
 

@@ -25,6 +25,8 @@ from .triage import synthesize_triage_prompt
 from .types import (
     CascadeResult,
     CascadeSource,
+    Criteria,
+    CriteriaElement,
     DecisionRoute,
     GatingConfig,
     GatingDecision,
@@ -37,6 +39,8 @@ __all__ = [
     "CascadeSource",
     "CircuitBreaker",
     "CircuitState",
+    "Criteria",
+    "CriteriaElement",
     "DecisionRoute",
     "GatingConfig",
     "GatingDecision",

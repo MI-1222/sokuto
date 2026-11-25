@@ -29,6 +29,7 @@ from .triage import synthesize_triage_prompt
 from .types import (
     CascadeResult,
     CascadeSource,
+    Criteria,
     DecisionRoute,
     GatingConfig,
     GatingDecision,
@@ -99,7 +100,7 @@ class SokutoCascadeClient:
     async def predict_question(
         self,
         instruction: str,
-        criteria: dict[str, str] | list[str],
+        criteria: Criteria,
         state: Any,
         question_type: str = "choice",
         question_id: str = "q1",
@@ -109,7 +110,7 @@ class SokutoCascadeClient:
 
         Args:
             instruction (str): 判断タスク指示文。
-            criteria (dict[str, str] | list[str]): 候補定義。
+            criteria (Criteria): 候補定義。
             state (Any): 根拠文脈データ。
             question_type (str): 質問種別 ('choice', 'score', 'noul')。
             question_id (str): 質問識別子。
@@ -576,7 +577,7 @@ class SokutoCascadeClient:
     async def _escalate_to_system2(
         self,
         instruction: str,
-        criteria: dict[str, str] | list[str],
+        criteria: Criteria,
         state: Any,
         gating: GatingDecision,
         start_time: float,

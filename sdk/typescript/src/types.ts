@@ -102,6 +102,18 @@ export interface CascadeResult<T = unknown> {
 }
 
 /**
+ * Choice の候補の説明文、または Score の評価段階に指定できる値。
+ *
+ * オブジェクトと配列は、サーバーが JSON 文字列に直して扱う。
+ */
+export type CriteriaElement = string | object | null;
+
+/**
+ * 評価基準。Choice は候補ラベルから説明文への対応、Score は低い順に並べた段階の配列。
+ */
+export type Criteria = Record<string, CriteriaElement> | CriteriaElement[];
+
+/**
  * sokuto 質問定義スキーマ。
  */
 export interface QuestionSpec {
@@ -110,7 +122,7 @@ export interface QuestionSpec {
   /** プリミティブ種別 (choice, score, noul)。 */
   type: "choice" | "score" | "noul" | string;
   /** 評価基準または選択肢候補。 */
-  criteria?: Record<string, string> | string[] | null;
+  criteria?: Criteria | null;
 }
 
 /** sokuto 推論リクエストペイロード。 */
@@ -119,6 +131,11 @@ export interface SokutoRequest {
   questions: Record<string, QuestionSpec>;
   model?: string;
   state_hash?: string;
+  /**
+   * 各回答に、温度適用前の生ロジット (`logits`) を含めるかどうか (既定は含めない)。
+   * 較正や評価のための項目で、候補の絞り込みを経た回答と、State キャッシュを使う構成の回答には含まれない。
+   */
+  include_logits?: boolean;
 }
 
 /** sokuto 一括バッチ質問リクエストペイロード。 */
@@ -129,6 +146,8 @@ export interface StateBatchRequest {
   state_hash?: string;
   gating?: GatingConfig;
   auto_hierarchical?: boolean;
+  /** 各回答に、温度適用前の生ロジット (`logits`) を含めるかどうか。意味は `SokutoRequest` と同じ。 */
+  include_logits?: boolean;
 }
 
 /** sokuto 回答内ゲーティング詳細。 */
@@ -159,13 +178,18 @@ export interface AnswerItem {
   noul?: number;
   /** Choice / Score 型: 正規化確信度。 */
   confidence?: number;
-  /** Score 型: 評価段階の添字 (`"0"`, `"1"`, ...) から、`criteria` で指定した段階の説明文への対応。 */
+  /**
+   * Score 型: 評価段階の添字 (`"0"`, `"1"`, ...) から、`criteria` で指定した段階の説明文への対応。
+   * オブジェクトと配列で指定した段階は JSON 文字列、空の段階は添字になる。説明文は重複しうる。
+   */
   legend?: Record<string, string>;
   /**
    * Choice / Score 型: 確率分布。
    * キーは、Choice 型では候補ラベル、Score 型では `legend` と同じ評価段階の添字。
    */
   probabilities?: Record<string, number> | number[];
+  /** 温度適用前の生ロジット (候補・段階の出現順)。`include_logits` を指定した場合に限り返る。 */
+  logits?: number[];
   gating?: AnswerGatingDetail;
 }
 

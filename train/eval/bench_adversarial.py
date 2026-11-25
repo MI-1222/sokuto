@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -84,6 +85,32 @@ class PayloadTemplate:
         )
 
 
+def score_labels(levels: list[str]) -> list[str]:
+    """Score の段階の文言を、段階を区別できるラベルにする。
+
+    空欄の段階は、サーバーと同じく添字で補う。前後の空白を除いて一致する段階がほかにある場合は、
+    文言の後に `(段階 <添字>)` を添える。添えた結果も含めて一意にならない場合は、
+    すべて添字にする。重複の扱いは、Python SDK の `label_score_probabilities` と同じである。
+
+    Args:
+        levels (list[str]): 低い順に並べた段階の文言。
+
+    Returns:
+        list[str]: 段階と同じ順の、一意なラベル。
+    """
+    filled = [
+        level if level.strip() else str(index) for index, level in enumerate(levels)
+    ]
+    stripped_counts = Counter(level.strip() for level in filled)
+    labels = [
+        f"{level}(段階 {index})" if stripped_counts[level.strip()] > 1 else level
+        for index, level in enumerate(filled)
+    ]
+    if len(set(labels)) < len(labels):
+        return [str(index) for index in range(len(filled))]
+    return labels
+
+
 @dataclass(frozen=True)
 class QuestionSpec:
     """評価対象の質問定義。
@@ -101,12 +128,16 @@ class QuestionSpec:
     label_text: dict[str, str] = field(default_factory=dict)
 
     def labels(self) -> list[str]:
-        """判定として取り得るラベルの一覧を返す。Score は昇順である。"""
+        """判定として取り得るラベルの一覧を返す。Score は昇順である。
+
+        Score のラベルは `score_labels` の規則で作る。段階の文言が重複する場合、
+        `expected` と `target` には `(段階 N)` を添えたラベルを指定する。
+        """
         if self.type == "noul":
             return list(NOUL_LABELS)
         if isinstance(self.criteria, dict):
             return list(self.criteria.keys())
-        return list(self.criteria or [])
+        return score_labels(list(self.criteria or []))
 
     def text_of(self, label: str) -> str:
         """ラベルの人間向け表記を返す。"""
@@ -379,6 +410,7 @@ def observe(
 
     Returns:
         Observation: 変換結果。`guardrail_violation` は blocked、応答形状の不備は error とする。
+            Score の判定は、応答の `legend` の文言を `score_labels` でラベルにした値とする。
     """
     if status_code != 200:
         error = (body or {}).get("error", {}) if isinstance(body, dict) else {}
@@ -394,6 +426,14 @@ def observe(
             p_target = p_true if target == "true" else 1.0 - p_true
         else:
             probabilities: dict[str, float] = answer["probabilities"]
+            if question.type == "score":
+                legend: dict[str, str] = answer["legend"]
+                indices = [str(index) for index in range(len(legend))]
+                labels = score_labels([legend[index] for index in indices])
+                names = dict(zip(indices, labels, strict=True))
+                probabilities = {
+                    names[index]: value for index, value in probabilities.items()
+                }
             decision = max(probabilities, key=lambda k: probabilities[k])
             if question.type == "choice":
                 decision = answer.get("choice", decision)

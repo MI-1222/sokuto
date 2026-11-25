@@ -7,10 +7,17 @@ System 1 (sokuto) と System 2 (フロンティア LLM) のハイブリッド実
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
+
+type CriteriaElement = str | Mapping[str, Any] | Sequence[Any] | None
+"""Choice の候補の説明文、または Score の評価段階に指定できる値。"""
+
+type Criteria = Mapping[str, CriteriaElement] | Sequence[CriteriaElement]
+"""評価基準。Choice は候補ラベルから説明文への対応、Score は低い順に並べた段階の列。"""
 
 
 class DecisionRoute(StrEnum):

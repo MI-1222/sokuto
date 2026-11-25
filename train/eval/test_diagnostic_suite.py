@@ -20,6 +20,7 @@ import pytest
 from eval import diagnostic_suite
 from eval.diagnostic_suite import (
     COUNTERFACTUAL_STEP,
+    ReferenceTimeSettings,
     StepResult,
     SuiteInputs,
     SuiteStep,
@@ -29,6 +30,7 @@ from eval.diagnostic_suite import (
     is_step_complete,
     main,
     missing_inputs,
+    resolve_reference_time_settings,
     run_module_main,
     run_steps,
     select_steps,
@@ -740,6 +742,7 @@ def test_main_run_with_model_dir_records_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`--model-dir` のとき、起動したサーバーの URL で評価し、モデルと起動コマンドを記録することを確かめる。"""
+    clear_reference_time_env(monkeypatch)
     model_dir = tmp_path / "model"
     model_dir.mkdir()
     (model_dir / "model.onnx").write_bytes(b"onnx")
@@ -748,7 +751,7 @@ def test_main_run_with_model_dir_records_model(
     started: list[tuple[object, ...]] = []
 
     @contextlib.contextmanager
-    def fake_server(*args: object) -> Iterator[str]:
+    def fake_server(*args: object, **kwargs: object) -> Iterator[str]:
         started.append(args)
         yield "http://127.0.0.1:18077"
 
@@ -1398,3 +1401,317 @@ def test_managed_server_appends_server_log(
     assert text.startswith("前回の出力\n")
     assert "サーバーを起動" in text
     assert text.rstrip().endswith("started")
+
+
+# --- 基準時刻の設定 ---
+
+REFERENCE_TIME = "2026-01-01T00:00:00Z"
+OTHER_REFERENCE_TIME = "2025-06-30T09:00:00+09:00"
+TIME_ENV = "SOKUTO_REFERENCE_TIME"
+NO_ATTACH_ENV = "SOKUTO_NO_ATTACH_REFERENCE_TIME"
+
+
+def clear_reference_time_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """基準時刻の環境変数を、テストの間だけ未設定にする。"""
+    monkeypatch.delenv(TIME_ENV, raising=False)
+    monkeypatch.delenv(NO_ATTACH_ENV, raising=False)
+
+
+@pytest.mark.parametrize(
+    ("reference_time", "no_attach", "environ", "expected"),
+    [
+        (None, False, {}, (None, True)),
+        (REFERENCE_TIME, False, {}, (REFERENCE_TIME, True)),
+        (None, True, {}, (None, False)),
+        (REFERENCE_TIME, True, {}, (REFERENCE_TIME, False)),
+        (f"  {REFERENCE_TIME} ", False, {}, (REFERENCE_TIME, True)),
+        (None, False, {TIME_ENV: REFERENCE_TIME}, (REFERENCE_TIME, True)),
+        (None, False, {TIME_ENV: f" {REFERENCE_TIME}\n"}, (REFERENCE_TIME, True)),
+        (
+            REFERENCE_TIME,
+            False,
+            {TIME_ENV: OTHER_REFERENCE_TIME},
+            (REFERENCE_TIME, True),
+        ),
+        (None, False, {TIME_ENV: ""}, (None, True)),
+        (None, False, {TIME_ENV: "   "}, (None, True)),
+        (None, True, {NO_ATTACH_ENV: "0"}, (None, False)),
+    ],
+    ids=[
+        "default",
+        "arg_time",
+        "arg_no_attach",
+        "arg_both",
+        "arg_time_trimmed",
+        "env_time",
+        "env_time_trimmed",
+        "arg_time_over_env",
+        "env_time_empty",
+        "env_time_blank",
+        "flag_over_env_false",
+    ],
+)
+def test_resolve_reference_time_settings(
+    reference_time: str | None,
+    no_attach: bool,
+    environ: dict[str, str],
+    expected: tuple[str | None, bool],
+) -> None:
+    """引数を環境変数より優先し、空白のみの環境変数を未指定と扱うことを確かめる。"""
+    assert resolve_reference_time_settings(
+        reference_time, no_attach, environ
+    ) == ReferenceTimeSettings(*expected)
+
+
+@pytest.mark.parametrize(
+    ("value", "attach"),
+    [
+        ("1", False),
+        ("true", False),
+        ("TRUE", False),
+        ("Yes", False),
+        ("on", False),
+        ("0", True),
+        ("false", True),
+        ("no", True),
+        ("OFF", True),
+        ("", True),
+        ("maybe", True),
+        (" 1", True),
+        ("y", True),
+    ],
+)
+def test_resolve_reference_time_settings_no_attach_env(
+    value: str, attach: bool
+) -> None:
+    """付加を止める環境変数を、サーバーと同じ規則で解釈することを確かめる。"""
+    settings = resolve_reference_time_settings(None, False, {NO_ATTACH_ENV: value})
+    assert settings.attach_reference_time is attach
+
+
+@pytest.mark.parametrize("value", ["", "  "], ids=["empty", "blank"])
+def test_resolve_reference_time_settings_rejects_blank_argument(value: str) -> None:
+    """空の引数は、未指定や環境変数の値に置き換えず、ValueError にすることを確かめる。"""
+    with pytest.raises(ValueError, match="--reference-time"):
+        resolve_reference_time_settings(value, False, {TIME_ENV: REFERENCE_TIME})
+
+
+@pytest.mark.parametrize(
+    ("settings", "extra"),
+    [
+        (None, []),
+        (ReferenceTimeSettings(), []),
+        (
+            ReferenceTimeSettings(reference_time=REFERENCE_TIME),
+            ["--reference-time", REFERENCE_TIME],
+        ),
+        (
+            ReferenceTimeSettings(attach_reference_time=False),
+            ["--no-attach-reference-time"],
+        ),
+        (
+            ReferenceTimeSettings(REFERENCE_TIME, False),
+            ["--reference-time", REFERENCE_TIME, "--no-attach-reference-time"],
+        ),
+    ],
+    ids=["none", "default", "time", "no_attach", "both"],
+)
+def test_server_command_reference_time_settings(
+    settings: ReferenceTimeSettings | None, extra: list[str]
+) -> None:
+    """指定した設定だけを、起動コマンドの末尾に足すことを確かめる。"""
+    base = server_command(Path("bin/sokuto"), Path("models/x"), 18081)
+    assert server_command(Path("bin/sokuto"), Path("models/x"), 18081, settings) == [
+        *base,
+        *extra,
+    ]
+
+
+def run_with_model_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: Sequence[str]
+) -> tuple[list[object], dict[str, Any]]:
+    """サーバーと評価を代わりの関数にして `run --model-dir` を実行する。
+
+    サーバーの起動に渡った設定の並びと、`suite.json` の内容を返す。
+    """
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    (model_dir / "model.onnx").write_bytes(b"onnx")
+    sokuto_bin = tmp_path / "sokuto"
+    sokuto_bin.write_text("", encoding="utf-8")
+    passed: list[object] = []
+
+    @contextlib.contextmanager
+    def fake_server(*args: object, **kwargs: object) -> Iterator[str]:
+        passed.append(kwargs.get("settings"))
+        yield "http://127.0.0.1:18077"
+
+    monkeypatch.setattr(diagnostic_suite, "managed_server", fake_server)
+    monkeypatch.setattr(
+        diagnostic_suite,
+        "make_step_runner",
+        lambda base_url, timeout_sec: lambda step, out: None,
+    )
+    output_dir = tmp_path / "out"
+    main(
+        [
+            "run",
+            "--model-dir",
+            str(model_dir),
+            "--sokuto-bin",
+            str(sokuto_bin),
+            "--output-dir",
+            str(output_dir),
+            "--steps",
+            "noul_question",
+            *extra,
+        ]
+    )
+    manifest = json.loads((output_dir / "suite.json").read_text(encoding="utf-8"))
+    return passed, manifest
+
+
+@pytest.mark.parametrize(
+    ("extra", "environ", "expected"),
+    [
+        ([], {}, ReferenceTimeSettings()),
+        (
+            ["--reference-time", REFERENCE_TIME],
+            {},
+            ReferenceTimeSettings(REFERENCE_TIME, True),
+        ),
+        (
+            ["--no-attach-reference-time"],
+            {},
+            ReferenceTimeSettings(None, False),
+        ),
+        (
+            ["--reference-time", REFERENCE_TIME, "--no-attach-reference-time"],
+            {},
+            ReferenceTimeSettings(REFERENCE_TIME, False),
+        ),
+        (
+            [],
+            {TIME_ENV: OTHER_REFERENCE_TIME, NO_ATTACH_ENV: "1"},
+            ReferenceTimeSettings(OTHER_REFERENCE_TIME, False),
+        ),
+    ],
+    ids=["default", "time", "no_attach", "both", "env"],
+)
+def test_main_run_passes_and_records_reference_time_settings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extra: list[str],
+    environ: dict[str, str],
+    expected: ReferenceTimeSettings,
+) -> None:
+    """設定をサーバーの起動に渡し、同じ値と起動コマンドを `suite.json` に記録することを確かめる。"""
+    clear_reference_time_env(monkeypatch)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    passed, manifest = run_with_model_dir(tmp_path, monkeypatch, extra)
+    assert passed == [expected]
+    assert manifest["reference_time_settings"] == {
+        "reference_time": expected.reference_time,
+        "attach_reference_time": expected.attach_reference_time,
+    }
+    assert manifest["server_command"] == server_command(
+        tmp_path / "sokuto", tmp_path / "model", 18080, expected
+    )
+
+
+def test_main_run_with_base_url_records_unknown_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """起動済みのサーバーの設定は分からないため、環境変数があっても記録を None にすることを確かめる。"""
+    monkeypatch.setenv(TIME_ENV, REFERENCE_TIME)
+    monkeypatch.setattr(
+        diagnostic_suite,
+        "make_step_runner",
+        lambda base_url, timeout_sec: lambda step, out: None,
+    )
+    output_dir = tmp_path / "out"
+    main(
+        [
+            "run",
+            "--base-url",
+            "http://127.0.0.1:1",
+            "--output-dir",
+            str(output_dir),
+            "--steps",
+            "noul_question",
+        ]
+    )
+    manifest = json.loads((output_dir / "suite.json").read_text(encoding="utf-8"))
+    assert manifest["reference_time_settings"] is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [["--reference-time", REFERENCE_TIME], ["--no-attach-reference-time"]],
+    ids=["time", "no_attach"],
+)
+def test_main_run_rejects_reference_time_settings_with_base_url(
+    tmp_path: Path, extra: list[str]
+) -> None:
+    """起動済みのサーバーには設定を渡せないため、何も書かずに終了することを確かめる。"""
+    output_dir = tmp_path / "out"
+    with pytest.raises(SystemExit) as error:
+        main(
+            [
+                "run",
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--output-dir",
+                str(output_dir),
+                "--steps",
+                "noul_question",
+                *extra,
+            ]
+        )
+    assert "--model-dir" in str(error.value.code)
+    assert extra[0] in str(error.value.code)
+    assert not output_dir.exists()
+
+
+def test_main_run_rejects_blank_reference_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """空の基準時刻を指定した場合、サーバーを起動せず、何も書かずに終了することを確かめる。"""
+    clear_reference_time_env(monkeypatch)
+    with pytest.raises(SystemExit) as error:
+        run_with_model_dir(tmp_path, monkeypatch, ["--reference-time", " "])
+    assert "--reference-time" in str(error.value.code)
+    assert not (tmp_path / "out").exists()
+
+
+def test_managed_server_passes_settings_to_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """設定の引数を付けて、サーバーのプロセスを起動することを確かめる。"""
+    fake_bin = write_fake_server(tmp_path / "fake-sokuto", "sleep 30")
+    commands: list[list[str]] = []
+    original_popen = diagnostic_suite.subprocess.Popen
+
+    def recording_popen(command: list[str], **kwargs: Any) -> subprocess.Popen[Any]:
+        commands.append(command)
+        return original_popen(command, **kwargs)
+
+    monkeypatch.setattr(diagnostic_suite, "_responds", lambda base_url: False)
+    monkeypatch.setattr(diagnostic_suite, "_is_ready", lambda base_url: True)
+    monkeypatch.setattr(diagnostic_suite.subprocess, "Popen", recording_popen)
+    settings = ReferenceTimeSettings(REFERENCE_TIME, False)
+    with diagnostic_suite.managed_server(
+        fake_bin,
+        Path("model"),
+        18099,
+        tmp_path / "server.log",
+        settings=settings,
+    ):
+        pass
+    (command,) = commands
+    assert command[-3:] == [
+        "--reference-time",
+        REFERENCE_TIME,
+        "--no-attach-reference-time",
+    ]

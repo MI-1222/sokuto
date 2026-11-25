@@ -12,6 +12,9 @@ Choice、Score、Noul、OOD の各評価モジュールを順に呼び、最後�
     uv run python -m eval.diagnostic_suite run --model-dir ../models/modernbert-310m-int8 \\
         --massive <MASSIVE ja-JP test の parquet> --jsquad <JGLUE の jsquad-v1.3/valid-v1.3.json> \\
         --output-dir runs/eval/<名前>
+    # 起動するサーバーの基準時刻を固定する (付加を止める場合は --no-attach-reference-time)
+    uv run python -m eval.diagnostic_suite run --model-dir ../models/modernbert-310m-int8 \\
+        --reference-time 2026-01-01T00:00:00Z ... --output-dir ...
     # 起動済みのサーバーに対して実行する
     uv run python -m eval.diagnostic_suite run --base-url http://127.0.0.1:18080 ... --output-dir ...
     # 保存済みの記録から派生指標だけを作り直す
@@ -24,7 +27,11 @@ Choice、Score、Noul、OOD の各評価モジュールを順に呼び、最後�
 - 1 つの評価が失敗しても、残りの評価は続ける。失敗した評価は `suite.json` に記録し、終了コードを 1 にする。
 - `--resume` を付けると、既存の出力先を受け付け、完了した評価 (`summary.json` または `result.json` がある評価) を飛ばす。
 - 対照セットは遅延も測るため、同じサーバーにほかの評価を並行して流さない。
-- サーバーは既定で State の末尾に基準時刻を付ける。ここで測る値は、この付加を含むサーバーの経路の値である。
+- サーバーは既定で、State の末尾にリクエストごとの現在日時を基準時刻として付ける。ここで測る値は、
+  この付加を含むサーバーの経路の値である。
+- 基準時刻の設定 (`--reference-time`、`--no-attach-reference-time`、同じ内容の環境変数) は、`--model-dir` で
+  起動するサーバーに引数として渡し、`suite.json` の `reference_time_settings` に記録する。
+  `--base-url` のサーバーの設定は分からないため、記録は null となる。
 """
 
 from __future__ import annotations
@@ -34,11 +41,12 @@ import contextlib
 import hashlib
 import importlib
 import json
+import os
 import subprocess
 import sys
 import time
 import traceback
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -135,6 +143,15 @@ SERVER_STARTUP_TIMEOUT_SEC = 180.0
 SERVER_SHUTDOWN_TIMEOUT_SEC = 10.0
 """サーバーの終了を待つ秒数の上限。超えた場合は強制終了する。"""
 
+REFERENCE_TIME_ENV = "SOKUTO_REFERENCE_TIME"
+"""基準時刻を固定するサーバーの環境変数。"""
+
+NO_ATTACH_REFERENCE_TIME_ENV = "SOKUTO_NO_ATTACH_REFERENCE_TIME"
+"""State の末尾への基準時刻の付加を止めるサーバーの環境変数。"""
+
+ENV_TRUE_VALUES: tuple[str, ...] = ("1", "true", "yes", "on")
+"""サーバーが環境変数の真と解釈する値 (大文字小文字は区別しない)。サーバーの解釈と揃える。"""
+
 COMPLETION_MARKERS: tuple[str, ...] = ("summary.json", "result.json")
 """評価の出力ディレクトリにあれば、その評価を完了と見なすファイル名。"""
 
@@ -143,6 +160,19 @@ InputName = Literal["massive", "jsquad", "jsts"]
 
 StepStatus = Literal["ok", "failed", "skipped"]
 """評価 1 つの実行結果の状態。"""
+
+
+@dataclass(frozen=True)
+class ReferenceTimeSettings:
+    """起動するサーバーの、基準時刻の設定。
+
+    Attributes:
+        reference_time (str | None): 固定する基準時刻 (RFC 3339)。None ならサーバーはリクエストごとの現在日時を使う。
+        attach_reference_time (bool): State の末尾に基準時刻を付けるか。
+    """
+
+    reference_time: str | None = None
+    attach_reference_time: bool = True
 
 
 @dataclass(frozen=True)
@@ -453,7 +483,46 @@ def run_steps(
     return results
 
 
-def server_command(sokuto_bin: Path, model_dir: Path, port: int) -> list[str]:
+def resolve_reference_time_settings(
+    reference_time: str | None, no_attach: bool, environ: Mapping[str, str]
+) -> ReferenceTimeSettings:
+    """引数と環境変数から、起動するサーバーに適用する基準時刻の設定を決める。
+
+    起動するサーバーは環境変数を引き継ぐため、引数が無い項目は環境変数の値を設定とする。
+    解釈はサーバーに合わせる。基準時刻は前後の空白を除き、空白のみの環境変数は未指定と扱う。
+    付加を止める環境変数は `ENV_TRUE_VALUES` の場合だけ有効で、それ以外は付加する。
+    基準時刻の書式は検査しない (解釈できない値では、サーバーが起動に失敗する)。
+
+    Args:
+        reference_time (str | None): `--reference-time` の値。未指定は None。
+        no_attach (bool): `--no-attach-reference-time` を指定したか。
+        environ (Mapping[str, str]): 起動するサーバーに引き継ぐ環境変数。
+
+    Returns:
+        ReferenceTimeSettings: 適用する設定。
+
+    Raises:
+        ValueError: `reference_time` が空または空白のみの場合。固定したつもりの時刻が使われないのを防ぐ。
+    """
+    if reference_time is None:
+        fixed = environ.get(REFERENCE_TIME_ENV, "").strip() or None
+    else:
+        fixed = reference_time.strip()
+        if not fixed:
+            raise ValueError("--reference-time が空です。")
+    env_no_attach = environ.get(NO_ATTACH_REFERENCE_TIME_ENV, "").lower()
+    return ReferenceTimeSettings(
+        reference_time=fixed,
+        attach_reference_time=not (no_attach or env_no_attach in ENV_TRUE_VALUES),
+    )
+
+
+def server_command(
+    sokuto_bin: Path,
+    model_dir: Path,
+    port: int,
+    settings: ReferenceTimeSettings | None = None,
+) -> list[str]:
     """評価用のサーバーを起動するコマンドを作る。
 
     外部から接続されないよう `127.0.0.1` で待ち受け、実行環境による差が出ないよう CPU の実行プロバイダを使う。
@@ -462,11 +531,12 @@ def server_command(sokuto_bin: Path, model_dir: Path, port: int) -> list[str]:
         sokuto_bin (Path): `sokuto` の実行ファイル。
         model_dir (Path): モデルのバンドルのディレクトリ。
         port (int): 待ち受けるポート。
+        settings (ReferenceTimeSettings | None): 基準時刻の設定。None または既定値なら引数を足さない。
 
     Returns:
         list[str]: コマンドの並び。
     """
-    return [
+    command = [
         str(sokuto_bin),
         "serve",
         "--host",
@@ -478,6 +548,12 @@ def server_command(sokuto_bin: Path, model_dir: Path, port: int) -> list[str]:
         "--provider",
         "cpu",
     ]
+    if settings is not None:
+        if settings.reference_time is not None:
+            command += ["--reference-time", settings.reference_time]
+        if not settings.attach_reference_time:
+            command.append("--no-attach-reference-time")
+    return command
 
 
 def make_step_runner(base_url: str, timeout_sec: float) -> StepRunner:
@@ -725,6 +801,7 @@ def managed_server(
     port: int,
     log_path: Path,
     startup_timeout_sec: float = SERVER_STARTUP_TIMEOUT_SEC,
+    settings: ReferenceTimeSettings | None = None,
 ) -> Iterator[str]:
     """評価用のサーバーを起動し、推論の準備が済む (`GET /ready` が 200) まで待ってからベース URL を渡す。終了時にサーバーを止める。
 
@@ -738,6 +815,7 @@ def managed_server(
         port (int): 待ち受けるポート。
         log_path (Path): サーバーの出力の保存先 (追記する)。
         startup_timeout_sec (float): 起動を待つ秒数の上限。
+        settings (ReferenceTimeSettings | None): 起動コマンドに足す基準時刻の設定。
 
     Yields:
         str: サーバーのベース URL。
@@ -748,7 +826,7 @@ def managed_server(
     base_url = f"http://127.0.0.1:{port}"
     if _responds(base_url):
         raise RuntimeError(f"ポート {port} で既に別のサーバーが応答しています。")
-    command = server_command(sokuto_bin, model_dir, port)
+    command = server_command(sokuto_bin, model_dir, port, settings)
     with log_path.open("a", encoding="utf-8") as log:
         log.write(f"=== [{_now()}] サーバーを起動: {' '.join(command)} ===\n")
         log.flush()
@@ -796,6 +874,8 @@ class SuiteManifest:
         model_dir (str | None): 起動したモデルのディレクトリ。起動済みのサーバーを使った場合は None。
         model_sha256 (str | None): `model.onnx` の SHA-256。モデルを起動した場合だけ求める。
         server_command (list[str] | None): サーバーの起動コマンド。
+        reference_time_settings (ReferenceTimeSettings | None): 起動したサーバーの基準時刻の設定。
+            起動済みのサーバーを使った場合は、設定が分からないため None。
         inputs (dict[str, str | None]): 外部データのパス。
         steps (list[dict[str, Any]]): 評価ごとの結果 (`StepResult`)。
         derived (str | None): 派生指標の書き出しの結果。
@@ -813,6 +893,7 @@ class SuiteManifest:
     model_dir: str | None = None
     model_sha256: str | None = None
     server_command: list[str] | None = None
+    reference_time_settings: ReferenceTimeSettings | None = None
     steps: list[dict[str, Any]] = field(default_factory=list)
     derived: str | None = None
     previous_runs: list[dict[str, Any]] = field(default_factory=list)
@@ -851,6 +932,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     run.add_argument("--port", type=int, default=DEFAULT_PORT)
     run.add_argument("--sokuto-bin", type=Path, default=DEFAULT_SOKUTO_BIN)
+    run.add_argument(
+        "--reference-time",
+        default=None,
+        help="起動するサーバーの基準時刻を固定する (RFC 3339)。--model-dir と併用する。",
+    )
+    run.add_argument(
+        "--no-attach-reference-time",
+        action="store_true",
+        help="起動するサーバーで、State の末尾への基準時刻の付加を止める。--model-dir と併用する。",
+    )
     run.add_argument("--output-dir", type=Path, required=True)
     run.add_argument(
         "--massive", type=Path, default=None, help="MASSIVE ja-JP の test の parquet。"
@@ -929,11 +1020,31 @@ def _run_suite(args: argparse.Namespace, argv: list[str]) -> None:
     except ValueError as error:
         raise SystemExit(str(error)) from error
     problems = missing_inputs(steps, inputs)
+    settings: ReferenceTimeSettings | None = None
     if args.model_dir is not None:
+        try:
+            settings = resolve_reference_time_settings(
+                args.reference_time, args.no_attach_reference_time, os.environ
+            )
+        except ValueError as error:
+            problems.append(str(error))
         if not (args.model_dir / "model.onnx").is_file():
             problems.append(f"モデルがありません: {args.model_dir / 'model.onnx'}。")
         if not args.sokuto_bin.is_file():
             problems.append(f"サーバーの実行ファイルがありません: {args.sokuto_bin}。")
+    else:
+        given = [
+            option
+            for option, is_given in (
+                ("--reference-time", args.reference_time is not None),
+                ("--no-attach-reference-time", args.no_attach_reference_time),
+            )
+            if is_given
+        ]
+        if given:
+            problems.append(
+                f"{', '.join(given)} は --model-dir と併用してください (起動済みのサーバーには設定を渡せません)。"
+            )
     if problems:
         raise SystemExit("\n".join(problems))
     output_dir: Path = args.output_dir
@@ -945,7 +1056,11 @@ def _run_suite(args: argparse.Namespace, argv: list[str]) -> None:
 
     if args.model_dir is not None:
         server: contextlib.AbstractContextManager[str] = managed_server(
-            args.sokuto_bin, args.model_dir, args.port, output_dir / "server.log"
+            args.sokuto_bin,
+            args.model_dir,
+            args.port,
+            output_dir / "server.log",
+            settings=settings,
         )
     else:
         server = contextlib.nullcontext(args.base_url)
@@ -966,8 +1081,9 @@ def _run_suite(args: argparse.Namespace, argv: list[str]) -> None:
             manifest.model_dir = str(args.model_dir)
             manifest.model_sha256 = file_sha256(args.model_dir / "model.onnx")
             manifest.server_command = server_command(
-                args.sokuto_bin, args.model_dir, args.port
+                args.sokuto_bin, args.model_dir, args.port, settings
             )
+            manifest.reference_time_settings = settings
         manifest.write(output_dir)
 
         def on_result(result: StepResult) -> None:

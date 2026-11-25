@@ -16,6 +16,19 @@ Banking77-ja の発話から、正解 1 件と不正解の候補を混ぜた Cho
 `half` の集計は、正解の説明文が空だった質問と、有った質問に分ける。
 空欄の候補は選ばれにくく、分けないと偏りが平均に埋もれるためである。
 
+空欄の候補の書き方 (`--blank-style`) は、サーバーに送る説明文だけを変える。
+推論サーバーは説明文が空の候補に識別子を使うため、推論側の入力の作り方を変える前に、
+別の書き方を説明文として送って効果を比べられる。
+
+    - `identifier`: 空欄のまま送る。基準で、入力には識別子がそのまま入る。
+    - `split`: `data.identifier.resolve_choice_description` の規則で語に区切った識別子を送る。
+      日本語や記号的な識別子など、区切った結果が識別子と変わらない候補は空欄のまま送る。
+    - `placeholder`: 比較のための対照。すべての空欄の候補に、識別子と定型文を送る。
+
+書き換えは条件の質問を作った後に行うため、候補の選び方、項目の識別子、
+`half` の空欄の記録は、書き方を変えても同じになる。
+`identifier` 以外では、`meta["blank_style"]` に書き方を残す。
+
 候補の順序を入れ替える診断 (`--permutations`) は、同じ質問の候補を並べ替え、
 候補ごとの確率がどれだけ動くかを測る。説明文と識別子の対応は変えず、並びだけを変える。
 
@@ -29,6 +42,7 @@ Banking77-ja の発話から、正解 1 件と不正解の候補を混ぜた Cho
     uv run python -m eval.choice_diagnostic --candidate-counts 8 16 32 --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_candidate_counts
     uv run python -m eval.choice_diagnostic --permutations 3 --conditions full none --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_permutation
     uv run python -m eval.choice_diagnostic --key-styles snake_case camel_case ja_short abbrev sequential --conditions none half --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_key_styles
+    uv run python -m eval.choice_diagnostic --blank-style split --conditions none half --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_blank_split
     ```
 """
 
@@ -46,6 +60,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from data.identifier import RUST_WHITESPACE, resolve_choice_description
 from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.choice_keysets import (
     DEFAULT_KEY_STYLE,
@@ -81,6 +96,15 @@ SYMBOLS: tuple[str, ...] = (*string.ascii_uppercase, *(f"A{c}" for c in "ABCDEF"
 
 SWEEP_CANDIDATE_COUNTS: tuple[int, ...] = (8, 16, 32)
 """候補数 K を変えた評価で使う候補数。`SYMBOLS` の個数以下にする。"""
+
+BLANK_STYLES: tuple[str, ...] = ("identifier", "split", "placeholder")
+"""説明文が空の候補の書き方の一覧。定義はモジュールの docstring を参照。"""
+
+DEFAULT_BLANK_STYLE = "identifier"
+"""空欄の候補の書き方の既定値。説明文を空欄のまま送る。"""
+
+PLACEHOLDER_SUFFIX = " (説明なし)"
+"""`placeholder` で、識別子の後ろに足す定型文。"""
 
 PERMUTATION_TOLERANCE = 0.0065
 """候補の順序を入れ替えたときの、確率の変動の平均の許容値 (確率の差の絶対値で 0.65%)。"""
@@ -290,6 +314,49 @@ def build_condition_question(
     return ConditionQuestion({symbol_of[k]: None for k in candidates}, symbol_of[gold])
 
 
+def _check_blank_style(blank_style: str) -> None:
+    """空欄の候補の書き方が `BLANK_STYLES` に有ることを確かめる。"""
+    if blank_style not in BLANK_STYLES:
+        raise ValueError(f"未知の空欄の書き方です: {blank_style}。")
+
+
+def apply_blank_style(
+    criteria: Mapping[str, str | None], blank_style: str
+) -> dict[str, str | None]:
+    """説明文が空の候補を、指定した書き方に置き換えた criteria を作る。
+
+    空欄は、説明文が `None` か、`data.identifier.RUST_WHITESPACE` の文字だけの場合である。
+    説明文の有る候補は、どの書き方でも変えない。
+
+    Args:
+        criteria (Mapping[str, str | None]): 識別子から説明文への対応。変更しない。
+        blank_style (str): `BLANK_STYLES` のいずれか。
+            `identifier` は何も変えない。
+            `split` は `data.identifier.resolve_choice_description` の結果が識別子と違う候補だけ、
+            その結果を説明文にする。
+            `placeholder` は、空欄の候補の説明文をすべて「識別子 + `PLACEHOLDER_SUFFIX`」にする。
+
+    Returns:
+        dict[str, str | None]: `criteria` と同じ順序の新しい対応。
+
+    Raises:
+        ValueError: 書き方が未知の場合。
+    """
+    _check_blank_style(blank_style)
+    rewritten = dict(criteria)
+    if blank_style == "split":
+        for key, description in criteria.items():
+            resolved = resolve_choice_description(key, description)
+            # 区切っても識別子と同じ候補は、サーバーが同じ文字列を使うため元の値を保つ。
+            if resolved != key:
+                rewritten[key] = resolved
+    elif blank_style == "placeholder":
+        for key, description in criteria.items():
+            if description is None or not description.strip(RUST_WHITESPACE):
+                rewritten[key] = f"{key}{PLACEHOLDER_SUFFIX}"
+    return rewritten
+
+
 def _resolve_key_maps(
     descriptions: Mapping[str, str],
     key_styles: Sequence[str] | None,
@@ -340,6 +407,7 @@ def build_diagnostic_items(
     *,
     key_styles: Sequence[str] | None = None,
     key_maps: Mapping[str, Mapping[str, str]] | None = None,
+    blank_style: str = DEFAULT_BLANK_STYLE,
 ) -> list[EvalItem]:
     """発話、シード、条件、識別子形式の組ごとに、評価項目を作る。
 
@@ -347,7 +415,9 @@ def build_diagnostic_items(
     指定されたときは `<識別子形式>-<条件>-<シード>-<発話の添字>` とし、`label` に正解の識別子を入れる。
     `num_candidates` に整数の並びを渡したときは、識別子の先頭に `k<候補数>-` を付ける。
     `meta` には `condition`、`key_style`、`seed`、`sample_id`、`domain`、`num_candidates` を入れ、
-    `half` では `gold_empty` も入れる。
+    `half` では `gold_empty` も入れる。`blank_style` が `DEFAULT_BLANK_STYLE` 以外の場合は、
+    空欄の候補の説明文を書き換え、`meta` に `blank_style` も入れる。
+    書き換えても、識別子 (`item_id`)、正解、`gold_empty` は変わらない。
 
     Args:
         samples (Sequence[Mapping[str, Any]]): 発話。`sample_id`、`state`、`target` を持つ。
@@ -360,17 +430,19 @@ def build_diagnostic_items(
             省略時 (`None`) は `key_maps` のキー、または `DEFAULT_KEY_STYLE` のみを使う。
         key_maps (Mapping[str, Mapping[str, str]] | None): 識別子形式ごとの意図名対応表。
             指定しない形式は Banking77-ja の既定辞書から解決する。
+        blank_style (str): 空欄の候補の書き方。`BLANK_STYLES` のいずれか。
 
     Returns:
         list[EvalItem]: 候補数、識別子形式、シード、発話、条件の順に並んだ評価項目。
 
     Raises:
         ValueError: 条件や識別子形式が未知・空・重複の場合、候補数の並びが空・重複の場合、
-            または候補や対応表が不正な場合。
+            空欄の書き方が未知の場合、または候補や対応表が不正な場合。
     """
     unknown = [c for c in conditions if c not in CONDITIONS]
     if unknown:
         raise ValueError(f"未知の条件です: {unknown}。")
+    _check_blank_style(blank_style)
     resolved_styles, resolved_maps, include_style_in_id = _resolve_key_maps(
         descriptions, key_styles, key_maps
     )
@@ -411,6 +483,9 @@ def build_diagnostic_items(
                     }
                     if question.gold_empty is not None:
                         meta["gold_empty"] = question.gold_empty
+                    # 既定の書き方では項目を変えず、過去の記録と突き合わせられるようにする。
+                    if blank_style != DEFAULT_BLANK_STYLE:
+                        meta["blank_style"] = blank_style
                     item_id = (
                         f"{key_style}-{condition}-{seed}-{index}"
                         if include_style_in_id
@@ -425,7 +500,9 @@ def build_diagnostic_items(
                             question={
                                 "type": "choice",
                                 "instructions": INSTRUCTIONS,
-                                "criteria": question.criteria,
+                                "criteria": apply_blank_style(
+                                    question.criteria, blank_style
+                                ),
                             },
                             label=question.gold,
                             meta=meta,
@@ -855,6 +932,7 @@ def run_permutation_diagnostic(
     num_permutations: int = DEFAULT_NUM_PERMUTATIONS,
     *,
     key_styles: Sequence[str] | None = None,
+    blank_style: str = DEFAULT_BLANK_STYLE,
     tolerance: float = PERMUTATION_TOLERANCE,
 ) -> tuple[list[EvalItem], list[dict[str, Any]], PermutationSummary]:
     """元の並びと入れ替えた並びの質問を作り、推論して、確率の変動を集計する。
@@ -868,6 +946,7 @@ def run_permutation_diagnostic(
         num_candidates (int | Sequence[int]): 候補数 (正解を含む)。
         num_permutations (int): 質問ごとに試す、入れ替えた並びの数。
         key_styles (Sequence[str] | None): 評価する識別子形式の並び。
+        blank_style (str): 空欄の候補の書き方。元の並びと入れ替えた並びの両方に適用する。
         tolerance (float): 許容する変動。
 
     Returns:
@@ -884,6 +963,7 @@ def run_permutation_diagnostic(
             conditions,
             num_candidates,
             key_styles=key_styles,
+            blank_style=blank_style,
         )
     ]
     items = [*base_items, *build_permutation_items(base_items, num_permutations)]
@@ -963,6 +1043,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help="並列キーセットの識別子形式。省略時は基準の snake_case のみを評価する。",
     )
+    parser.add_argument(
+        "--blank-style",
+        choices=BLANK_STYLES,
+        default=DEFAULT_BLANK_STYLE,
+        help="説明文が空の候補の書き方。identifier は空欄のまま、split は語に区切った識別子、"
+        "placeholder は識別子と定型文を送る。",
+    )
     parser.add_argument("--num-candidates", type=int, default=DEFAULT_NUM_CANDIDATES)
     parser.add_argument(
         "--candidate-counts",
@@ -1022,6 +1109,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             else args.candidate_counts,
             args.permutations,
             key_styles=args.key_styles,
+            blank_style=args.blank_style,
         )
         print(format_permutation_summary(permutation_summary))
         if args.output_dir is not None:
@@ -1034,6 +1122,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         args.conditions,
         args.num_candidates if args.candidate_counts is None else args.candidate_counts,
         key_styles=args.key_styles,
+        blank_style=args.blank_style,
     )
     records = collect_with_progress(query, items)
     if args.candidate_counts is None:

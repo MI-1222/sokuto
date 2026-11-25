@@ -5,6 +5,7 @@
 
 import json
 import random
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -13,10 +14,12 @@ import pytest
 
 from eval import choice_diagnostic
 from eval.choice_diagnostic import (
+    BLANK_STYLES,
     CONDITIONS,
     SWEEP_CANDIDATE_COUNTS,
     SYMBOLS,
     PermutationSummary,
+    apply_blank_style,
     build_candidates,
     build_condition_question,
     build_diagnostic_items,
@@ -1274,3 +1277,320 @@ def test_main_with_permutations_refuses_existing_output_dir(
             ["--samples", str(samples_path), "--permutations", "1",
              "--output-dir", str(output_dir)]
         )  # fmt: skip
+
+
+# --- 空欄の候補の書き方 ---
+
+BANKING77_PATH = (
+    Path(__file__).resolve().parent.parent
+    / "data"
+    / "benchmarks"
+    / "banking77_ja_test.jsonl"
+)
+
+
+@pytest.mark.parametrize(
+    ("blank_style", "identifier", "description", "expected"),
+    [
+        pytest.param("identifier", "activate_my_card", None, None, id="identifier_null"),
+        pytest.param("identifier", "activate_my_card", "", "", id="identifier_empty"),
+        pytest.param("identifier", "card_lost", "紛失。", "紛失。", id="identifier_filled"),
+        pytest.param("split", "activate_my_card", None, "activate my card", id="split_snake"),
+        pytest.param("split", "activateMyCard", None, "activate my card", id="split_camel"),
+        pytest.param("split", "act_crd", None, "act crd", id="split_abbrev"),
+        pytest.param("split", "cat_01", None, "cat 01", id="split_sequential"),
+        pytest.param("split", "Refund", None, "refund", id="split_capitalized_word"),
+        pytest.param("split", "refund", None, None, id="split_unchanged_word"),
+        pytest.param("split", "refund", "", "", id="split_unchanged_keeps_empty"),
+        pytest.param(
+            "split", "refund", " 　\t", " 　\t",
+            id="split_unchanged_keeps_whitespace",
+        ),
+        pytest.param("split", "カード有効化", None, None, id="split_japanese"),
+        pytest.param("split", "A", None, None, id="split_symbolic_letter"),
+        pytest.param("split", "10", None, None, id="split_symbolic_number"),
+        pytest.param("split", "card_lost", "", "card lost", id="split_empty"),
+        pytest.param("split", "card_lost", " \u3000\t", "card lost", id="split_whitespace"),
+        pytest.param("split", "card_lost", "\x1c", "\x1c", id="split_non_rust_whitespace"),
+        pytest.param("split", "card_lost", "紛失。", "紛失。", id="split_filled"),
+        pytest.param("split", "card_lost", "card_lost", "card_lost", id="split_filled_with_key"),
+        pytest.param(
+            "placeholder", "activate_my_card", None, "activate_my_card (説明なし)",
+            id="placeholder_snake",
+        ),
+        pytest.param(
+            "placeholder", "カード有効化", None, "カード有効化 (説明なし)",
+            id="placeholder_japanese",
+        ),
+        pytest.param("placeholder", "A", None, "A (説明なし)", id="placeholder_symbolic"),
+        pytest.param(
+            "placeholder", "card_lost", "", "card_lost (説明なし)",
+            id="placeholder_empty",
+        ),
+        pytest.param(
+            "placeholder", "card_lost", " \u3000", "card_lost (説明なし)",
+            id="placeholder_whitespace",
+        ),
+        pytest.param(
+            "placeholder", "card_lost", "\x1c", "\x1c", id="placeholder_non_rust_whitespace"
+        ),
+        pytest.param("placeholder", "card_lost", "紛失。", "紛失。", id="placeholder_filled"),
+    ],
+)  # fmt: skip
+def test_apply_blank_style_rewrites_only_target_descriptions(
+    blank_style: str, identifier: str, description: str | None, expected: str | None
+) -> None:
+    """書き方ごとに、対象の空欄だけが書き換わることの確認。"""
+    result = apply_blank_style({identifier: description}, blank_style)
+    assert result == {identifier: expected}
+
+
+@pytest.mark.parametrize("blank_style", ["identifier", "split", "placeholder"])
+def test_apply_blank_style_keeps_order_and_input(blank_style: str) -> None:
+    """候補の順序が変わらず、入力の対応が書き換わらないことの確認。"""
+    criteria: dict[str, str | None] = {"b_key": None, "a_key": "説明。", "c_key": None}
+    original = dict(criteria)
+    result = apply_blank_style(criteria, blank_style)
+    assert list(result) == ["b_key", "a_key", "c_key"]
+    assert result["a_key"] == "説明。"
+    assert criteria == original
+    assert result is not criteria
+
+
+@pytest.mark.parametrize("blank_style", ["identifier", "split", "placeholder"])
+def test_apply_blank_style_accepts_empty_criteria(blank_style: str) -> None:
+    """候補が無い場合に、空の対応を返すことの確認。"""
+    assert apply_blank_style({}, blank_style) == {}
+
+
+@pytest.mark.parametrize(
+    "criteria",
+    [{}, {"card_lost": None}, {"card_lost": "説明。"}],
+    ids=["empty", "blank", "filled"],
+)
+def test_apply_blank_style_rejects_unknown_style(
+    criteria: dict[str, str | None],
+) -> None:
+    """未知の書き方は、候補の内容によらず ValueError になることの確認。"""
+    with pytest.raises(ValueError, match="書き方"):
+        apply_blank_style(criteria, "mystery")
+
+
+def test_blank_styles_lists_current_split_and_placeholder() -> None:
+    """書き方の一覧と順序の確認。"""
+    assert BLANK_STYLES == ("identifier", "split", "placeholder")
+
+
+def test_build_items_default_blank_style_keeps_items_unchanged() -> None:
+    """既定の書き方を明示しても、省略した場合と同じ項目になり、`meta` が増えないことの確認。"""
+    omitted = build_diagnostic_items(SAMPLES, DESCRIPTIONS, seeds=[0])
+    explicit = build_diagnostic_items(
+        SAMPLES, DESCRIPTIONS, seeds=[0], blank_style="identifier"
+    )
+    assert explicit == omitted
+    assert all("blank_style" not in item.meta for item in omitted)
+
+
+@pytest.mark.parametrize("blank_style", ["split", "placeholder"])
+def test_build_items_blank_style_keeps_ids_labels_and_gold_empty(
+    blank_style: str,
+) -> None:
+    """書き方を変えても、識別子、State、正解、候補の順序、空欄の記録が変わらないことの確認。"""
+    base = build_diagnostic_items(SAMPLES, DESCRIPTIONS, seeds=[0, 1])
+    styled = build_diagnostic_items(
+        SAMPLES, DESCRIPTIONS, seeds=[0, 1], blank_style=blank_style
+    )
+    assert len(styled) == len(base)
+    for before, after in zip(base, styled, strict=True):
+        assert (after.item_id, after.state, after.label) == (
+            before.item_id,
+            before.state,
+            before.label,
+        )
+        assert list(after.question["criteria"]) == list(before.question["criteria"])
+        assert after.question["instructions"] == before.question["instructions"]
+        assert after.meta == {**before.meta, "blank_style": blank_style}
+    assert any(item.meta.get("gold_empty") is True for item in styled)
+
+
+@pytest.mark.parametrize(
+    ("blank_style", "render"),
+    [
+        pytest.param("split", lambda key: key.replace("_", " "), id="split"),
+        pytest.param("placeholder", lambda key: f"{key} (説明なし)", id="placeholder"),
+    ],
+)
+def test_build_items_half_rewrites_only_blank_candidates(
+    blank_style: str, render: Callable[[str], str]
+) -> None:
+    """`half` で、空欄だった候補だけが書き換わることの確認。"""
+    base = build_diagnostic_items(SAMPLES, DESCRIPTIONS, [0], ["half"])
+    styled = build_diagnostic_items(
+        SAMPLES, DESCRIPTIONS, [0], ["half"], blank_style=blank_style
+    )
+    for before, after in zip(base, styled, strict=True):
+        for key, description in before.question["criteria"].items():
+            expected = render(key) if description is None else description
+            assert after.question["criteria"][key] == expected
+
+
+@pytest.mark.parametrize("condition", ["full", "symbol_full", "symbol_none"])
+def test_build_items_split_keeps_questions_without_target_blanks(
+    condition: str,
+) -> None:
+    """分割の対象になる空欄が無い条件では、`split` でも質問が変わらないことの確認。"""
+    base = build_diagnostic_items(SAMPLES, DESCRIPTIONS, [0], [condition])
+    styled = build_diagnostic_items(
+        SAMPLES, DESCRIPTIONS, [0], [condition], blank_style="split"
+    )
+    assert [item.question for item in styled] == [item.question for item in base]
+
+
+def test_build_items_rejects_unknown_blank_style() -> None:
+    """未知の書き方で、項目を作らずに ValueError になることの確認。"""
+    with pytest.raises(ValueError, match="書き方"):
+        build_diagnostic_items([], DESCRIPTIONS, blank_style="mystery")
+
+
+def test_banking77_split_rewrites_ascii_key_styles_only() -> None:
+    """実データで、英語の識別子の 4 形式は全候補が分割され、日本語の短い名前は変わらないことの確認。"""
+    samples, descriptions = load_samples(BANKING77_PATH)
+    styled = build_diagnostic_items(
+        samples,
+        descriptions,
+        seeds=[0],
+        conditions=["none"],
+        key_styles=KEY_STYLES,
+        blank_style="split",
+    )
+    by_style: dict[str, list[dict[str, str | None]]] = {}
+    for item in styled:
+        by_style.setdefault(item.meta["key_style"], []).append(
+            item.question["criteria"]
+        )
+    assert set(by_style) == set(KEY_STYLES)
+    for style in ("snake_case", "camel_case", "abbrev", "sequential"):
+        for criteria in by_style[style]:
+            assert all(
+                value is not None and value != key and value == value.lower()
+                for key, value in criteria.items()
+            ), style
+    assert all(
+        value is None
+        for criteria in by_style["ja_short"]
+        for value in criteria.values()
+    )
+    # 同じ意図の `snake_case` と `camel_case` は、分割すると同じ説明文になる。
+    assert [list(c.values()) for c in by_style["snake_case"]] == [
+        list(c.values()) for c in by_style["camel_case"]
+    ]
+
+
+def test_run_permutation_diagnostic_applies_blank_style_to_all_orders() -> None:
+    """元の並びと入れ替えた並びの両方に、指定した書き方が適用されることの確認。"""
+    items, _, _ = run_permutation_diagnostic(
+        make_server(),
+        SAMPLES,
+        DESCRIPTIONS,
+        seeds=[0],
+        conditions=["none"],
+        num_candidates=4,
+        num_permutations=2,
+        blank_style="split",
+    )
+    assert len(items) == len(SAMPLES) * 3
+    for item in items:
+        assert item.meta["blank_style"] == "split"
+        assert all(
+            value == key.replace("_", " ")
+            for key, value in item.question["criteria"].items()
+        )
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        pytest.param([], "identifier", id="default"),
+        pytest.param(["--blank-style", "identifier"], "identifier", id="identifier"),
+        pytest.param(["--blank-style", "split"], "split", id="split"),
+        pytest.param(["--blank-style", "placeholder"], "placeholder", id="placeholder"),
+    ],
+)
+def test_parse_args_accepts_blank_style(argv: list[str], expected: str) -> None:
+    """`--blank-style` の既定値と指定値の確認。"""
+    assert parse_args(argv).blank_style == expected
+
+
+def test_parse_args_rejects_unknown_blank_style(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """未知の書き方を指定した場合に、選択肢の誤りとして終了することの確認。"""
+    with pytest.raises(SystemExit):
+        parse_args(["--blank-style", "mystery"])
+    assert "invalid choice" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("style_args", "recorded_style", "render"),
+    [
+        pytest.param([], None, lambda _key: None, id="default"),
+        pytest.param(
+            ["--blank-style", "split"],
+            "split",
+            lambda key: key.replace("_", " "),
+            id="split",
+        ),
+        pytest.param(
+            ["--blank-style", "placeholder"],
+            "placeholder",
+            lambda key: f"{key} (説明なし)",
+            id="placeholder",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        pytest.param([], id="single"),
+        pytest.param(["--permutations", "2"], id="permutations"),
+    ],
+)
+def test_main_applies_blank_style_to_saved_and_sent_questions(
+    extra_args: list[str],
+    style_args: list[str],
+    recorded_style: str | None,
+    render: Callable[[str], str | None],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`--blank-style` の指定と省略が、送る質問と保存する質問の両方に反映されることの確認。"""
+    samples_path = tmp_path / "samples.jsonl"
+    _write_samples(samples_path)
+    server = make_server()
+    sent: list[dict[str, str | None]] = []
+
+    def recording_query(payload: dict[str, Any]) -> tuple[int, Any]:
+        sent.extend(question["criteria"] for question in payload["questions"].values())
+        return server(payload)
+
+    monkeypatch.setattr(choice_diagnostic, "http_query_fn", lambda *_: recording_query)
+    output_dir = tmp_path / "out"
+    choice_diagnostic.main(
+        [
+            "--samples", str(samples_path),
+            "--seeds", "0",
+            "--conditions", "none",
+            "--num-candidates", "4",
+            "--output-dir", str(output_dir),
+            *style_args,
+            *extra_args,
+        ]
+    )  # fmt: skip
+    lines = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
+    rows = [json.loads(line) for line in lines]
+    assert rows
+    assert sent == [row["question"]["criteria"] for row in rows]
+    for row in rows:
+        assert row["meta"].get("blank_style") == recorded_style
+        criteria = row["question"]["criteria"]
+        assert criteria == {key: render(key) for key in criteria}

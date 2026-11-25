@@ -430,6 +430,7 @@ def test_strata_have_intervals_around_point_estimates() -> None:
     stratum = compute_stratified_metrics(records, num_resamples=200)[0]
     accuracy = stratum.intervals["accuracy"]
     assert accuracy is not None
+    assert isinstance(stratum.metrics, ChoiceMetrics)
     assert accuracy.estimate == pytest.approx(stratum.metrics.accuracy)
     assert accuracy.lower <= accuracy.estimate <= accuracy.upper
     assert set(stratum.intervals) == {"accuracy", "adaptive_ece", "brier", "nll"}
@@ -470,7 +471,7 @@ def test_zero_resamples_skips_intervals() -> None:
 
 
 @pytest.mark.parametrize("kwargs", [{"min_count": -1}, {"num_resamples": -1}])
-def test_negative_options_are_rejected(kwargs: dict[str, int]) -> None:
+def test_negative_options_are_rejected(kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="0 以上"):
         compute_stratified_metrics([choice_record("a", 3, True)], **kwargs)
 
@@ -543,4 +544,5 @@ def test_num_bins_is_passed_to_interval_metrics() -> None:
     stratum = compute_stratified_metrics(records, num_bins=2, num_resamples=10)[0]
     interval = stratum.intervals["adaptive_ece"]
     assert interval is not None
+    assert isinstance(stratum.metrics, ChoiceMetrics)
     assert interval.estimate == pytest.approx(stratum.metrics.adaptive_ece)

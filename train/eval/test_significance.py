@@ -1,5 +1,7 @@
 """有意差と信頼区間の共通関数のユニットテスト。"""
 
+from typing import cast
+
 import numpy as np
 import pytest
 from scipy import stats
@@ -241,8 +243,10 @@ class TestEdgeCases:
             mcnemar_test([True, False, True], values)
 
     def test_mcnemar_rejects_two_dimensional_input(self) -> None:
+        # 実行時の次元検査を確かめるため、型の宣言に反する 2 次元の列を渡す。
+        two_dimensional = cast("list[bool]", [[True, False]])
         with pytest.raises(ValueError, match="1 次元"):
-            mcnemar_test([[True, False]], [[True, False]])
+            mcnemar_test(two_dimensional, two_dimensional)
 
     def test_mcnemar_accepts_numpy_bool_arrays(self) -> None:
         a = np.array([True, True, False], dtype=np.bool_)

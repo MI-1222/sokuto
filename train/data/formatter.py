@@ -12,6 +12,7 @@ from torch import Tensor
 from transformers import PreTrainedTokenizerFast
 
 from contract import MAX_SEQUENCE_LENGTH, TOKEN_OPTION_MARKER
+from data.identifier import resolve_choice_criteria
 from data.schema import QuestionType, UnifiedSample
 
 
@@ -19,6 +20,8 @@ def _build_criteria_text(sample: UnifiedSample, option_keys: list[str]) -> str:
     """候補キー順序リストに基づき Criteria 文字列を構築する。
 
     各候補の先頭に [OP] マーカーを付与し、半角空白で区切って結合する。
+    Choice 型で説明文が空の候補は、推論側と同じく識別子から入力文字列を決める
+    (`data.identifier.resolve_choice_criteria`)。
 
     Args:
         sample (UnifiedSample): 統一中間サンプル。
@@ -34,8 +37,14 @@ def _build_criteria_text(sample: UnifiedSample, option_keys: list[str]) -> str:
         }
         criteria_parts = [f"{TOKEN_OPTION_MARKER} {label_map[k]}" for k in option_keys]
     else:
+        # 衝突の判定は、候補の並び順によらず質問の全候補を対象とする。
+        descriptions = (
+            resolve_choice_criteria(sample.criteria)
+            if sample.question_type == QuestionType.CHOICE
+            else sample.criteria
+        )
         criteria_parts = [
-            f"{TOKEN_OPTION_MARKER} {sample.criteria[k]}" for k in option_keys
+            f"{TOKEN_OPTION_MARKER} {descriptions[k]}" for k in option_keys
         ]
     return " ".join(criteria_parts)
 

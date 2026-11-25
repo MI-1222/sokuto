@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
+use sokuto_core::identifier::is_symbolic_identifier;
 use sokuto_core::schema::{Criteria, DecisionRequest, Question, QuestionType, SystemOneRequest};
 
 use crate::error::ServerError;
@@ -24,16 +25,6 @@ fn resolve_client_state_hash(headers: &HeaderMap, req: &SystemOneRequest) -> Opt
         .and_then(|v| v.to_str().ok())
         .map(str::to_string)
         .or_else(|| req.state_hash.clone())
-}
-
-/// 候補識別子が記号的で、意味を読み取れないかを判定する。
-///
-/// ASCII のみで構成され、かつ 2 文字以下または英字を含まない識別子 (`A`、`q1`、`1`、`10` など) を
-/// 記号的とみなす。日本語の識別子と、3 文字以上の英字を含む識別子は、意味を持つとみなす。
-fn is_symbolic_identifier(identifier: &str) -> bool {
-    let trimmed = identifier.trim();
-    trimmed.is_ascii()
-        && (trimmed.chars().count() <= 2 || !trimmed.chars().any(|c| c.is_ascii_alphabetic()))
 }
 
 /// 説明文が空で、候補識別子も記号的な Choice の候補数を数える。
@@ -95,23 +86,6 @@ pub(crate) async fn validate_and_infer(
 mod tests {
     use super::*;
     use indexmap::IndexMap;
-
-    #[test]
-    fn test_is_symbolic_identifier_classifies_identifiers() {
-        for symbolic in ["A", "b", "q1", "1", "10", "123", "-", " A "] {
-            assert!(is_symbolic_identifier(symbolic), "{symbolic}");
-        }
-        for meaningful in [
-            "activate_my_card",
-            "tech_support",
-            "yes",
-            "高",
-            "解約",
-            "緊急度1",
-        ] {
-            assert!(!is_symbolic_identifier(meaningful), "{meaningful}");
-        }
-    }
 
     #[test]
     fn test_count_uninterpretable_choices_counts_matching_candidates() {

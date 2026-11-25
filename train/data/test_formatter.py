@@ -344,3 +344,89 @@ def test_tokenize_sample_fixed_len_exceeds_max_length_raises(
             op_token_id=op_token_id,
             max_length=16,
         )
+
+
+def _blank_choice_sample(criteria: dict[str, str]) -> UnifiedSample:
+    """指定した criteria を持つ Choice のサンプルを作る。正解は先頭の候補。"""
+    return UnifiedSample(
+        dataset_name="banking77",
+        sample_id="b_blank",
+        question_type=QuestionType.CHOICE,
+        state="I lost my card.",
+        instructions="分類せよ。",
+        criteria=criteria,
+        target=next(iter(criteria)),
+    )
+
+
+def test_format_prompt_choice_splits_identifier_for_empty_description() -> None:
+    """説明文が空の Choice 候補は識別子を語に区切り、候補キーは変えないことを確かめる。"""
+    sample = _blank_choice_sample(
+        {
+            "activate_my_card": "",
+            "lostOrStolen": "  ",
+            "card_fee": "手数料の確認",
+            "解約": "",
+            "A": "",
+        }
+    )
+
+    prompt, option_keys = format_prompt(sample)
+
+    assert prompt.endswith(
+        "Criteria: [OP] activate my card [OP] lost or stolen [OP] 手数料の確認 "
+        "[OP] 解約 [OP] A"
+    )
+    assert option_keys == [
+        "activate_my_card",
+        "lostOrStolen",
+        "card_fee",
+        "解約",
+        "A",
+    ]
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4])
+def test_format_prompt_choice_collision_is_independent_of_order(seed: int) -> None:
+    """区切った結果が衝突する候補は、並べ替えても元の識別子のままになることを確かめる。"""
+    sample = _blank_choice_sample({"card_lost": "", "cardLost": "", "top_up": ""})
+    expected = {"card_lost": "card_lost", "cardLost": "cardLost", "top_up": "top up"}
+
+    prompt, option_keys = format_prompt(sample, shuffle_options=True, seed=seed)
+
+    criteria_text = " ".join(f"[OP] {expected[key]}" for key in option_keys)
+    assert prompt.endswith(f"Criteria: {criteria_text}")
+
+
+def test_format_prompt_score_keeps_empty_description() -> None:
+    """Score 型の空の説明文は、段階の添字や区切った文字列に置き換えないことを確かめる。"""
+    sample = UnifiedSample(
+        dataset_name="score_task",
+        sample_id="s_blank",
+        question_type=QuestionType.SCORE,
+        state="Good experience.",
+        instructions="評価せよ。",
+        criteria={"0": "", "1": "良い"},
+        target="1",
+    )
+
+    prompt, _ = format_prompt(sample)
+
+    assert prompt.endswith("Criteria: [OP]  [OP] 良い")
+
+
+def test_tokenize_sample_choice_splits_identifier_for_empty_description(
+    modernbert_tokenizer_and_op,
+) -> None:
+    """空の説明文は、区切った識別子を説明文に指定した場合と同じトークン列になることを確かめる。"""
+    tokenizer, op_token_id = modernbert_tokenizer_and_op
+    blank = _blank_choice_sample({"activate_my_card": "", "lostOrStolen": ""})
+    explicit = _blank_choice_sample(
+        {"activate_my_card": "activate my card", "lostOrStolen": "lost or stolen"}
+    )
+
+    actual = tokenize_sample(blank, tokenizer, op_token_id)
+    expected = tokenize_sample(explicit, tokenizer, op_token_id)
+
+    assert actual["input_ids"].tolist() == expected["input_ids"].tolist()
+    assert actual["op_indices"].tolist() == expected["op_indices"].tolist()

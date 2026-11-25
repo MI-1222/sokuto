@@ -113,9 +113,11 @@ where
         .collect()
 }
 
-/// Choice 型の候補を、モデルへ渡す説明として解決する。
+/// Choice 型の候補を、人や大型の言語モデルに提示する説明として解決する。
 ///
 /// 説明文が空文字または空白のみの場合は、候補識別子をそのまま説明として返す。
+/// 推論モデルの入力は識別子を語に区切るため、
+/// [`resolve_choice_criteria`](crate::identifier::resolve_choice_criteria) で解決する。
 pub fn choice_description<'a>(key: &'a str, description: &'a str) -> &'a str {
     if description.trim().is_empty() {
         key

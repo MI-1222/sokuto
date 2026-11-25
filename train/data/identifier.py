@@ -5,7 +5,7 @@
 入力と期待値の対応表は `identifier_split_cases.json` にあり、
 同じ規則を別の言語で実装するときの照合にも使える。
 
-対象になるのは、次の条件をすべて満たす候補である。
+区切るのは、次の条件をすべて満たす候補の識別子である。
 
     - 説明文が無いか、空白のみ。
     - 識別子が ASCII だけからなる。
@@ -19,10 +19,16 @@
       複数形の略語も同じ規則で区切る (`ATMs` → `at ms`)。
     - 英字と数字の境目 (`cat01` → `cat 01`、`3ds` → `3 ds`)。
 
+区切った結果が、同じ質問の別の候補の入力と完全に一致する場合は、区切らずに元の識別子を使う
+(`resolve_choice_criteria`)。
+
 空白は Unicode の White_Space 属性を持つ文字で、`RUST_WHITESPACE` に列挙する。
+推論側の `crates/sokuto-core/src/identifier.rs` と同じ規則であり、変更する場合は両方を合わせる。
 """
 
 import re
+from collections import Counter
+from collections.abc import Mapping
 
 RUST_WHITESPACE: str = (
     "\t\n\x0b\x0c\r \x85\xa0"
@@ -95,8 +101,28 @@ def split_identifier(identifier: str) -> str:
     return _SEPARATORS.sub(" ", spaced).strip(" ").lower()
 
 
+def _is_blank(description: str | None) -> bool:
+    """説明文が省略されているか、空白のみかを判定する。"""
+    return description is None or not description.strip(RUST_WHITESPACE)
+
+
+def _is_split_target(identifier: str, description: str | None) -> bool:
+    """説明文の無い候補で、識別子を区切る対象かを判定する。
+
+    ASCII かどうかは、前後の空白を除かずに調べる。
+    """
+    return (
+        _is_blank(description)
+        and identifier.isascii()
+        and not is_symbolic_identifier(identifier)
+    )
+
+
 def resolve_choice_description(identifier: str, description: str | None) -> str:
-    """Choice の候補について、`[OP]` の後に置く文字列を決める。
+    """候補を単独で見て、`[OP]` の後に置く文字列を決める。
+
+    同じ質問の他の候補との衝突は調べないため、質問の入力を組み立てる場合は
+    `resolve_choice_criteria` を使う。
 
     Args:
         identifier (str): 候補の識別子。
@@ -107,8 +133,38 @@ def resolve_choice_description(identifier: str, description: str | None) -> str:
             空で、識別子が ASCII のみかつ記号的でなければ、区切った識別子を返す。
             それ以外は、識別子をそのまま返す。
     """
-    if description is not None and description.strip(RUST_WHITESPACE):
-        return description
-    if identifier.isascii() and not is_symbolic_identifier(identifier):
+    if _is_split_target(identifier, description):
         return split_identifier(identifier)
-    return identifier
+    if description is None or _is_blank(description):
+        return identifier
+    return description
+
+
+def resolve_choice_criteria(criteria: Mapping[str, str | None]) -> dict[str, str]:
+    """質問の全候補を見て、候補ごとに `[OP]` の後に置く文字列を決める。
+
+    `resolve_choice_description` の結果を基にする。
+    区切った識別子が、別の候補の入力 (区切った識別子、説明文、区切らない識別子) と
+    完全に一致する場合は、区切られる側を元の識別子に戻す。
+    区切りの対象でない候補の入力は変えないため、元から同じ入力の候補は重なったままになる。
+
+    Args:
+        criteria (Mapping[str, str | None]): 識別子から説明文への対応。変更しない。
+
+    Returns:
+        dict[str, str]: `criteria` と同じ順序の、識別子から入力文字列への対応。
+    """
+    inputs = {
+        identifier: resolve_choice_description(identifier, description)
+        for identifier, description in criteria.items()
+    }
+    occurrences = Counter(inputs.values())
+    # 戻した識別子が、別の区切った結果と新たに衝突することは無い。
+    # 一致する場合、その識別子は区切っても変わらない形であり、最初の集計で衝突に含まれる。
+    return {
+        identifier: identifier
+        if _is_split_target(identifier, description)
+        and occurrences[inputs[identifier]] > 1
+        else inputs[identifier]
+        for identifier, description in criteria.items()
+    }

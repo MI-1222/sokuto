@@ -1,0 +1,81 @@
+[
+  {"name": "empty_criteria", "candidates": []},
+  {"name": "single_candidate", "candidates": [
+    {"identifier": "card_lost", "description": null, "expected": "card lost"}
+  ]},
+  {"name": "no_collision_keeps_order", "candidates": [
+    {"identifier": "lostCard", "description": null, "expected": "lost card"},
+    {"identifier": "activate_my_card", "description": "", "expected": "activate my card"},
+    {"identifier": "fee", "description": "手数料の確認", "expected": "手数料の確認"},
+    {"identifier": "A", "description": null, "expected": "A"},
+    {"identifier": "解約", "description": null, "expected": "解約"}
+  ]},
+  {"name": "two_targets_collide", "candidates": [
+    {"identifier": "card_lost", "description": null, "expected": "card_lost"},
+    {"identifier": "activate_my_card", "description": null, "expected": "activate my card"},
+    {"identifier": "cardLost", "description": null, "expected": "cardLost"}
+  ]},
+  {"name": "two_targets_collide_reversed_order", "candidates": [
+    {"identifier": "cardLost", "description": null, "expected": "cardLost"},
+    {"identifier": "activate_my_card", "description": null, "expected": "activate my card"},
+    {"identifier": "card_lost", "description": null, "expected": "card_lost"}
+  ]},
+  {"name": "three_targets_collide", "candidates": [
+    {"identifier": "card_lost", "description": null, "expected": "card_lost"},
+    {"identifier": "card-lost", "description": "  ", "expected": "card-lost"},
+    {"identifier": "CardLost", "description": "　", "expected": "CardLost"}
+  ]},
+  {"name": "independent_collision_groups", "candidates": [
+    {"identifier": "card_lost", "description": null, "expected": "card_lost"},
+    {"identifier": "pin_block", "description": null, "expected": "pin_block"},
+    {"identifier": "cardLost", "description": null, "expected": "cardLost"},
+    {"identifier": "pinBlock", "description": null, "expected": "pinBlock"},
+    {"identifier": "top_up", "description": null, "expected": "top up"}
+  ]},
+  {"name": "identifier_already_split_collides", "candidates": [
+    {"identifier": "card lost", "description": null, "expected": "card lost"},
+    {"identifier": "card_lost", "description": null, "expected": "card_lost"}
+  ]},
+  {"name": "collides_with_description", "candidates": [
+    {"identifier": "other", "description": "card lost", "expected": "card lost"},
+    {"identifier": "card_lost", "description": null, "expected": "card_lost"}
+  ]},
+  {"name": "collides_with_symbolic_identifier", "candidates": [
+    {"identifier": "a", "description": null, "expected": "a"},
+    {"identifier": "a__", "description": null, "expected": "a__"}
+  ]},
+  {"name": "original_identifier_equals_description", "candidates": [
+    {"identifier": "activate", "description": null, "expected": "activate"},
+    {"identifier": "other", "description": "activate", "expected": "activate"}
+  ]},
+  {"name": "reverted_identifier_equals_description", "candidates": [
+    {"identifier": "card_lost", "description": null, "expected": "card_lost"},
+    {"identifier": "cardLost", "description": null, "expected": "cardLost"},
+    {"identifier": "other", "description": "card_lost", "expected": "card_lost"}
+  ]},
+  {"name": "description_equals_unsplit_identifier", "candidates": [
+    {"identifier": "other", "description": "card_lost", "expected": "card_lost"},
+    {"identifier": "card_lost", "description": null, "expected": "card lost"}
+  ]},
+  {"name": "description_differs_in_case", "candidates": [
+    {"identifier": "other", "description": "Card lost", "expected": "Card lost"},
+    {"identifier": "card_lost", "description": null, "expected": "card lost"}
+  ]},
+  {"name": "description_differs_in_trailing_space", "candidates": [
+    {"identifier": "other", "description": "card lost ", "expected": "card lost "},
+    {"identifier": "card_lost", "description": null, "expected": "card lost"}
+  ]},
+  {"name": "described_identifier_is_not_compared", "candidates": [
+    {"identifier": "card_lost", "description": "紛失の届け出", "expected": "紛失の届け出"},
+    {"identifier": "cardLost", "description": null, "expected": "card lost"}
+  ]},
+  {"name": "described_symbolic_identifier_is_not_compared", "candidates": [
+    {"identifier": "a", "description": "別の説明", "expected": "別の説明"},
+    {"identifier": "a__", "description": null, "expected": "a"}
+  ]},
+  {"name": "duplicate_untargeted_inputs_do_not_affect_others", "candidates": [
+    {"identifier": "x", "description": "同じ説明", "expected": "同じ説明"},
+    {"identifier": "y", "description": "同じ説明", "expected": "同じ説明"},
+    {"identifier": "card_lost", "description": null, "expected": "card lost"}
+  ]}
+]

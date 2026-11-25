@@ -1,6 +1,7 @@
 """候補の識別子を語に区切るモジュールのユニットテスト。
 
-入力と期待値の対応表は `identifier_split_cases.json` から読む。
+候補ごとの入力と期待値の対応表は `identifier_split_cases.json`、
+質問の全候補を見て決める場合の対応表は `identifier_collision_cases.json` から読む。
 """
 
 import json
@@ -11,6 +12,7 @@ import pytest
 
 from data.identifier import (
     is_symbolic_identifier,
+    resolve_choice_criteria,
     resolve_choice_description,
     split_identifier,
 )
@@ -18,12 +20,38 @@ from data.identifier import (
 CASES_PATH = Path(__file__).with_name("identifier_split_cases.json")
 CASES: list[dict[str, Any]] = json.loads(CASES_PATH.read_text(encoding="utf-8"))
 
+COLLISION_CASES_PATH = Path(__file__).with_name("identifier_collision_cases.json")
+COLLISION_CASES: list[dict[str, Any]] = json.loads(
+    COLLISION_CASES_PATH.read_text(encoding="utf-8")
+)
+
 
 @pytest.mark.parametrize("case", CASES, ids=[case["name"] for case in CASES])
 def test_resolve_choice_description_matches_case_table(case: dict[str, Any]) -> None:
     """対応表の識別子と説明文から、期待した文字列が決まることを確かめる。"""
     actual = resolve_choice_description(case["identifier"], case["description"])
     assert actual == case["expected"]
+
+
+@pytest.mark.parametrize(
+    "case", COLLISION_CASES, ids=[case["name"] for case in COLLISION_CASES]
+)
+def test_resolve_choice_criteria_matches_case_table(case: dict[str, Any]) -> None:
+    """対応表の全候補から、衝突を考慮した文字列が候補の順に決まることを確かめる。"""
+    criteria = {
+        candidate["identifier"]: candidate["description"]
+        for candidate in case["candidates"]
+    }
+    original = dict(criteria)
+
+    actual = resolve_choice_criteria(criteria)
+
+    expected = [
+        (candidate["identifier"], candidate["expected"])
+        for candidate in case["candidates"]
+    ]
+    assert list(actual.items()) == expected
+    assert criteria == original
 
 
 @pytest.mark.parametrize(

@@ -38,7 +38,7 @@ Clef の公開スキーマと比べた結果、次の「互換している点」
 - Score の期待値が 0 起点であること
 - レスポンスの `type`、`model`、`usage`(`input_tokens` / `output_tokens`)、`confidence`、`probabilities`、Score の `legend`
 - `instructions` と Choice の説明文に、文字列のほかオブジェクトと配列を指定できること
-- Choice の説明文を省略(`null` または空文字)できること。省略した候補は識別子だけで解釈されるため、説明文がある場合より精度が下がります
+- Choice の説明文を省略(`null` または空文字)できること。省略した候補は識別子だけで解釈されるため、説明文がある場合より精度が下がることがあります
 - Choice の説明文どうしの重複を拒否しないこと
 - Noul の `criteria` を `true` / `false` をキーとする辞書で渡せること(ただし、下の表のとおり推論には使われません)
 

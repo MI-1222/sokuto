@@ -5,6 +5,8 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::init_app_state_with_guardrails;
 
 use axum::body::Body;
@@ -16,10 +18,12 @@ use sokuto_core::schema::{
     Question, StateBatchRequest, StateBatchResponse, SystemOneRequest, SystemOneResponse,
 };
 use sokuto_runtime::engine::StateCacheManager;
+use sokuto_server::bootstrap::{ServerBootstrapConfig, parse_reference_time};
 use sokuto_server::create_router;
 use sokuto_server::error::ErrorResponse;
 use sokuto_server::guardrails::GuardrailConfig;
 use sokuto_server::guardrails::limits::LimitsConfig;
+use sokuto_server::state::AppState;
 use tower::ServiceExt;
 
 /// ルーターのボディ上限が `LimitsConfig::max_body_bytes` に連動することの検証。
@@ -640,4 +644,62 @@ fn test_guardrail_noul_negative_preservation() {
     let neg_q2 = "更新されていないか？";
     let norm2 = normalize_noul_instruction(neg_q2);
     assert!(!norm2.is_empty(), "空文字にならず正規化されること: {norm2}");
+}
+
+/// 起動設定から `AppState` を構築し、`/v1/systemone` が数えた入力トークン数を返す。
+///
+/// 戻り値には、構築した `AppState` の前処理が使う基準時刻の固定値も含める。
+async fn input_tokens_from_model_dir(
+    config: &ServerBootstrapConfig,
+) -> (usize, Option<chrono::DateTime<chrono::Utc>>) {
+    let state = Arc::new(
+        AppState::from_model_dir(config).expect("モデルディレクトリからの構築に成功すること。"),
+    );
+    let reference_time = state.guardrail_pipeline.config().temporal.reference_time;
+    let questions = IndexMap::from([(
+        "q1".to_string(),
+        Question::new_noul("苦情であるか。".to_string()),
+    )]);
+    let payload = SystemOneRequest::new("注文した商品が届きません。", questions);
+
+    let res = create_router(state, None)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/systemone")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let response: SystemOneResponse = serde_json::from_slice(&bytes).unwrap();
+    (response.usage.input_tokens, reference_time)
+}
+
+/// 起動設定の基準時刻の項目が、モデルディレクトリから構築したサーバーの推論に反映されることの検証。
+#[tokio::test]
+async fn test_from_model_dir_applies_reference_time_settings() {
+    let model_dir = common::default_model_dir();
+    if !model_dir.join("model.onnx").exists() || !model_dir.join("tokenizer.json").exists() {
+        eprintln!("スキップ: モデルまたはトークナイザーが存在しません。");
+        return;
+    }
+    let fixed =
+        parse_reference_time(Some("2026-01-01T00:00:00Z")).expect("基準時刻の解釈に成功すること。");
+
+    let mut config = ServerBootstrapConfig::new(&model_dir);
+    config.reference_time = fixed;
+    let (attached_tokens, attached_time) = input_tokens_from_model_dir(&config).await;
+    assert_eq!(attached_time, fixed, "固定した基準時刻の反映に失敗。");
+
+    config.attach_reference_time = false;
+    let (detached_tokens, _) = input_tokens_from_model_dir(&config).await;
+    assert!(
+        detached_tokens < attached_tokens,
+        "付加の停止の反映に失敗: 付加あり {attached_tokens}、付加なし {detached_tokens}。"
+    );
 }

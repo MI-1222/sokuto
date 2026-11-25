@@ -237,11 +237,20 @@ impl GuardrailPipeline {
         &self.config
     }
 
+    /// 前処理の基準日時を決める。
+    ///
+    /// 引数 `ref_time`、設定の固定値 (`TemporalConfig::reference_time`)、現在日時の順に採用する。
+    fn resolve_reference_time(&self, ref_time: Option<DateTime<Utc>>) -> DateTime<Utc> {
+        ref_time
+            .or(self.config.temporal.reference_time)
+            .unwrap_or_else(Utc::now)
+    }
+
     /// リクエストを検査および正規化する。
     ///
     /// # 引数
     /// - `req`: 可変推論リクエスト参照。
-    /// - `ref_time`: 基準日時 (省略時は現在日時 `Utc::now()`)。
+    /// - `ref_time`: 基準日時 (省略時は設定の固定値、固定値も無い場合は現在日時)。
     ///
     /// # 戻り値
     /// 成功時は前処理レポートを返却し、物理上限超過時は `ServerError::PayloadTooLarge` を返却する。
@@ -254,7 +263,7 @@ impl GuardrailPipeline {
             return Ok(PreprocessReport::default());
         }
 
-        let now = ref_time.unwrap_or_else(Utc::now);
+        let now = self.resolve_reference_time(ref_time);
         let mut report = PreprocessReport::default();
 
         // 0. 決定論的 Fast-Fail 走査 (Aho-Corasick, <0.1ms)
@@ -287,7 +296,7 @@ impl GuardrailPipeline {
     /// # 引数
     /// - `state`: 可変 State JSON 値参照。
     /// - `dag`: 可変 DAG 定義参照。
-    /// - `ref_time`: 基準日時 (省略時は現在日時 `Utc::now()`)。
+    /// - `ref_time`: 基準日時 (省略時は設定の固定値、固定値も無い場合は現在日時)。
     ///
     /// # 戻り値
     /// 成功時は前処理レポートを返却し、物理上限超過時は `ServerError::PayloadTooLarge`、
@@ -302,7 +311,7 @@ impl GuardrailPipeline {
             return Ok(PreprocessReport::default());
         }
 
-        let now = ref_time.unwrap_or_else(Utc::now);
+        let now = self.resolve_reference_time(ref_time);
         let mut report = PreprocessReport::default();
 
         // 0. ノード総数の検証 (静的検証の n^2 確保と深い再帰を、走査や検証より前に遮断する)
@@ -365,7 +374,7 @@ impl GuardrailPipeline {
             return Ok(PreprocessReport::default());
         }
 
-        let now = ref_time.unwrap_or_else(Utc::now);
+        let now = self.resolve_reference_time(ref_time);
         let mut report = PreprocessReport::default();
 
         // 0. 決定論的 Fast-Fail 走査 (質問側のみ)
@@ -1497,6 +1506,120 @@ mod tests {
             q_noul.instructions,
             "前提テキストの情報のみに基づいて、言明「初期不良」が真実であるか評価せよ。"
         );
+    }
+
+    /// 基準時刻の固定値を 2026-01-01T12:00:00Z とし、付加の有無を指定したパイプラインを生成する。
+    fn pipeline_with_fixed_reference_time(attach_reference_time: bool) -> GuardrailPipeline {
+        let mut config = GuardrailConfig::default();
+        config.temporal.reference_time = Some(Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap());
+        config.temporal.attach_reference_time = attach_reference_time;
+        GuardrailPipeline::new(config)
+    }
+
+    /// 相対日時の表現を State と指示文の両方に持つリクエストを生成する。
+    fn relative_date_request(state: &str) -> SystemOneRequest {
+        let questions = IndexMap::from([(
+            "q1".to_string(),
+            Question::new_choice(
+                "昨日の注文を確認せよ。".to_string(),
+                IndexMap::from([("yes".to_string(), "対応する".to_string())]),
+            ),
+        )]);
+        SystemOneRequest::new(state.to_string(), questions)
+    }
+
+    #[test]
+    fn test_pipeline_fixed_reference_time_applies_to_state_and_questions() {
+        let pipeline = pipeline_with_fixed_reference_time(true);
+
+        let run = || {
+            let mut req = relative_date_request("今日届いた。");
+            pipeline.process(&mut req, None).unwrap();
+            req
+        };
+        let first = run();
+        let second = run();
+
+        assert_eq!(
+            first.state.as_str().unwrap(),
+            "今日 (2026-01-01)届いた。\n[Reference Time: 2026-01-01T12:00:00Z]"
+        );
+        assert_eq!(
+            first.questions.get("q1").unwrap().instructions,
+            "昨日 (2025-12-31)の注文を確認せよ。"
+        );
+        assert_eq!(first.state, second.state, "同じ入力の State の一致に失敗。");
+    }
+
+    /// 呼び出し側が基準日時を直接指定した場合は、設定の固定値より優先する。
+    #[test]
+    fn test_pipeline_explicit_reference_time_overrides_fixed_value() {
+        let pipeline = pipeline_with_fixed_reference_time(true);
+        let ref_time = Utc.with_ymd_and_hms(2026, 9, 22, 10, 0, 0).unwrap();
+
+        let mut req = relative_date_request("今日届いた。");
+        pipeline.process(&mut req, Some(ref_time)).unwrap();
+
+        assert_eq!(
+            req.state.as_str().unwrap(),
+            "今日 (2026-09-22)届いた。\n[Reference Time: 2026-09-22T10:00:00Z]"
+        );
+    }
+
+    #[test]
+    fn test_pipeline_fixed_reference_time_without_attachment() {
+        let pipeline = pipeline_with_fixed_reference_time(false);
+
+        let mut req = relative_date_request("今日届いた。");
+        let report = pipeline.process(&mut req, None).unwrap();
+
+        let state = req.state.as_str().unwrap();
+        assert_eq!(state, "今日 (2026-01-01)届いた。");
+        assert!(!report.added_reference_time);
+        assert_eq!(report.state_body_len, Some(state.len()));
+    }
+
+    #[test]
+    fn test_pipeline_fixed_reference_time_applies_to_questions_only() {
+        let pipeline = pipeline_with_fixed_reference_time(true);
+
+        let mut req = relative_date_request("");
+        pipeline.process_questions_only(&mut req, None).unwrap();
+
+        assert_eq!(
+            req.questions.get("q1").unwrap().instructions,
+            "昨日 (2025-12-31)の注文を確認せよ。"
+        );
+    }
+
+    #[test]
+    fn test_pipeline_fixed_reference_time_applies_to_dag() {
+        let pipeline = pipeline_with_fixed_reference_time(true);
+
+        let mut state = json!("今日届いた。");
+        let nodes = IndexMap::from([(
+            "step1".to_string(),
+            DagNode::Inference {
+                question: Question::new_noul("昨日の注文は届いたか。".to_string()),
+                conditions: Vec::new(),
+                reason: None,
+            },
+        )]);
+        let mut dag = DagDefinition {
+            dag_id: "test_dag".to_string(),
+            timeout_ms: 500,
+            entry_node: "step1".to_string(),
+            nodes,
+        };
+
+        pipeline.process_dag(&mut state, &mut dag, None).unwrap();
+
+        assert_eq!(
+            state.as_str().unwrap(),
+            "今日 (2026-01-01)届いた。\n[Reference Time: 2026-01-01T12:00:00Z]"
+        );
+        let question = dag.nodes.get("step1").unwrap().question().unwrap();
+        assert!(question.instructions.contains("昨日 (2025-12-31)"));
     }
 
     #[test]

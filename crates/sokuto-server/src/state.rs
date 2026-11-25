@@ -293,6 +293,15 @@ impl AppState {
         self
     }
 
+    /// 前処理ガードレールパイプラインを差し替える。
+    ///
+    /// 設定の検証は呼び出し側の責務である。外部入力に由来する設定は
+    /// [`GuardrailPipeline::try_new`] で生成して渡す。
+    pub fn with_guardrail_pipeline(mut self, guardrail_pipeline: GuardrailPipeline) -> Self {
+        self.guardrail_pipeline = guardrail_pipeline;
+        self
+    }
+
     /// ゲーティング設定をカスタマイズして設定する。
     pub fn with_gating_config(mut self, gating_config: GatingConfig) -> Self {
         self.gating_config = gating_config;

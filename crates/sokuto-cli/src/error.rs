@@ -67,7 +67,10 @@ impl From<sokuto_server::bootstrap::BootstrapError> for CliError {
         use sokuto_server::bootstrap::BootstrapError;
         match err {
             BootstrapError::InvalidModelDir(message) => Self::InvalidModelDir(message),
-            BootstrapError::Cors(_) | BootstrapError::Net(_) => Self::Config(err.to_string()),
+            BootstrapError::Cors(_)
+            | BootstrapError::Net(_)
+            | BootstrapError::InvalidReferenceTime(_)
+            | BootstrapError::InvalidGuardrailConfig(_) => Self::Config(err.to_string()),
             BootstrapError::Runtime(err) => Self::Runtime(err),
             BootstrapError::Core(err) => Self::Core(err),
             BootstrapError::Io(err) => Self::Io(err),

@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -54,8 +53,12 @@ from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SEC,
     EvalItem,
-    collect_outputs,
     write_jsonl,
+)
+from eval.diagnostic_common import (
+    check_noul_success_record,
+    collect_with_progress,
+    require_text,
 )
 
 DEFAULT_QUESTION_PAIRS_PATH = (
@@ -243,33 +246,9 @@ class PartialProbeSummary:
     mean_probability: float
 
 
-def _require_text(value: Any, name: str) -> str:
-    """空でない文字列であることを確かめる。"""
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} は空でない文字列にしてください。")
-    return value
-
-
 def _strip_terminal_marks(text: str) -> str:
     """文末の約物と空白を除く。サーバーは、これらを除いた文面でモデルへの入力を作る。"""
     return text.rstrip("。？?！! \t\n")
-
-
-def _check_success_record(record: Mapping[str, Any]) -> None:
-    """成功した記録の確率と正解が、集計できる形かを確かめる。"""
-    probability = record.get("probability")
-    if (
-        not isinstance(probability, (int, float))
-        or isinstance(probability, bool)
-        or not 0.0 <= probability <= 1.0
-    ):
-        raise ValueError(
-            f"{record.get('id')}: probability は [0, 1] の数値が必要です: {probability!r}。"
-        )
-    if not isinstance(record.get("label"), bool):
-        raise TypeError(
-            f"{record.get('id')}: Noul の正解は真偽値にする必要があります: {record.get('label')!r}。"
-        )
 
 
 def _summarize_pairs(
@@ -313,14 +292,14 @@ def parse_question_pairs(raw: Mapping[str, Any]) -> list[QuestionPair]:
         raise ValueError("pairs が空です。")
     pairs: list[QuestionPair] = []
     for entry in raw_pairs:
-        pair_id = _require_text(entry.get("id"), "id")
+        pair_id = require_text(entry.get("id"), "id")
         label = entry.get("label")
         if not isinstance(label, bool):
             raise ValueError(  # noqa: TRY004 (評価セットの値の検証であり、型の誤用ではない)
                 f"{pair_id}: label は真偽値にしてください: {label!r}。"
             )
-        question = _require_text(entry.get("question"), f"{pair_id}: question")
-        negated_question = _require_text(
+        question = require_text(entry.get("question"), f"{pair_id}: question")
+        negated_question = require_text(
             entry.get("negated_question"), f"{pair_id}: negated_question"
         )
         if _strip_terminal_marks(question) == _strip_terminal_marks(negated_question):
@@ -328,8 +307,8 @@ def parse_question_pairs(raw: Mapping[str, Any]) -> list[QuestionPair]:
         pairs.append(
             QuestionPair(
                 pair_id=pair_id,
-                domain=_require_text(entry.get("domain"), f"{pair_id}: domain"),
-                state=_require_text(entry.get("state"), f"{pair_id}: state"),
+                domain=require_text(entry.get("domain"), f"{pair_id}: domain"),
+                state=require_text(entry.get("state"), f"{pair_id}: state"),
                 question=question,
                 negated_question=negated_question,
                 label=label,
@@ -415,7 +394,7 @@ def _group_pair_records(
         if meta["side"] not in (SIDE_ORIGINAL, second_side):
             raise ValueError(f"未知の向きです: {meta['side']!r}。")
         if record.get("status", "ok") == "ok":
-            _check_success_record(record)
+            check_noul_success_record(record)
         sides = pairs.setdefault(meta["pair_id"], {})
         if meta["side"] in sides:
             raise ValueError(
@@ -483,18 +462,6 @@ def summarize_question_pairs(
     }
 
 
-def _collect_with_progress(
-    query: QueryFn, items: Sequence[EvalItem]
-) -> list[dict[str, Any]]:
-    """項目を 1 問ずつ推論し、進捗を標準エラーに表示しながら記録を集める。"""
-    records: list[dict[str, Any]] = []
-    for record in collect_outputs(query, items, batch_size=1):
-        records.append(record)
-        if len(records) % PROGRESS_INTERVAL == 0:
-            print(f"{len(records)}/{len(items)}", file=sys.stderr, flush=True)
-    return records
-
-
 def run_question_pair_diagnostic(
     query: QueryFn, pairs: Sequence[QuestionPair]
 ) -> tuple[list[EvalItem], list[dict[str, Any]], dict[str, QuestionPairSummary]]:
@@ -508,7 +475,7 @@ def run_question_pair_diagnostic(
         tuple: 評価項目、記録、集計。
     """
     items = build_question_pair_items(pairs)
-    records = _collect_with_progress(query, items)
+    records = collect_with_progress(query, items, PROGRESS_INTERVAL)
     return items, records, summarize_question_pairs(records)
 
 
@@ -578,14 +545,14 @@ def parse_state_pairs(raw: Mapping[str, Any]) -> list[StatePair]:
         raise ValueError("pairs が空です。")
     pairs: list[StatePair] = []
     for entry in raw_pairs:
-        pair_id = _require_text(entry.get("id"), "id")
+        pair_id = require_text(entry.get("id"), "id")
         label = entry.get("label")
         if not isinstance(label, bool):
             raise ValueError(  # noqa: TRY004 (評価セットの値の検証であり、型の誤用ではない)
                 f"{pair_id}: label は真偽値にしてください: {label!r}。"
             )
-        state = _require_text(entry.get("state"), f"{pair_id}: state")
-        changed_state = _require_text(
+        state = require_text(entry.get("state"), f"{pair_id}: state")
+        changed_state = require_text(
             entry.get("changed_state"), f"{pair_id}: changed_state"
         )
         if state.strip() == changed_state.strip():
@@ -593,8 +560,8 @@ def parse_state_pairs(raw: Mapping[str, Any]) -> list[StatePair]:
         pairs.append(
             StatePair(
                 pair_id=pair_id,
-                domain=_require_text(entry.get("domain"), f"{pair_id}: domain"),
-                question=_require_text(entry.get("question"), f"{pair_id}: question"),
+                domain=require_text(entry.get("domain"), f"{pair_id}: domain"),
+                question=require_text(entry.get("question"), f"{pair_id}: question"),
                 state=state,
                 changed_state=changed_state,
                 label=label,
@@ -706,7 +673,7 @@ def run_state_pair_diagnostic(
         tuple: 評価項目、記録、集計。
     """
     items = build_state_pair_items(pairs)
-    records = _collect_with_progress(query, items)
+    records = collect_with_progress(query, items, PROGRESS_INTERVAL)
     return items, records, summarize_state_pairs(records)
 
 
@@ -881,7 +848,7 @@ def summarize_partial(
         seen.add(identity)
         ok = record.get("status", "ok") == "ok"
         if ok:
-            _check_success_record(record)
+            check_noul_success_record(record)
         for name in (
             f"{meta['probe']}/all",
             f"{meta['probe']}/domain={meta['domain']}",
@@ -915,7 +882,7 @@ def run_partial_diagnostic(
         tuple: 評価項目、記録、集計。
     """
     items = build_partial_items(state_pairs, question_pairs)
-    records = _collect_with_progress(query, items)
+    records = collect_with_progress(query, items, PROGRESS_INTERVAL)
     return items, records, summarize_partial(records)
 
 

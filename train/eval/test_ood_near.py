@@ -3,10 +3,13 @@
 サーバーを起動せず、評価項目の組み立てと、疑似の記録を通した集計を検証する。
 """
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from eval import ood_near
 from eval.ood_near import (
     DEFAULT_NUM_KNOWN_INTENTS,
     SCENARIOS,
@@ -409,6 +412,42 @@ def test_parse_args_defaults() -> None:
     assert args.scenarios == list(SCENARIOS)
     assert args.num_known == DEFAULT_NUM_KNOWN_INTENTS
     assert args.output_dir is None
+
+
+def test_main_writes_items_records_and_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--output-dir` の指定で、項目、記録、シナリオごとの集計が保存されることの確認。"""
+    samples_path = tmp_path / "samples.jsonl"
+    samples_path.write_text(
+        "".join(
+            json.dumps(
+                {**sample, "intent_description": DESCRIPTIONS[sample["target"]]},
+                ensure_ascii=False,
+            )
+            + "\n"
+            for sample in SAMPLES
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ood_near, "http_query_fn", lambda *_: fake_query)
+    output_dir = tmp_path / "out"
+    ood_near.main(
+        [
+            "--samples", str(samples_path),
+            "--seeds", "0",
+            "--num-known", "12",
+            "--output-dir", str(output_dir),
+        ]
+    )  # fmt: skip
+    items = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
+    records = (output_dir / "records.jsonl").read_text(encoding="utf-8").splitlines()
+    # `split` は 1 発話に 1 件、`drop_gold` は ID と OOD の 2 件。
+    assert len(items) == len(records) == len(SAMPLES) * 3
+    payload = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    assert list(payload) == list(SCENARIOS)
+    assert payload["drop_gold"]["count_id"] == len(SAMPLES)
+    assert payload["drop_gold"]["count_ood"] == len(SAMPLES)
 
 
 def test_bundled_banking77_samples_cover_77_intents() -> None:

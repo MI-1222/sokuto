@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from eval import ood_far
 from eval.ood_far import (
     MAX_SENTENCE_LENGTH,
     MIN_SENTENCE_LENGTH,
@@ -384,6 +385,68 @@ def test_main_requires_only_inputs_used_by_scenarios(tmp_path: Path) -> None:
         main(["--scenarios", "jsquad_in_banking"])
     with pytest.raises(SystemExit, match="--massive"):
         main(["--scenarios", "clinc_in_massive"])
+
+
+def test_main_writes_items_records_and_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--output-dir` の指定で、項目、記録、シナリオごとの集計が保存されることの確認。"""
+    jsquad_path = tmp_path / "jsquad.json"
+    write_jsquad(
+        jsquad_path, ["表題 [SEP] " + "".join(make_sentence(i) for i in range(3))]
+    )
+    clinc_path = tmp_path / "clinc.json"
+    clinc_path.write_text(
+        json.dumps(
+            {
+                "items": [
+                    {"id": s["sample_id"], "utterance": s["state"]}
+                    for s in CLINC_SAMPLES
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    banking_path = tmp_path / "banking.jsonl"
+    banking_path.write_text(
+        "".join(
+            json.dumps(
+                {
+                    **sample,
+                    "intent_description": BANKING_DESCRIPTIONS[sample["target"]],
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+            for sample in BANKING_SAMPLES
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ood_far, "http_query_fn", lambda *_: fake_query)
+    output_dir = tmp_path / "out"
+    scenarios = ["jsquad_in_banking", "jsquad_in_symbols", "clinc_in_banking"]
+    main(
+        [
+            "--scenarios", *scenarios,
+            "--jsquad", str(jsquad_path),
+            "--num-sentences", "3",
+            "--clinc", str(clinc_path),
+            "--banking-samples", str(banking_path),
+            "--seeds", "0",
+            "--num-candidates", "5",
+            "--output-dir", str(output_dir),
+        ]
+    )  # fmt: skip
+    items = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
+    records = (output_dir / "records.jsonl").read_text(encoding="utf-8").splitlines()
+    jsquad_count = len(BANKING_SAMPLES) + 3
+    clinc_count = len(BANKING_SAMPLES) + len(CLINC_SAMPLES)
+    assert len(items) == len(records) == jsquad_count * 2 + clinc_count
+    payload = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    assert list(payload) == scenarios
+    assert payload["jsquad_in_banking"]["count_id"] == len(BANKING_SAMPLES)
+    assert payload["jsquad_in_banking"]["count_ood"] == 3
 
 
 def test_instructions_follow_candidate_domain() -> None:

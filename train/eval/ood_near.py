@@ -48,11 +48,10 @@ from eval.choice_diagnostic import (
     DEFAULT_NUM_CANDIDATES,
     DEFAULT_SAMPLES_PATH,
     INSTRUCTIONS,
-    _collect_with_progress,
-    _save_outputs,
     load_samples,
 )
 from eval.collect_model_outputs import DEFAULT_BASE_URL, DEFAULT_TIMEOUT_SEC, EvalItem
+from eval.diagnostic_common import collect_with_progress, make_ood_item, save_outputs
 from eval.metrics import roc_auc
 
 SCENARIOS: tuple[str, ...] = ("split", "drop_gold")
@@ -140,30 +139,18 @@ def _make_item(
     is_ood: bool,
     with_descriptions: bool,
 ) -> EvalItem:
-    """候補の並びから、1 つの評価項目を作る。"""
-    target = sample["target"]
-    return EvalItem(
+    """Near-OOD の識別子と質問文で、1 つの評価項目を作る。"""
+    return make_ood_item(
+        scenario=scenario,
+        seed=seed,
         item_id=f"{scenario}-{seed}-{index}-{'ood' if is_ood else 'id'}",
-        state=sample["state"],
-        question={
-            "type": "choice",
-            "instructions": INSTRUCTIONS,
-            "criteria": {
-                name: (descriptions[name] if with_descriptions else None)
-                for name in candidates
-            },
-        },
-        label=None if is_ood else target,
-        meta={
-            "scenario": scenario,
-            "seed": seed,
-            "sample_id": sample["sample_id"],
-            "domain": DOMAIN,
-            "num_candidates": len(candidates),
-            "is_ood": is_ood,
-            "target": target,
-            "with_descriptions": with_descriptions,
-        },
+        sample=sample,
+        candidate_domain=DOMAIN,
+        candidates=candidates,
+        descriptions=descriptions,
+        instructions=INSTRUCTIONS,
+        is_ood=is_ood,
+        with_descriptions=with_descriptions,
     )
 
 
@@ -409,7 +396,7 @@ def run_near_ood(
                 with_descriptions=with_descriptions,
             )
         )
-    records = _collect_with_progress(query, items)
+    records = collect_with_progress(query, items)
     summaries = {
         scenario: summarize_near_ood(
             scenario,
@@ -501,7 +488,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     print("\n\n".join(format_summary(s) for s in summaries.values()))
     if args.output_dir is not None:
-        _save_outputs(
+        save_outputs(
             args.output_dir,
             items,
             records,

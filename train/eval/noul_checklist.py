@@ -63,12 +63,12 @@ from eval.collect_model_outputs import (
     EvalItem,
     write_jsonl,
 )
-from eval.noul_diagnostic import (
-    DECISION_THRESHOLD,
-    _check_success_record,
-    _collect_with_progress,
-    _require_text,
+from eval.diagnostic_common import (
+    check_noul_success_record,
+    collect_with_progress,
+    require_text,
 )
+from eval.noul_diagnostic import DECISION_THRESHOLD, PROGRESS_INTERVAL
 
 DEFAULT_CHECKLIST_PATH = Path(__file__).parent / "noul_sets" / "checklist.json"
 """同梱の CheckList 形式の評価セットのパス。"""
@@ -202,8 +202,8 @@ def parse_checklist(raw: Mapping[str, Any]) -> list[ChecklistCase]:
         raise ValueError("cases が空です。")
     cases: list[ChecklistCase] = []
     for entry in raw_cases:
-        case_id = _require_text(entry.get("id"), "id")
-        capability = _require_text(entry.get("capability"), f"{case_id}: capability")
+        case_id = require_text(entry.get("id"), "id")
+        capability = require_text(entry.get("capability"), f"{case_id}: capability")
         if capability not in CAPABILITIES:
             raise ValueError(f"{case_id}: 未知の切り口です: {capability!r}。")
         label = entry.get("label")
@@ -224,8 +224,8 @@ def parse_checklist(raw: Mapping[str, Any]) -> list[ChecklistCase]:
             ChecklistCase(
                 case_id=case_id,
                 capability=capability,
-                state=_require_text(entry.get("state"), f"{case_id}: state"),
-                question=_require_text(entry.get("question"), f"{case_id}: question"),
+                state=require_text(entry.get("state"), f"{case_id}: state"),
+                question=require_text(entry.get("question"), f"{case_id}: question"),
                 label=label,
                 expect_uncertain=expect_uncertain,
             )
@@ -365,7 +365,7 @@ def summarize_checklist(
             )
         ok = record.get("status", "ok") == "ok"
         if ok:
-            _check_success_record(record)
+            check_noul_success_record(record)
         for name in ("all", f"capability={meta['capability']}"):
             successes.setdefault(name, [])
             failed.setdefault(name, 0)
@@ -393,7 +393,7 @@ def run_checklist_diagnostic(
         tuple: 評価項目、記録、集計。
     """
     items = build_checklist_items(cases)
-    records = _collect_with_progress(query, items)
+    records = collect_with_progress(query, items, PROGRESS_INTERVAL)
     return items, records, summarize_checklist(records)
 
 

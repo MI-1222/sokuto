@@ -52,21 +52,19 @@ from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.choice_diagnostic import (
     DEFAULT_NUM_CANDIDATES,
     DEFAULT_SAMPLES_PATH,
-    _collect_with_progress,
-    _save_outputs,
     load_samples,
 )
 from eval.choice_diagnostic import (
     INSTRUCTIONS as BANKING_INSTRUCTIONS,
 )
 from eval.collect_model_outputs import DEFAULT_BASE_URL, DEFAULT_TIMEOUT_SEC, EvalItem
+from eval.diagnostic_common import collect_with_progress, make_ood_item, save_outputs
 from eval.ood_mid import (
     BANKING_DOMAIN,
     DEFAULT_SAMPLES_PER_INTENT,
     DEFAULT_TARGET_FPR,
     MASSIVE_DOMAIN,
     MASSIVE_INSTRUCTIONS,
-    _make_item,
     load_massive_samples,
 )
 from eval.ood_near import NearOodSummary, format_summary, summarize_near_ood
@@ -308,7 +306,7 @@ def build_far_ood_items(
                             ),
                         }
                     candidates = list(symbol_of)
-                item = _make_item(
+                item = make_ood_item(
                     scenario=scenario,
                     seed=seed,
                     item_id=f"{scenario}-{seed}-{utterance_domain}-{index}-{'ood' if is_ood else 'id'}",
@@ -382,7 +380,7 @@ def run_far_ood(
                 clinc_samples=clinc_samples,
             )
         )
-    records = _collect_with_progress(query, items)
+    records = collect_with_progress(query, items)
     summaries = {
         scenario: summarize_near_ood(
             scenario,
@@ -495,7 +493,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     print("\n\n".join(format_summary(s) for s in summaries.values()))
     if args.output_dir is not None:
-        _save_outputs(
+        save_outputs(
             args.output_dir,
             items,
             records,

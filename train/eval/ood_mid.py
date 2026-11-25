@@ -49,14 +49,13 @@ from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.choice_diagnostic import (
     DEFAULT_NUM_CANDIDATES,
     DEFAULT_SAMPLES_PATH,
-    _collect_with_progress,
-    _save_outputs,
     load_samples,
 )
 from eval.choice_diagnostic import (
     INSTRUCTIONS as BANKING_INSTRUCTIONS,
 )
 from eval.collect_model_outputs import DEFAULT_BASE_URL, DEFAULT_TIMEOUT_SEC, EvalItem
+from eval.diagnostic_common import collect_with_progress, make_ood_item, save_outputs
 from eval.ood_near import (
     NearOodSummary,
     format_summary,
@@ -146,48 +145,6 @@ def _intent_names(metadata: Mapping[bytes, bytes] | None) -> list[str]:
             "意図の名前を parquet のメタデータから読み取れません。"
         ) from error
     return names
-
-
-def _make_item(
-    *,
-    scenario: str,
-    seed: int,
-    item_id: str,
-    sample: Mapping[str, Any],
-    utterance_domain: str,
-    candidate_domain: str,
-    candidates: Sequence[str],
-    descriptions: Mapping[str, str],
-    instructions: str,
-    is_ood: bool,
-    with_descriptions: bool,
-) -> EvalItem:
-    """候補の並びから、1 つの評価項目を作る。"""
-    target = sample["target"]
-    return EvalItem(
-        item_id=item_id,
-        state=sample["state"],
-        question={
-            "type": "choice",
-            "instructions": instructions,
-            "criteria": {
-                name: (descriptions[name] if with_descriptions else None)
-                for name in candidates
-            },
-        },
-        label=None if is_ood else target,
-        meta={
-            "scenario": scenario,
-            "seed": seed,
-            "sample_id": sample["sample_id"],
-            "domain": candidate_domain,
-            "utterance_domain": utterance_domain,
-            "num_candidates": len(candidates),
-            "is_ood": is_ood,
-            "target": target,
-            "with_descriptions": with_descriptions,
-        },
-    )
 
 
 def build_mid_ood_items(
@@ -306,7 +263,7 @@ def build_mid_ood_items(
                     candidates = [*rng.sample(others, num_candidates - 1), target]
                     rng.shuffle(candidates)
                 items.append(
-                    _make_item(
+                    make_ood_item(
                         scenario=scenario,
                         seed=seed,
                         item_id=f"{scenario}-{seed}-{domain}-{index}-{'ood' if is_ood else 'id'}",
@@ -347,7 +304,7 @@ def _build_split(
             candidates = [*rng.sample(others, num_candidates - 1), target]
             rng.shuffle(candidates)
         items.append(
-            _make_item(
+            make_ood_item(
                 scenario=scenario,
                 seed=seed,
                 item_id=f"{scenario}-{seed}-{MASSIVE_DOMAIN}-{index}-{'ood' if is_ood else 'id'}",
@@ -416,7 +373,7 @@ def run_mid_ood(
                 with_descriptions=with_descriptions,
             )
         )
-    records = _collect_with_progress(query, items)
+    records = collect_with_progress(query, items)
     summaries = {
         scenario: summarize_near_ood(
             scenario,
@@ -491,7 +448,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     print("\n\n".join(format_summary(s) for s in summaries.values()))
     if args.output_dir is not None:
-        _save_outputs(
+        save_outputs(
             args.output_dir,
             items,
             records,

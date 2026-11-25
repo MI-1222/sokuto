@@ -11,6 +11,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from eval import ood_mid
 from eval.ood_mid import (
     DEFAULT_NUM_KNOWN_INTENTS,
     SCENARIOS,
@@ -391,3 +392,46 @@ def test_parse_args_requires_massive_path() -> None:
     assert args.scenarios == list(SCENARIOS)
     assert args.num_known == DEFAULT_NUM_KNOWN_INTENTS
     assert args.output_dir is None
+
+
+def test_main_writes_items_records_and_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--output-dir` の指定で、項目、記録、シナリオごとの集計が保存されることの確認。"""
+    massive_path = tmp_path / "test.parquet"
+    write_massive_parquet(massive_path, [("1", 0), ("2", 1)])
+    banking_path = tmp_path / "banking.jsonl"
+    banking_path.write_text(
+        "".join(
+            json.dumps(
+                {
+                    **sample,
+                    "intent_description": BANKING_DESCRIPTIONS[sample["target"]],
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+            for sample in BANKING_SAMPLES
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ood_mid, "http_query_fn", lambda *_: fake_query)
+    output_dir = tmp_path / "out"
+    ood_mid.main(
+        [
+            "--massive", str(massive_path),
+            "--banking-samples", str(banking_path),
+            "--seeds", "0",
+            "--num-candidates", "5",
+            "--output-dir", str(output_dir),
+        ]
+    )  # fmt: skip
+    items = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
+    records = (output_dir / "records.jsonl").read_text(encoding="utf-8").splitlines()
+    # `split` は MASSIVE の 2 件、交差の 2 シナリオは両ドメインの全発話。
+    cross_count = len(BANKING_SAMPLES) + 2
+    assert len(items) == len(records) == 2 + cross_count * 2
+    payload = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    assert list(payload) == list(SCENARIOS)
+    assert payload["banking_in_massive"]["count_id"] == 2
+    assert payload["banking_in_massive"]["count_ood"] == len(BANKING_SAMPLES)

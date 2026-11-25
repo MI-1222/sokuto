@@ -40,7 +40,6 @@ import json
 import math
 import random
 import string
-import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
@@ -58,9 +57,8 @@ from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SEC,
     EvalItem,
-    collect_outputs,
-    write_jsonl,
 )
+from eval.diagnostic_common import collect_with_progress, save_outputs
 from eval.metrics import adaptive_ece
 
 CONDITIONS: tuple[str, ...] = ("full", "none", "half", "symbol_full", "symbol_none")
@@ -778,19 +776,6 @@ def summarize_permutation(
     )
 
 
-def _collect_with_progress(
-    query: QueryFn, items: Sequence[EvalItem]
-) -> list[dict[str, Any]]:
-    """全質問を推論し、500 件ごとに進捗を標準エラーへ出しながら記録を集める。"""
-    total = len(items)
-    records: list[dict[str, Any]] = []
-    for record in collect_outputs(query, items, batch_size=1):
-        records.append(record)
-        if len(records) % 500 == 0:
-            print(f"{len(records)}/{total}", file=sys.stderr, flush=True)
-    return records
-
-
 def run_diagnostic(
     query: QueryFn,
     samples: Sequence[Mapping[str, Any]],
@@ -815,7 +800,7 @@ def run_diagnostic(
     items = build_diagnostic_items(
         samples, descriptions, seeds, conditions, num_candidates
     )
-    records = _collect_with_progress(query, items)
+    records = collect_with_progress(query, items)
     return items, records, summarize_records(records)
 
 
@@ -856,7 +841,7 @@ def run_key_style_diagnostic(
         key_styles=key_styles,
         key_maps=key_maps,
     )
-    records = _collect_with_progress(query, items)
+    records = collect_with_progress(query, items)
     return items, records, summarize_by_key_style(records)
 
 
@@ -902,7 +887,7 @@ def run_permutation_diagnostic(
         )
     ]
     items = [*base_items, *build_permutation_items(base_items, num_permutations)]
-    records = _collect_with_progress(query, items)
+    records = collect_with_progress(query, items)
     return items, records, summarize_permutation(records, tolerance)
 
 
@@ -1018,34 +1003,6 @@ def _summarize_for_report(
     }
 
 
-def _save_outputs(
-    output_dir: Path,
-    items: Sequence[EvalItem],
-    records: Sequence[dict[str, Any]],
-    summary_payload: Mapping[str, Any],
-) -> None:
-    """評価項目 (items.jsonl)、記録 (records.jsonl)、集計 (summary.json) を保存する。"""
-    output_dir.mkdir(parents=True)
-    write_jsonl(
-        output_dir / "items.jsonl",
-        (
-            {
-                "id": item.item_id,
-                "state": item.state,
-                "question": item.question,
-                "label": item.label,
-                "meta": item.meta,
-            }
-            for item in items
-        ),
-    )
-    write_jsonl(output_dir / "records.jsonl", records)
-    (output_dir / "summary.json").write_text(
-        json.dumps(summary_payload, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-
-
 def main(argv: Sequence[str] | None = None) -> None:
     """評価を実行し、条件ごとの集計を表示する。"""
     args = parse_args(argv)
@@ -1068,7 +1025,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         print(format_permutation_summary(permutation_summary))
         if args.output_dir is not None:
-            _save_outputs(args.output_dir, items, records, asdict(permutation_summary))
+            save_outputs(args.output_dir, items, records, asdict(permutation_summary))
         return
     items = build_diagnostic_items(
         samples,
@@ -1078,7 +1035,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         args.num_candidates if args.candidate_counts is None else args.candidate_counts,
         key_styles=args.key_styles,
     )
-    records = _collect_with_progress(query, items)
+    records = collect_with_progress(query, items)
     if args.candidate_counts is None:
         text, summary_payload = _summarize_for_report(records, args.key_styles)
         print(text)
@@ -1091,7 +1048,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             summary_payload[f"K={count}"] = payload
         print("\n\n".join(sections))
     if args.output_dir is not None:
-        _save_outputs(args.output_dir, items, records, summary_payload)
+        save_outputs(args.output_dir, items, records, summary_payload)
 
 
 if __name__ == "__main__":

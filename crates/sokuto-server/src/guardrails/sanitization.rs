@@ -860,6 +860,22 @@ mod tests {
         }
     }
 
+    /// オブジェクトと配列を直した JSON 文字列は、括弧で始まっても剥離しない。
+    #[test]
+    fn test_sanitize_score_criteria_keeps_json_levels() {
+        let cases: [(&str, &str); 3] = [
+            ("数値 1 件の配列", "[[1], [2], [3]]"),
+            ("オブジェクト", r#"[{"level": 1}, {"level": 2}]"#),
+            ("空の配列とオブジェクト", "[[], {}]"),
+        ];
+        for (name, json) in cases {
+            let mut criteria: Criteria = serde_json::from_str(json).unwrap();
+            let original = criteria.clone();
+            assert!(!sanitize_score_criteria(&mut criteria), "{name}");
+            assert_eq!(criteria, original, "{name}");
+        }
+    }
+
     /// 連番の剥離で段階が区別できなくなる場合は、全体を元に戻す。
     #[test]
     fn test_sanitize_score_criteria_rolls_back_sequential_duplicate() {

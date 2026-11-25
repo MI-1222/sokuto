@@ -59,6 +59,8 @@ pub enum Criteria {
     Map(IndexMap<String, String>),
     /// Score 型向け: 順序付けられた評価段階基準の配列(2〜10段階)。
     ///
+    /// 要素には、文字列、オブジェクト、配列、`null` を指定できる。
+    /// オブジェクトと配列は、キーを辞書順に整列した JSON 文字列に直して保持する。
     /// `null`、空文字、空白のみの要素は、0 から始まる段階の添字(`"0"`, `"1"`, ...)を
     /// 説明文として補って保持する。
     List(#[serde(deserialize_with = "deserialize_score_list")] Vec<String>),
@@ -118,22 +120,26 @@ where
 
 /// Score 型の段階配列を読み込む。
 ///
-/// `null`、空文字、空白のみの要素は、0 から始まる段階の添字の文字列に置き換える。
-/// それ以外の文字列は変えない。文字列と `null` 以外の要素は受け付けない。
+/// オブジェクトと配列は JSON 文字列に直し、`null`、空文字、空白のみの要素は、
+/// 0 から始まる段階の添字の文字列に置き換える。
+/// それ以外の文字列は変えない。数値と真偽値の要素は受け付けない。
 fn deserialize_score_list<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let levels = Vec::<Option<String>>::deserialize(deserializer)?;
-    Ok(levels
+    let levels = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    levels
         .into_iter()
         .enumerate()
         .map(|(index, level)| {
-            level
-                .filter(|text| !text.trim().is_empty())
-                .unwrap_or_else(|| index.to_string())
+            let text = text_from_value(level).map_err(serde::de::Error::custom)?;
+            Ok(if text.trim().is_empty() {
+                index.to_string()
+            } else {
+                text
+            })
         })
-        .collect())
+        .collect()
 }
 
 /// Choice 型の候補を、人や大型の言語モデルに提示する説明として解決する。
@@ -1412,8 +1418,58 @@ mod tests {
     }
 
     #[test]
-    fn test_criteria_list_rejects_non_string_non_null_levels() {
-        for invalid in ["1", "true", r#"{"level": "低"}"#, r#"["低"]"#] {
+    fn test_criteria_list_reads_object_and_array_levels_as_json_string() {
+        let criteria: Criteria =
+            serde_json::from_str(r#"[{"b": 1, "a": 2}, ["x", 1, null, true], {}, [], null, "高"]"#)
+                .unwrap();
+
+        // 空のオブジェクトと配列は、空の要素とみなさない。
+        assert_eq!(
+            criteria.as_list().unwrap(),
+            [
+                r#"{"a":2,"b":1}"#,
+                r#"["x",1,null,true]"#,
+                "{}",
+                "[]",
+                "4",
+                "高"
+            ]
+        );
+        assert!(criteria.validate_score_list(None).is_ok());
+    }
+
+    /// 質問やリクエストの一部として読み込む場合も、同じ文字列に直る。
+    #[test]
+    fn test_question_reads_object_score_levels_as_json_string() {
+        let request: SystemOneRequest = serde_json::from_value(serde_json::json!({
+            "state": "入力",
+            "questions": {
+                "q": {
+                    "type": "score",
+                    "instructions": "評価せよ。",
+                    "criteria": [{"label": "低", "level": 1}, {"label": "高", "level": 2}]
+                }
+            },
+        }))
+        .unwrap();
+
+        let list = request.questions["q"]
+            .validate_score_list(Some("q"))
+            .unwrap();
+        assert_eq!(
+            list,
+            [r#"{"label":"低","level":1}"#, r#"{"label":"高","level":2}"#]
+        );
+        // 再シリアライズでは、直した後の文字列を出力する。
+        assert_eq!(
+            serde_json::to_value(&request.questions["q"]).unwrap()["criteria"],
+            serde_json::json!([r#"{"label":"低","level":1}"#, r#"{"label":"高","level":2}"#])
+        );
+    }
+
+    #[test]
+    fn test_criteria_list_rejects_number_and_bool_levels() {
+        for invalid in ["1", "-1", "1.5", "true", "false"] {
             let json = format!(r#"[null, {invalid}]"#);
             assert!(
                 serde_json::from_str::<Criteria>(&json).is_err(),

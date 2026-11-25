@@ -7,12 +7,14 @@
 //!
 //! 説明文の無い候補の識別子を語に区切る規則は、Python のテストと同じ対応表
 //! (`train/data/identifier_split_cases.json`、`identifier_collision_cases.json`) を読み、
-//! 両言語が同じ文字列を作ることを確かめる。対応表の検証にはトークナイザーを使わない。
+//! 両言語が同じ文字列を作ることを確かめる。
+//! `criteria` のオブジェクトと配列を JSON 文字列に直す規則も、同じ方法で
+//! `train/data/criteria_json_cases.json` と照合する。対応表の検証にはトークナイザーを使わない。
 
 use indexmap::IndexMap;
 use serde::Deserialize;
 use sokuto_core::identifier::{resolve_choice_criteria, resolve_choice_description};
-use sokuto_core::schema::Question;
+use sokuto_core::schema::{Criteria, Question};
 use sokuto_runtime::JevTokenizer;
 use std::path::PathBuf;
 
@@ -50,6 +52,48 @@ struct CollisionCandidate {
     /// `null` は説明文の省略を表し、Rust では空文字として扱う。
     description: Option<String>,
     expected: String,
+}
+
+/// `criteria` のオブジェクトと配列を JSON 文字列に直す場合の対応表。
+const CRITERIA_JSON_CASES_JSON: &str = include_str!("../../../train/data/criteria_json_cases.json");
+
+/// JSON 文字列化の対応表の 1 ケース。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CriteriaJsonCase {
+    name: String,
+    /// リクエストに書くオブジェクトまたは配列の JSON テキスト。
+    input_json: String,
+    expected: String,
+}
+
+/// Score の段階と Choice の説明文が、対応表と同じ JSON 文字列になることを確かめる。
+#[test]
+fn test_python_parity_criteria_json_case_table() {
+    let cases: Vec<CriteriaJsonCase> = serde_json::from_str(CRITERIA_JSON_CASES_JSON)
+        .expect("JSON 文字列化の対応表の読み込みに成功すること。");
+    assert!(!cases.is_empty(), "対応表が空です。");
+
+    for case in cases {
+        // 入力の書式とキーの順序を保つため、JSON テキストのまま埋め込んで読み込む。
+        let score: Criteria = serde_json::from_str(&format!("[{}]", case.input_json))
+            .unwrap_or_else(|err| panic!("Score の読み込みに失敗しました: {}: {err}", case.name));
+        assert_eq!(
+            score.as_list().expect("List 形式であること。"),
+            std::slice::from_ref(&case.expected),
+            "Score のケース: {}",
+            case.name
+        );
+
+        let choice: Criteria = serde_json::from_str(&format!(r#"{{"a": {}}}"#, case.input_json))
+            .unwrap_or_else(|err| panic!("Choice の読み込みに失敗しました: {}: {err}", case.name));
+        assert_eq!(
+            choice.as_map().expect("Map 形式であること。")["a"],
+            case.expected,
+            "Choice のケース: {}",
+            case.name
+        );
+    }
 }
 
 /// ワークスペース内の default tokenizer.json のパスを取得する。

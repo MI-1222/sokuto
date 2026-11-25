@@ -745,6 +745,29 @@ mod tests {
         assert_eq!(sanitize_score_criteria_text(" 1 "), " 1 ");
     }
 
+    /// 数字だけの段階と、剥離すると本文が残らない段階は、元の文字列を返す。
+    #[test]
+    fn test_sanitize_score_criteria_text_keeps_text_without_body() {
+        let cases = [
+            // 数字だけの段階 (読み込み時に補う添字と同じ形)。
+            "0",
+            "1",
+            "9",
+            // 番号や段階表記だけで、本文が無い。
+            "1:",
+            "1. ",
+            "１．",
+            "A:",
+            "(1)",
+            "①",
+            "レベル1",
+            "第1段階: ",
+        ];
+        for text in cases {
+            assert_eq!(sanitize_score_criteria_text(text), text, "入力: {text:?}");
+        }
+    }
+
     /// 区切りが空白だけの番号は、単独のテキストでは段階番号と判断しない。
     #[test]
     fn test_sanitize_score_criteria_text_keeps_bare_markers() {
@@ -844,6 +867,44 @@ mod tests {
         let mut criteria = Criteria::List(labels.iter().map(|s| s.to_string()).collect());
         assert!(!sanitize_score_criteria(&mut criteria));
         assert_eq!(criteria.as_list().unwrap(), labels);
+    }
+
+    /// 読み込み時に補った添字は数字だけの説明文であり、剥離の対象にならない。
+    #[test]
+    fn test_sanitize_score_criteria_keeps_filled_indices() {
+        let cases: [(&str, &str, bool, &[&str]); 4] = [
+            (
+                "全要素が null の 10 段階",
+                "[null, null, null, null, null, null, null, null, null, null]",
+                false,
+                &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
+            ),
+            (
+                "一部が null",
+                r#"["軽微", null, "重大"]"#,
+                false,
+                &["軽微", "1", "重大"],
+            ),
+            (
+                "記号区切りの番号との混在",
+                r#"["1: 軽微", null, "3: 重大"]"#,
+                true,
+                &["軽微", "1", "重大"],
+            ),
+            // 補った添字は番号プレフィックスを持たないため、全段階の連番とはみなさない。
+            (
+                "空白区切りの番号との混在",
+                r#"["0 軽微", null, "2 重大"]"#,
+                false,
+                &["0 軽微", "1", "2 重大"],
+            ),
+        ];
+        for (name, json, changed, expected) in cases {
+            let mut criteria: Criteria =
+                serde_json::from_str(json).unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert_eq!(sanitize_score_criteria(&mut criteria), changed, "{name}");
+            assert_eq!(criteria.as_list().unwrap(), expected, "{name}");
+        }
     }
 
     #[test]

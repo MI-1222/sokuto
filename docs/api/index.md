@@ -142,6 +142,8 @@ Web UI 上で全エンドポイントの仕様確認やテストリクエスト�
 | `invalid_criteria_type`     | `invalid_request_error` | Choice 型に配列を指定した、または Score 型にオブジェクトを指定した。       |
 | `invalid_choice_count`      | `invalid_request_error` | Choice 型の候補数が 0 または 255 を超過している。                          |
 | `invalid_score_level_count` | `invalid_request_error` | Score 型の評価段階数が 2 未満または 10 を超過している。                    |
+| `empty_criteria_label`      | `invalid_request_error` | Choice 型の候補識別子が空文字または空白のみである。                        |
+| `duplicate_criteria_label`  | `invalid_request_error` | Choice 型の候補識別子が、前後の空白を除くと重複している。                  |
 | `payload_too_large`         | `invalid_request_error` | 質問数または State 文字列長が安全制限を超過している。                      |
 | `inference_engine_error`    | `internal_server_error` | ONNX Runtime の推論実行中にエラーが発生。                                  |
 | `internal_server_error`     | `internal_server_error` | サーバー内部の不整合・スレッド異常が発生。                                 |

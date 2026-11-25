@@ -12,7 +12,9 @@ use indexmap::IndexMap;
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfkc_quick};
 
 use sokuto_core::gating::{CandidateProbability, DecisionRoute, GatingMetadata};
-use sokuto_core::schema::{Criteria, Question, QuestionType, choice_description};
+use sokuto_core::schema::{
+    Criteria, Question, QuestionType, choice_description, duplicated_level_note,
+};
 
 /// デフォルトの State 最大許容文字数 (超過時はトランケーション)。
 pub const DEFAULT_MAX_STATE_CHARS: usize = 8_000;
@@ -326,11 +328,11 @@ impl EscalationPromptBuilder {
         if !candidates.is_empty() {
             prompt.push_str("- **上位予測候補と確率**:\n");
             for (idx, cand) in candidates.iter().take(3).enumerate() {
+                let (name, note) = candidate_display_name(question, legend, &cand.candidate);
                 let _ = writeln!(
                     prompt,
-                    "  {}. `{}` (較正済み確率: {:.1}%)",
+                    "  {}. `{name}`{note} (較正済み確率: {:.1}%)",
                     idx + 1,
-                    candidate_display_name(question, legend, &cand.candidate),
                     cand.probability * 100.0
                 );
             }
@@ -433,26 +435,34 @@ impl EscalationPromptBuilder {
     }
 }
 
-/// プロンプトに示す候補名を返す。
+/// プロンプトに示す候補名と、その注記を返す。
 ///
 /// Score 型の候補は評価段階の添字のため、段階の説明文に置き換える。
 /// `legend` に対応する説明文があれば使い、無ければ Score 型の質問の `criteria` から引く。
 /// 対応する説明文が無い場合と、Score 型以外の場合は、候補をそのまま返す。
+/// 注記は、説明文がほかの段階と重複する場合の段階の添字で、それ以外は空文字。
+/// 重複は、説明文を引いた側 (`legend` または `criteria`) の中で判定する。
 fn candidate_display_name<'a>(
     question: Option<&'a Question>,
     legend: Option<&'a IndexMap<String, String>>,
     candidate: &'a str,
-) -> &'a str {
-    if let Some(label) = legend.and_then(|legend| legend.get(candidate)) {
-        return label;
+) -> (&'a str, String) {
+    if let Some((legend, label)) = legend.and_then(|legend| Some((legend, legend.get(candidate)?)))
+    {
+        let note = duplicated_level_note(legend.values().map(String::as_str), label, candidate);
+        return (label, note.unwrap_or_default());
     }
-    question
+    let stage = question
         .filter(|q| q.question_type == QuestionType::Score)
         .and_then(|q| q.criteria.as_ref())
         .and_then(Criteria::as_list)
         .zip(candidate.parse::<usize>().ok())
-        .and_then(|(list, index)| list.get(index))
-        .map_or(candidate, String::as_str)
+        .and_then(|(list, index)| Some((list, list.get(index)?)));
+    let Some((list, label)) = stage else {
+        return (candidate, String::new());
+    };
+    let note = duplicated_level_note(list.iter().map(String::as_str), label, candidate);
+    (label, note.unwrap_or_default())
 }
 
 /// 閉じタグ無害化後の置換文字列。
@@ -955,5 +965,72 @@ mod tests {
 
         assert!(prompt.contains("1. `高` (較正済み確率: 55.0%)"), "{prompt}");
         assert!(prompt.contains("2. `中` (較正済み確率: 45.0%)"), "{prompt}");
+    }
+
+    /// 説明文が重複する段階にだけ、上位候補へ段階の添字を添える。
+    #[test]
+    fn test_escalation_prompt_score_notes_duplicated_levels() {
+        let q = Question::new_score(
+            "緊急度を判定せよ。",
+            vec!["高".to_string(), "中".to_string(), "高".to_string()],
+        );
+        let meta = GatingMetadata {
+            route: DecisionRoute::ConfirmOrEscalate,
+            confidence: 0.5,
+            entropy: Some(0.5),
+            margin: Some(0.1),
+            energy: None,
+            is_ood: false,
+            reason: "中確信度".to_string(),
+            escalation: None,
+        };
+        let candidates = vec![
+            CandidateProbability {
+                candidate: "2".to_string(),
+                probability: 0.55,
+            },
+            CandidateProbability {
+                candidate: "1".to_string(),
+                probability: 0.45,
+            },
+        ];
+        // `legend` を渡す場合は、`criteria` ではなく `legend` の説明文で重複を判定する。
+        let distinct_legend = IndexMap::from([
+            ("0".to_string(), "低".to_string()),
+            ("1".to_string(), "中".to_string()),
+            ("2".to_string(), "高".to_string()),
+        ]);
+        let duplicated_legend = IndexMap::from([
+            ("0".to_string(), "低".to_string()),
+            ("1".to_string(), "高".to_string()),
+            ("2".to_string(), "高".to_string()),
+        ]);
+        let cases = [
+            ("criteria が重複", None, ["`高`(段階 2) (", "`中` ("]),
+            (
+                "legend は重複なし",
+                Some(&distinct_legend),
+                ["`高` (", "`中` ("],
+            ),
+            (
+                "legend が重複",
+                Some(&duplicated_legend),
+                ["`高`(段階 2) (", "`高`(段階 1) ("],
+            ),
+        ];
+
+        for (name, legend, [first, second]) in cases {
+            let prompt = EscalationPromptBuilder::default().build_prompt_with_legend(
+                Some("本文。"),
+                Some("urgency"),
+                Some(&q),
+                legend,
+                &meta,
+                &candidates,
+            );
+
+            assert!(prompt.contains(&format!("1. {first}")), "{name}: {prompt}");
+            assert!(prompt.contains(&format!("2. {second}")), "{name}: {prompt}");
+        }
     }
 }

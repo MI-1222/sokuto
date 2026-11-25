@@ -532,3 +532,97 @@ async fn test_systemone_max_questions_payload_too_large() {
     let err_resp: ErrorResponse = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(err_resp.error.code, "payload_too_large");
 }
+
+/// ログの出力先をメモリに差し替えるための書き込み先。
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// 重複する Score の段階は、どの推論経路でも受け付けて警告する。
+#[tokio::test]
+async fn test_duplicated_score_levels_are_accepted_and_warned_on_every_inference_path() {
+    let state = match init_test_app_state(128) {
+        Some(s) => s,
+        None => {
+            eprintln!("スキップ: モデルファイルが存在しません。");
+            return;
+        }
+    };
+    let app = create_router(state, None);
+
+    let buffer = LogBuffer::default();
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    // `tokio::test` は単一スレッドで実行するため、ハンドラのログもこの出力先に届く。
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    // 段階は、補った添字と利用者の数字が一致する組にする。
+    let question = |id: &str| {
+        format!(
+            r#"{{"{id}":{{"type":"score","instructions":"評価せよ。","criteria":["1",null]}}}}"#
+        )
+    };
+    let cases = [
+        (
+            "/v1/systemone",
+            "single_question",
+            format!(
+                r#"{{"state":"本文。","questions":{}}}"#,
+                question("single_question")
+            ),
+        ),
+        (
+            "/v1/systemone/state-batch",
+            "batch_question",
+            format!(
+                r#"{{"state":"本文。","questions":{}}}"#,
+                question("batch_question")
+            ),
+        ),
+        (
+            "/v1/systemone/dag",
+            "dag_node",
+            r#"{"state":"本文。","timeout_ms":5000,"dag":{"dag_id":"d","entry_node":"dag_node",
+                "nodes":{"dag_node":{"node_type":"inference","question":
+                {"type":"score","instructions":"評価せよ。","criteria":["1",null]}}}}}"#
+                .to_string(),
+        ),
+    ];
+
+    for (path, question_id, body) in cases {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .method("POST")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+
+        let log = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        let warnings: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("Score の説明文が重複する段階があります"))
+            .filter(|line| line.contains(&format!("question_id={question_id} count=2")))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{path}: {log}");
+    }
+}

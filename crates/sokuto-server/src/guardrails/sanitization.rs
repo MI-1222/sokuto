@@ -374,7 +374,8 @@ pub fn sanitize_score_criteria_text<'a>(text: &'a str) -> Cow<'a, str> {
 /// (`1`, `2`, ... や `A`, `B`, ...) が付いている場合は、区切りが空白だけの番号も剥離する。
 ///
 /// 変更が不要な場合は何も確保せず、変更が必要な場合のみ新しいラベル群を確保して置き換える。
-/// プレフィックス剥離後に重複が生じる場合は、サニタイズ全体をロールバックして元のまま維持する。
+/// 前後の空白を除いて違う段階が、剥離で同じ説明文になる場合は、サニタイズ全体をロールバックして
+/// 元のまま維持する。入力の時点で重複している段階は、ロールバックの理由にしない。
 /// `Criteria::List` 以外は対象外で変更しない。
 ///
 /// # 戻り値
@@ -394,20 +395,18 @@ pub fn sanitize_score_criteria(criteria: &mut Criteria) -> bool {
         return false;
     }
 
-    // 剥離後のラベルは元の文字列の部分スライスのため、重複判定までは複製しない。
+    // 剥離後のラベルは元の文字列の部分スライスのため、衝突の判定までは複製しない。
     let sanitized: Vec<&str> = list
         .iter()
         .map(|item| strip_score_prefix(item, sequential))
         .collect();
 
-    // プレフィックス剥離後に重複が生じた場合は、任意の重複発生時にサニタイズをロールバックする。
-    let has_duplicate = sanitized.iter().enumerate().any(|(i, label)| {
-        let trimmed = label.trim();
-        sanitized[i + 1..]
-            .iter()
-            .any(|other| other.trim() == trimmed)
+    // 剥離で区別を失う段階が 1 組でもある場合は、サニタイズをロールバックする。
+    let merges_levels = (0..list.len()).any(|i| {
+        (i + 1..list.len())
+            .any(|j| sanitized[i].trim() == sanitized[j].trim() && list[i].trim() != list[j].trim())
     });
-    if has_duplicate {
+    if merges_levels {
         return false;
     }
 
@@ -920,6 +919,59 @@ mod tests {
                 serde_json::from_str(json).unwrap_or_else(|err| panic!("{name}: {err}"));
             assert_eq!(sanitize_score_criteria(&mut criteria), changed, "{name}");
             assert_eq!(criteria.as_list().unwrap(), expected, "{name}");
+        }
+    }
+
+    /// 元から重複する段階がある入力でも、剥離で新たに段階が重ならなければ剥離する。
+    #[test]
+    fn test_sanitize_score_criteria_strips_levels_duplicated_in_input() {
+        let cases: [(&str, &[&str], &[&str]); 4] = [
+            (
+                "番号の無い段階どうしが重複",
+                &["1: 低", "高", "高"],
+                &["低", "高", "高"],
+            ),
+            (
+                "番号まで同じ段階が重複",
+                &["1: 高", "1: 高", "2: 低"],
+                &["高", "高", "低"],
+            ),
+            (
+                "前後の空白だけが違う段階が重複",
+                &["1: 低", "高", " 高 "],
+                &["低", "高", " 高 "],
+            ),
+            (
+                "離れた位置で重複",
+                &["低", "1: 中", "低"],
+                &["低", "中", "低"],
+            ),
+        ];
+        for (name, labels, expected) in cases {
+            let mut criteria = Criteria::List(labels.iter().map(|s| s.to_string()).collect());
+            assert!(sanitize_score_criteria(&mut criteria), "{name}");
+            assert_eq!(criteria.as_list().unwrap(), expected, "{name}");
+        }
+    }
+
+    /// 元は違う段階が剥離で同じ説明文になる場合は、元の重複の有無によらず全体を元に戻す。
+    #[test]
+    fn test_sanitize_score_criteria_rolls_back_newly_merged_levels() {
+        let cases: [(&str, &[&str]); 3] = [
+            (
+                "元の重複に、番号の違う段階が重なる",
+                &["1: 高", "1: 高", "2: 高"],
+            ),
+            ("番号の有無だけが違う", &["1: 高", "高"]),
+            (
+                "元の重複とは別の段階が重なる",
+                &["低", "低", "1: 高", "2: 高"],
+            ),
+        ];
+        for (name, labels) in cases {
+            let mut criteria = Criteria::List(labels.iter().map(|s| s.to_string()).collect());
+            assert!(!sanitize_score_criteria(&mut criteria), "{name}");
+            assert_eq!(criteria.as_list().unwrap(), labels, "{name}");
         }
     }
 

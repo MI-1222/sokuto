@@ -405,65 +405,28 @@ mod deterministic_and_contract {
     }
 
     #[test]
-    fn test_score_duplicate_and_empty_label_rejection() {
-        // 重複ラベルや空文字ラベルが存在する場合、縮退を防止して CoreError を返却することを検証。
+    fn test_score_accepts_duplicate_and_empty_labels() {
+        // 内部のキーは段階の添字のため、説明文が重複や空でも段階は縮退しない。
         let logits = vec![1.0, 2.0, 3.0];
-
-        // 1. 完全重複
-        let crit_dup_all = Criteria::List(vec![
-            "同じ".to_string(),
-            "同じ".to_string(),
-            "同じ".to_string(),
-        ]);
-        let err_dup_all = evaluate_score(&logits, &crit_dup_all, 1.0).unwrap_err();
-        assert!(matches!(
-            err_dup_all,
-            CoreError::DuplicateCriteriaLabel { label, .. } if label == "同じ"
-        ));
-
-        // 2. 部分重複
-        let crit_dup_part = Criteria::List(vec![
-            "Low".to_string(),
-            "Mid".to_string(),
-            "Low".to_string(),
-        ]);
-        let err_dup_part = evaluate_score(&logits, &crit_dup_part, 1.0).unwrap_err();
-        assert!(matches!(
-            err_dup_part,
-            CoreError::DuplicateCriteriaLabel { label, .. } if label == "Low"
-        ));
-
-        // 3. 空文字混入
-        let crit_empty =
-            Criteria::List(vec!["".to_string(), "Mid".to_string(), "High".to_string()]);
-        let err_empty = evaluate_score(&logits, &crit_empty, 1.0).unwrap_err();
-        assert!(matches!(err_empty, CoreError::EmptyCriteriaLabel { .. }));
-
-        // 空白のみ混入
-        let crit_whitespace = Criteria::List(vec![
-            "   ".to_string(),
-            "Mid".to_string(),
-            "High".to_string(),
-        ]);
-        let err_ws = evaluate_score(&logits, &crit_whitespace, 1.0).unwrap_err();
-        assert!(matches!(err_ws, CoreError::EmptyCriteriaLabel { .. }));
-
-        // 4. 重複も空文字もない正常系では、元のラベルが `legend` に段階の順で格納される。
-        let crit_normal = Criteria::List(vec![
-            "Low".to_string(),
-            "Mid".to_string(),
-            "High".to_string(),
-        ]);
-        let ans_normal = evaluate_score(&logits, &crit_normal, 1.0).unwrap();
-        let probs_normal = ans_normal.probabilities().unwrap();
-        assert_eq!(probs_normal.len(), 3);
-        let labels: Vec<&str> = ans_normal
-            .legend()
-            .unwrap()
-            .values()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(labels, ["Low", "Mid", "High"]);
+        let cases: [(&str, [&str; 3]); 4] = [
+            ("完全重複", ["同じ", "同じ", "同じ"]),
+            ("部分重複", ["Low", "Mid", "Low"]),
+            ("空文字混入", ["", "Mid", "High"]),
+            ("空白のみ混入", ["   ", "Mid", "High"]),
+        ];
+        for (name, levels) in cases {
+            let criteria = Criteria::List(levels.iter().map(|s| s.to_string()).collect());
+            let answer = evaluate_score(&logits, &criteria, 1.0)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert_eq!(answer.probabilities().unwrap().len(), 3, "{name}");
+            let legend: Vec<_> = answer
+                .legend()
+                .unwrap()
+                .values()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(legend, levels, "{name}");
+        }
     }
 
     #[test]

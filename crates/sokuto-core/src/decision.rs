@@ -141,7 +141,7 @@ fn evaluate_score_list_with_buf(
 /// - 確信度には順序尺度のバイモーダル(両極端割れ)と低分散(隣接割れ)を適切に分離する
 ///   正規化分散確信度 $C_{\text{var}} = 1.0 - \frac{4 \cdot \text{Var}\[S\]}{(M-1)^2}$ を採用する。
 /// - 確率マップのキーには評価段階の添字 (`"0"`, `"1"`, ...) を用い、段階ラベルは `legend` に格納する。
-///   ラベルの重複と空文字は検証で拒否する。
+///   段階は添字で区別するため、ラベルが重複していても受け付ける。
 /// - 同一確率バッファに対する加重平均期待値と事後分散の算出は [`score_moments_iter`] による単一パス走査に集約し、二重走査を排除する。
 ///
 /// # 引数
@@ -431,21 +431,26 @@ mod tests {
         );
     }
 
+    /// 説明文が重複しても、段階は添字で区別される。
     #[test]
-    fn test_evaluate_score_duplicate_labels() {
-        // ラベルに重複がある場合は DuplicateCriteriaLabel エラーとなる検証。
+    fn test_evaluate_score_keeps_duplicated_levels_apart() {
         let criteria = Criteria::List(vec![
             "同じ".to_string(),
             "同じ".to_string(),
             "同じ".to_string(),
         ]);
 
-        let logits = vec![1.0, 2.0, 3.0];
-        let err = evaluate_score(&logits, &criteria, 1.0).unwrap_err();
-        assert!(matches!(
-            err,
-            CoreError::DuplicateCriteriaLabel { label, .. } if label == "同じ"
-        ));
+        let answer = evaluate_score(&[1.0, 2.0, 3.0], &criteria, 1.0).unwrap();
+
+        let probs = answer.probabilities().unwrap();
+        let keys: Vec<_> = probs.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["0", "1", "2"]);
+        assert!(probs["2"] > probs["1"] && probs["1"] > probs["0"]);
+        assert!(answer.as_score().unwrap() > 1.0);
+        assert_eq!(
+            serde_json::to_value(&answer).unwrap()["legend"],
+            serde_json::json!({"0": "同じ", "1": "同じ", "2": "同じ"})
+        );
     }
 
     #[test]

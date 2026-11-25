@@ -155,6 +155,39 @@ pub fn choice_description<'a>(key: &'a str, description: &'a str) -> &'a str {
     }
 }
 
+/// 段階の説明文が、`levels` の中で重複しているかを判定する。
+///
+/// 前後の空白を除いて一致する要素が 2 件以上ある場合に重複とする。
+///
+/// # 引数
+/// - `levels`: 判定対象を含む、全段階の説明文。
+/// - `label`: 判定する説明文。
+pub fn is_duplicated_level<'a>(levels: impl IntoIterator<Item = &'a str>, label: &str) -> bool {
+    let label = label.trim();
+    levels
+        .into_iter()
+        .filter(|level| level.trim() == label)
+        .nth(1)
+        .is_some()
+}
+
+/// 説明文だけでは段階を区別できない場合に、候補名へ添える注記を返す。
+///
+/// # 引数
+/// - `levels`: 対象を含む、全段階の説明文。
+/// - `label`: 対象の段階の説明文。
+/// - `index`: 対象の段階の添字 (0 起点)。
+///
+/// # 戻り値
+/// 説明文が重複する場合は `(段階 <添字>)`、重複しない場合は `None`。
+pub fn duplicated_level_note<'a>(
+    levels: impl IntoIterator<Item = &'a str>,
+    label: &str,
+    index: &str,
+) -> Option<String> {
+    is_duplicated_level(levels, label).then(|| format!("(段階 {index})"))
+}
+
 impl Criteria {
     /// Map 形式の参照を取得する。
     pub fn as_map(&self) -> Option<&IndexMap<String, String>> {
@@ -266,11 +299,12 @@ impl Criteria {
         Ok(map)
     }
 
-    /// List 形式の参照を取得し、Score 型の段階数境界 (`MIN_SCORE_LEVELS..=MAX_SCORE_LEVELS`)、
-    /// 空文字・空白のみラベルの禁止、および重複検査を検証する。
+    /// List 形式の参照を取得し、Score 型の段階数境界 (`MIN_SCORE_LEVELS..=MAX_SCORE_LEVELS`) を
+    /// 検証する。
     ///
-    /// JSON から読み込んだ空の要素は添字に置き換わるため、空ラベルのエラーは、
-    /// コードで直接組み立てた配列などで返る。
+    /// 段階の説明文は検査しない。段階は添字で区別するため、説明文どうしが重複していてもよい。
+    /// JSON から読み込んだ空の要素は添字に置き換わる。コードで直接組み立てた配列の空の要素は、
+    /// そのまま受け付ける。
     ///
     /// # 引数
     /// - `question_id`: 質問識別子(任意)。エラー発生時に診断メッセージへ反映される。
@@ -278,8 +312,6 @@ impl Criteria {
     /// # エラー
     /// - `Criteria::Map` の場合は [`CoreError::InvalidCriteriaType`] を返却する。
     /// - 段階数が仕様範囲外の場合は [`CoreError::InvalidScoreLevelCount`] を返却する。
-    /// - ラベルが空文字・空白のみの場合は [`CoreError::EmptyCriteriaLabel`] を返却する。
-    /// - ラベルに重複が存在する場合は [`CoreError::DuplicateCriteriaLabel`] を返却する。
     pub fn validate_score_list(&self, question_id: Option<&str>) -> Result<&[String]> {
         let list = self.as_list_or_err(QuestionType::Score, question_id)?;
         let count = list.len();
@@ -288,20 +320,6 @@ impl Criteria {
                 question_id: question_id.map(str::to_string),
                 count,
             });
-        }
-        for (i, label) in list.iter().enumerate() {
-            let trimmed = label.trim();
-            if trimmed.is_empty() {
-                return Err(CoreError::EmptyCriteriaLabel {
-                    question_id: question_id.map(str::to_string),
-                });
-            }
-            if list[i + 1..].iter().any(|other| trimmed == other.trim()) {
-                return Err(CoreError::DuplicateCriteriaLabel {
-                    question_id: question_id.map(str::to_string),
-                    label: label.clone(),
-                });
-            }
         }
         Ok(list)
     }
@@ -1641,26 +1659,77 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_score_list_empty_and_duplicate() {
-        // 1. 正常系
-        let valid_list = vec!["低".to_string(), "中".to_string(), "高".to_string()];
-        let crit_valid = Criteria::List(valid_list);
-        assert!(crit_valid.validate_score_list(Some("q")).is_ok());
+    fn test_validate_score_list_accepts_duplicate_and_empty_levels() {
+        let cases: [(&str, &[&str]); 5] = [
+            ("重複なし", &["低", "中", "高"]),
+            ("完全一致の重複", &["同じ", "同じ", "同じ"]),
+            ("前後の空白を除くと一致する重複", &["低", "中", " 低 "]),
+            // 空の要素は JSON の読み込みで添字に置き換わる。コードで組み立てた配列は拒否しない。
+            ("空文字", &["", "中", "高"]),
+            ("空白のみ", &["低", "  \n  ", "高"]),
+        ];
+        for (name, levels) in cases {
+            let criteria = Criteria::List(levels.iter().map(|s| s.to_string()).collect());
+            let list = criteria
+                .validate_score_list(Some("q"))
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert_eq!(list, levels, "{name}");
+        }
+    }
 
-        // 2. 空白ラベル
-        let ws_list = vec!["低".to_string(), "  \n  ".to_string(), "高".to_string()];
-        let crit_ws = Criteria::List(ws_list);
-        assert!(matches!(
-            crit_ws.validate_score_list(Some("q")),
-            Err(CoreError::EmptyCriteriaLabel { .. })
-        ));
+    /// 読み込み時の変換で同じ文字列になる段階も、受け付ける。
+    #[test]
+    fn test_validate_score_list_accepts_levels_merged_by_deserialization() {
+        let cases: [(&str, &str, &[&str]); 3] = [
+            ("補った添字と利用者の数字", r#"["1", null]"#, &["1", "1"]),
+            (
+                "キーの順序だけが違うオブジェクト",
+                r#"[{"a": 1, "b": 2}, {"b": 2, "a": 1}]"#,
+                &[r#"{"a":1,"b":2}"#, r#"{"a":1,"b":2}"#],
+            ),
+            (
+                "配列と同じ内容の文字列",
+                r#"[["x"], "[\"x\"]"]"#,
+                &[r#"["x"]"#, r#"["x"]"#],
+            ),
+        ];
+        for (name, json, expected) in cases {
+            let criteria: Criteria =
+                serde_json::from_str(json).unwrap_or_else(|err| panic!("{name}: {err}"));
+            let list = criteria
+                .validate_score_list(None)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert_eq!(list, expected, "{name}");
+        }
+    }
 
-        // 3. 重複ラベル (トリム後一致)
-        let dup_list = vec!["低".to_string(), "中".to_string(), " 低 ".to_string()];
-        let crit_dup = Criteria::List(dup_list);
-        assert!(matches!(
-            crit_dup.validate_score_list(Some("q")),
-            Err(CoreError::DuplicateCriteriaLabel { ref label, .. }) if label == "低"
-        ));
+    #[test]
+    fn test_is_duplicated_level_compares_trimmed_text() {
+        let cases: [(&str, &[&str], &str, bool); 7] = [
+            ("重複なし", &["低", "高"], "高", false),
+            ("完全一致", &["高", "低", "高"], "高", true),
+            ("前後の空白の違い", &["高", " 高\u{3000}"], "高", true),
+            ("重複しない側の段階", &["高", "低", "高"], "低", false),
+            ("部分一致", &["高", "最高"], "高", false),
+            ("大文字と小文字の違い", &["High", "high"], "High", false),
+            ("空の一覧", &[], "高", false),
+        ];
+        for (name, levels, label, expected) in cases {
+            assert_eq!(
+                is_duplicated_level(levels.iter().copied(), label),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_duplicated_level_note_adds_index_only_to_duplicates() {
+        let levels = ["低", "高", "高"];
+        assert_eq!(
+            duplicated_level_note(levels, "高", "2").as_deref(),
+            Some("(段階 2)")
+        );
+        assert_eq!(duplicated_level_note(levels, "低", "0"), None);
     }
 }

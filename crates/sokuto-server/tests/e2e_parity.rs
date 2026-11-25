@@ -182,7 +182,20 @@ async fn test_e2e_parity_all_golden_cases() {
                 });
                 for (opt_key, expected_prob_val) in expected_probs {
                     let exp_p = expected_prob_val.as_f64().unwrap();
-                    let act_p = *actual_probs.get(opt_key).unwrap_or_else(|| {
+                    // Score 型のフィクスチャは段階の説明文をキーに持つため、legend で添字に引き直す。
+                    let actual_key = match actual_ans.legend() {
+                        Some(legend) => legend
+                            .iter()
+                            .find(|(_, label)| *label == opt_key)
+                            .map(|(index, _)| index)
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "ケース '{case_id}' ({q_id}): 段階 '{opt_key}' が legend にありません。"
+                                )
+                            }),
+                        None => opt_key,
+                    };
+                    let act_p = *actual_probs.get(actual_key).unwrap_or_else(|| {
                         panic!(
                             "ケース '{case_id}' ({q_id}): 候補キー '{opt_key}' が見つかりません。"
                         );

@@ -88,7 +88,8 @@ fn test_score_comprehensive() {
 
     let probs = ans.probabilities().unwrap();
     assert_eq!(probs.len(), 5);
-    assert!(probs["満足"] > 0.70);
+    assert_eq!(ans.legend().unwrap()["3"], "満足");
+    assert!(probs["3"] > 0.70);
 
     let conf = ans.confidence().unwrap();
     assert!(conf > 0.50 && conf <= 1.0);

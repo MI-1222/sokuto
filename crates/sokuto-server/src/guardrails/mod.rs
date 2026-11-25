@@ -41,7 +41,9 @@ use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use serde_json::Value;
 use sokuto_core::gating::EscalationContext;
-use sokuto_core::schema::{Answer, Criteria, Question, QuestionType, SystemOneRequest};
+use sokuto_core::schema::{
+    Answer, AnswerPayload, Criteria, Question, QuestionType, SystemOneRequest,
+};
 use sokuto_runtime::dag::schema::{DagDefinition, DagExecutionResult, DagNode};
 
 use crate::error::ServerError;
@@ -800,8 +802,8 @@ impl GuardrailPipeline {
     ///
     /// # 処理内容
     /// 1. **二峰性 (バイモーダル) 分布検出**: Score 型の回答において意見二極化を検知した場合、Gating を `ConfirmOrEscalate` へ強制降格する。
-    /// 2. **Score 型レスポンスキーの非破壊復元**: 前処理サニタイズで剥離されたプレフィックスを持つ元のラベル名に `probabilities` のマップキーを復元し、クライアント API 破壊を防止する。
-    ///    あわせて `gating.escalation` の `top_candidates[].candidate` と `prompt_template` 内の候補ラベルも同じ対応で復元し、`probabilities` のキーとの不整合を防ぐ。
+    /// 2. **Score 型の段階ラベルの非破壊復元**: 前処理サニタイズで書き換えた `legend` の説明文を、クライアントが送信した元のラベルへ復元する。
+    ///    あわせて `gating.escalation` の `prompt_template` 内の候補ラベルも同じ対応で復元し、`legend` との不整合を防ぐ。
     pub fn post_process(
         &self,
         answers: &mut IndexMap<String, Answer>,
@@ -814,7 +816,7 @@ impl GuardrailPipeline {
         // 1. 二峰性 (バイモーダル) 分布検出と Gating 降格
         verify_and_adjust_bimodal(answers, original_questions, &self.bimodal_detector);
 
-        // 2. Score 型レスポンスキーの復元
+        // 2. Score 型の段階ラベルの復元
         if self.config.sanitizer.sanitize_score_prefixes {
             for (qid, answer) in answers.iter_mut() {
                 if let Some(orig_q) = original_questions.get(qid) {
@@ -917,7 +919,8 @@ impl GuardrailPipeline {
 
 /// 単一の Score 型回答について、サニタイズ後のラベルを元のラベルへ復元する。
 ///
-/// `probabilities` のキーに加え、`gating.escalation` の候補ラベルとプロンプトも復元する。
+/// `legend` の説明文と、`gating.escalation` のプロンプトを復元する。
+/// `probabilities` と `top_candidates` は段階の添字を持つため変更しない。
 /// Score 型以外の質問、`Criteria::List` を持たない質問、および段階数が元のラベル数と
 /// 一致しない回答は変更しない。
 fn restore_score_labels(answer: &mut Answer, orig_q: &Question) {
@@ -929,61 +932,46 @@ fn restore_score_labels(answer: &mut Answer, orig_q: &Question) {
         return;
     };
 
-    let Some(probs) = answer.probabilities_mut() else {
+    let AnswerPayload::Score { legend, .. } = &mut answer.payload else {
         return;
     };
 
-    // 段階数が一致している場合、元のラベルキーでマップを再構築する
-    if probs.len() != orig_list.len() {
+    // 段階数が一致している場合に限り、段階の順に元のラベルへ置き換える。
+    if legend.len() != orig_list.len() {
         return;
     }
 
-    // 位置対応でサニタイズ後ラベル -> 元ラベルの対応表を作る (キー復元前に取得する)。
-    let label_map: HashMap<String, String> = probs
-        .keys()
-        .zip(orig_list.iter())
-        .filter(|(sanitized, orig)| sanitized.as_str() != orig.as_str())
-        .map(|(sanitized, orig)| (sanitized.clone(), orig.clone()))
-        .collect();
-
-    let mut restored_probs = IndexMap::with_capacity(orig_list.len());
-    for (k, orig_label) in orig_list.iter().enumerate() {
-        if let Some((_, &p)) = probs.get_index(k) {
-            restored_probs.insert(orig_label.clone(), p);
+    // 置き換えたラベルは、サニタイズ後ラベルから元ラベルへの対応表に控える。
+    let mut label_map = HashMap::new();
+    for (label, orig) in legend.values_mut().zip(orig_list) {
+        if label != orig {
+            label_map.insert(std::mem::replace(label, orig.clone()), orig.clone());
         }
     }
-    *probs = restored_probs;
 
     if let Some(escalation) = answer
         .gating
         .as_mut()
         .and_then(|gating| gating.escalation.as_mut())
     {
-        restore_escalation_labels(escalation, &label_map);
+        restore_escalation_prompt(escalation, &label_map);
     }
 }
 
-/// `EscalationContext` 内の候補ラベルを、サニタイズ後から元のラベルへ復元する。
+/// `EscalationContext` のプロンプト内の候補ラベルを、サニタイズ後から元のラベルへ復元する。
 ///
-/// - `top_candidates[].candidate`: 対応表に存在するラベルを置換する。
-/// - `prompt_template`: エスカレーションプロンプトが候補を `「ラベル」` の形式で埋め込むため、
-///   この形式に一致する箇所のみを置換し、本文中の同一文字列を誤置換しない。
+/// エスカレーションプロンプトが候補を `「ラベル」` の形式で埋め込むため、
+/// この形式に一致する箇所のみを置換し、本文中の同一文字列を誤置換しない。
 ///
 /// # 引数
 /// - `escalation`: 復元対象のエスカレーションコンテキスト。
 /// - `label_map`: サニタイズ後ラベルから元ラベルへの対応表。空の場合は何もしない。
-fn restore_escalation_labels(
+fn restore_escalation_prompt(
     escalation: &mut EscalationContext,
     label_map: &HashMap<String, String>,
 ) {
     if label_map.is_empty() {
         return;
-    }
-
-    for candidate in escalation.top_candidates.iter_mut() {
-        if let Some(orig) = label_map.get(&candidate.candidate) {
-            candidate.candidate = orig.clone();
-        }
     }
 
     if let Some(prompt) = escalation.prompt_template.as_mut() {
@@ -1153,13 +1141,21 @@ mod tests {
         // 後処理の適用
         pipeline.post_process(&mut answers, &orig_questions);
 
-        // Score 型の probabilities キーがクライアント送信時の元ラベルに復元されていること
+        // Score 型の legend がクライアント送信時の元ラベルに復元され、確率は添字キーのままであること
         let ans_score = answers.get("q_score").unwrap();
+        let labels: Vec<_> = ans_score.legend().unwrap().values().cloned().collect();
+        assert_eq!(
+            labels,
+            ["1: 軽微", "2. 中度", "(3) 重大", "第4段階: 致命的"]
+        );
         let probs = ans_score.probabilities().unwrap();
-        assert_eq!(probs.get("1: 軽微"), Some(&0.1));
-        assert_eq!(probs.get("2. 中度"), Some(&0.7));
-        assert_eq!(probs.get("(3) 重大"), Some(&0.15));
-        assert_eq!(probs.get("第4段階: 致命的"), Some(&0.05));
+        assert_eq!(
+            probs
+                .iter()
+                .map(|(k, &p)| (k.as_str(), p))
+                .collect::<Vec<_>>(),
+            [("0", 0.1), ("1", 0.7), ("2", 0.15), ("3", 0.05)]
+        );
     }
 
     #[test]
@@ -1200,11 +1196,11 @@ mod tests {
             escalation: Some(EscalationContext {
                 top_candidates: vec![
                     CandidateProbability {
-                        candidate: "中度".to_string(),
+                        candidate: "1".to_string(),
                         probability: 0.45,
                     },
                     CandidateProbability {
-                        candidate: "軽微".to_string(),
+                        candidate: "0".to_string(),
                         probability: 0.40,
                     },
                 ],
@@ -1229,19 +1225,66 @@ mod tests {
             .and_then(|g| g.escalation.as_ref())
             .expect("escalation が保持されていること。");
 
-        // top_candidates のキーが probabilities と同じ元ラベルに復元されていること
+        // top_candidates は probabilities と同じ添字のままであること
         let probs = restored.probabilities().unwrap();
         for candidate in &esc.top_candidates {
             assert!(probs.contains_key(&candidate.candidate));
         }
-        assert_eq!(esc.top_candidates[0].candidate, "2. 中度");
-        assert_eq!(esc.top_candidates[1].candidate, "1: 軽微");
+        assert_eq!(esc.top_candidates[0].candidate, "1");
+        assert_eq!(esc.top_candidates[1].candidate, "0");
 
         // プロンプト内の候補ラベルも復元され、候補以外の本文は変化しないこと
         let prompt = esc.prompt_template.as_deref().unwrap();
         assert!(prompt.contains("候補「2. 中度」(確信度 45.0%)"));
         assert!(prompt.contains("「1: 軽微」(確信度 40.0%)"));
         assert!(prompt.contains("質問「q_score」(重大度を判定せよ。)"));
+    }
+
+    /// 剥離後の説明文が添字と同じ文字列でも、上位候補の添字は置き換えない。
+    #[test]
+    fn test_pipeline_score_restore_keeps_index_candidates() {
+        let pipeline = GuardrailPipeline::default();
+        // 剥離後の説明文は "1" と "0" になり、段階の添字と入れ違いになる。
+        let originals = vec!["(1) 1".to_string(), "(2) 0".to_string()];
+        let questions = IndexMap::from([(
+            "q_score".to_string(),
+            Question::new_score("重大度を判定せよ。".to_string(), originals.clone()),
+        )]);
+
+        let sanitized = Criteria::List(vec!["1".to_string(), "0".to_string()]);
+        let mut answer =
+            sokuto_core::decision::evaluate_score(&[1.0, 0.0], &sanitized, 1.0).unwrap();
+        answer.gating = Some(sokuto_core::gating::GatingMetadata {
+            route: sokuto_core::gating::DecisionRoute::ConfirmOrEscalate,
+            confidence: 0.5,
+            entropy: None,
+            margin: None,
+            energy: None,
+            is_ood: false,
+            reason: "中確信度".to_string(),
+            escalation: Some(sokuto_core::gating::build_escalation_context(
+                &answer,
+                Some("q_score"),
+                None,
+                None,
+                "中確信度",
+                true,
+            )),
+        });
+        let mut answers = IndexMap::from([("q_score".to_string(), answer)]);
+
+        pipeline.post_process(&mut answers, &questions);
+
+        let value = serde_json::to_value(&answers["q_score"]).unwrap();
+        assert_eq!(value["legend"], json!({"0": "(1) 1", "1": "(2) 0"}));
+        let top = &value["gating"]["escalation"]["top_candidates"];
+        assert_eq!(top[0]["candidate"], "0");
+        assert_eq!(top[1]["candidate"], "1");
+        let prompt = value["gating"]["escalation"]["prompt_template"]
+            .as_str()
+            .unwrap();
+        assert!(prompt.contains("候補「(1) 1」"), "{prompt}");
+        assert!(prompt.contains("と「(2) 0」"), "{prompt}");
     }
 
     #[test]
@@ -1277,7 +1320,7 @@ mod tests {
             reason: "中確信度".to_string(),
             escalation: Some(EscalationContext {
                 top_candidates: vec![CandidateProbability {
-                    candidate: "軽微".to_string(),
+                    candidate: "0".to_string(),
                     probability: 0.5,
                 }],
                 margin: None,
@@ -1296,7 +1339,7 @@ mod tests {
             .as_ref()
             .and_then(|g| g.escalation.as_ref())
             .unwrap();
-        assert_eq!(esc.top_candidates[0].candidate, "軽微");
+        assert_eq!(esc.top_candidates[0].candidate, "0");
         assert_eq!(esc.prompt_template.as_deref(), Some(prompt.as_str()));
     }
 
@@ -2305,7 +2348,7 @@ mod tests {
             reason: "中確信度".to_string(),
             escalation: Some(EscalationContext {
                 top_candidates: vec![CandidateProbability {
-                    candidate: "中度".to_string(),
+                    candidate: "1".to_string(),
                     probability: 0.45,
                 }],
                 margin: Some(0.05),
@@ -2389,10 +2432,12 @@ mod tests {
         let step_answer = result.steps["severity"].answer.as_ref().unwrap();
         let final_answer = result.final_answer.as_ref().unwrap();
         for answer in [step_answer, final_answer] {
+            let labels: Vec<_> = answer.legend().unwrap().values().cloned().collect();
+            assert_eq!(labels, ["1: 軽微", "2. 中度", "(3) 重大"]);
             let keys: Vec<_> = answer.probabilities().unwrap().keys().cloned().collect();
-            assert_eq!(keys, ["1: 軽微", "2. 中度", "(3) 重大"]);
+            assert_eq!(keys, ["0", "1", "2"]);
             let esc = answer.gating.as_ref().unwrap().escalation.as_ref().unwrap();
-            assert_eq!(esc.top_candidates[0].candidate, "2. 中度");
+            assert_eq!(esc.top_candidates[0].candidate, "1");
             assert_eq!(esc.prompt_template.as_deref(), Some(expected_prompt));
         }
 
@@ -2402,7 +2447,8 @@ mod tests {
             .as_ref()
             .and_then(|gating| gating.escalation.as_ref())
             .unwrap();
-        assert_eq!(esc.top_candidates[0].candidate, "2. 中度");
+        assert_eq!(esc.top_candidates[0].candidate, "1");
+        assert_eq!(esc.prompt_template.as_deref(), Some(expected_prompt));
         assert_eq!(result.escalation_prompt.as_deref(), Some(expected_prompt));
     }
 

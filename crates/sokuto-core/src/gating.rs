@@ -517,7 +517,8 @@ impl GatingPatch {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CandidateProbability {
-    /// 候補識別子ラベル。
+    /// 候補の識別子。Choice 型は候補ラベル、Score 型は回答の `legend` と同じ評価段階の添字、
+    /// Noul 型は `true` または `false`。
     pub candidate: String,
     /// 較正済み確率値 (0.0 <= p <= 1.0)。
     pub probability: f64,
@@ -938,6 +939,7 @@ pub fn build_escalation_context(
             question_id,
             question,
             &top_candidates,
+            answer.payload.legend(),
             margin,
         ))
     } else {
@@ -1060,11 +1062,26 @@ fn extract_top3_candidates(probabilities: &IndexMap<String, f64>) -> Vec<Candida
         .collect()
 }
 
+/// 委託用プロンプト案に示す候補名を返す。
+///
+/// `legend` に候補の添字がある場合は段階の説明文を、それ以外は候補をそのまま返す。
+fn display_name<'a>(
+    candidate: &'a CandidateProbability,
+    legend: Option<&'a IndexMap<String, String>>,
+) -> &'a str {
+    legend
+        .and_then(|legend| legend.get(&candidate.candidate))
+        .unwrap_or(&candidate.candidate)
+}
+
 /// System 2 (大型自己回帰LLM) に向けた委託用プロンプト案を生成する。
+///
+/// `legend` がある場合 (Score 型)、候補は添字ではなく段階の説明文で示す。
 fn build_escalation_prompt(
     question_id: Option<&str>,
     question: Option<&Question>,
     candidates: &[CandidateProbability],
+    legend: Option<&IndexMap<String, String>>,
     margin: Option<f64>,
 ) -> String {
     let q_name = question_id.unwrap_or("target_question");
@@ -1075,14 +1092,16 @@ fn build_escalation_prompt(
     if candidates.len() >= 2 {
         let c1 = &candidates[0];
         let c2 = &candidates[1];
+        let name1 = display_name(c1, legend);
+        let name2 = display_name(c2, legend);
 
         let mut prompt = String::with_capacity(256);
         let _ = write!(
             prompt,
             "質問「{q_name}」({instructions}) について、System 1 の判定では候補「{}」(確信度 {:.1}%) と「{}」(確信度 {:.1}%) の間で迷いが生じています ",
-            c1.candidate,
+            name1,
             c1.probability * 100.0,
-            c2.candidate,
+            name2,
             c2.probability * 100.0
         );
         if let Some(m) = margin {
@@ -2006,5 +2025,28 @@ mod tests {
         assert_eq!(patch.thresholds.high_threshold, Some(0.88));
         assert_eq!(patch.thresholds.low_threshold, None);
         assert_eq!(patch.thresholds.energy_threshold, Some(-2.0));
+    }
+
+    /// Score の上位候補は段階の添字を返し、委託プロンプト案は段階の説明文を示す。
+    #[test]
+    fn test_build_escalation_context_score_returns_stage_index() {
+        let criteria = crate::schema::Criteria::List(vec![
+            "低".to_string(),
+            "中".to_string(),
+            "高".to_string(),
+        ]);
+        let answer = crate::decision::evaluate_score(&[0.0, 1.0, 3.0], &criteria, 1.0).unwrap();
+
+        let context = build_escalation_context(&answer, Some("q"), None, None, "理由", true);
+
+        let candidates: Vec<_> = context
+            .top_candidates
+            .iter()
+            .map(|c| c.candidate.as_str())
+            .collect();
+        assert_eq!(candidates, ["2", "1", "0"]);
+        let prompt = context.prompt_template.unwrap();
+        assert!(prompt.contains("候補「高」"), "{prompt}");
+        assert!(prompt.contains("と「中」"), "{prompt}");
     }
 }

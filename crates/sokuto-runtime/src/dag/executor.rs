@@ -584,14 +584,17 @@ impl DagExecutionState {
                 })
                 .unwrap_or_default();
 
-            use crate::engine::escalation::build_rich_escalation_prompt;
-            self.escalation_prompt = Some(build_rich_escalation_prompt(
-                Some(initial_state),
-                Some(trig_id.as_str()),
-                Some(q),
-                g,
-                &candidates,
-            ));
+            use crate::engine::escalation::EscalationPromptBuilder;
+            // `q` は変数を展開する前の質問のため、段階の説明文は回答の `legend` から引く。
+            self.escalation_prompt =
+                Some(EscalationPromptBuilder::default().build_prompt_with_legend(
+                    Some(initial_state),
+                    Some(trig_id.as_str()),
+                    Some(q),
+                    ans.legend(),
+                    g,
+                    &candidates,
+                ));
         } else {
             self.escalation_prompt = reason.clone();
         }
@@ -1672,6 +1675,80 @@ mod tests {
         assert!(
             result.escalation_prompt.is_some(),
             "System 2 向け Guided CoT プロンプト案が生成される必要があります。"
+        );
+    }
+
+    /// 変数を含む Score の段階は、推論に使った展開後の説明文で上位候補を示す。
+    #[test]
+    fn test_record_escalation_score_candidates_show_interpolated_labels() {
+        let question = Question::new_score(
+            "緊急度を判定せよ。",
+            vec![
+                "{check.value} の低".to_string(),
+                "{check.value} の高".to_string(),
+            ],
+        );
+        let definition = DagDefinition {
+            dag_id: "interpolated_score_dag".to_string(),
+            timeout_ms: 1000,
+            entry_node: "check".to_string(),
+            nodes: IndexMap::from([
+                (
+                    "check".to_string(),
+                    DagNode::inference(
+                        Question::new_noul("対象か。"),
+                        vec![NodeCondition {
+                            field: "confidence".to_string(),
+                            op: NodeConditionOp::ConfidenceGte,
+                            value: Some(serde_json::json!(0.0)),
+                            target_node: "severity".to_string(),
+                        }],
+                    ),
+                ),
+                (
+                    "severity".to_string(),
+                    DagNode::inference(
+                        question,
+                        vec![NodeCondition {
+                            field: "confidence".to_string(),
+                            op: NodeConditionOp::ConfidenceGte,
+                            value: Some(serde_json::json!(0.0)),
+                            target_node: "escalate".to_string(),
+                        }],
+                    ),
+                ),
+                ("escalate".to_string(), DagNode::escalate(Some("要確認。"))),
+            ]),
+        };
+        let dag = crate::dag::validator::compile_dag(&definition).expect("DAG の構築に成功。");
+
+        // 自動実行の判定はエスカレーション情報を持たないため、実行器がプロンプトを組み立てる。
+        let stages = [("true の低", 0.1), ("true の高", 0.9)]
+            .map(|(label, probability)| (label.to_string(), probability));
+        let answer = Answer::score(0.9, stages, 0.9).with_gating(GatingMetadata {
+            route: DecisionRoute::AutoExecute,
+            confidence: 0.9,
+            entropy: None,
+            margin: None,
+            energy: None,
+            is_ood: false,
+            reason: "高確信度".to_string(),
+            escalation: None,
+        });
+        let mut state = DagExecutionState::new("escalate".to_string());
+        state.final_answer = Some(answer);
+        state.last_inference_node_id = Some("severity".to_string());
+
+        state.record_escalation("escalate".to_string(), 0.0, None, &dag, "本文。");
+
+        let prompt = state.escalation_prompt.expect("プロンプトの生成に成功。");
+        assert!(
+            prompt.contains("1. `true の高` (較正済み確率: 90.0%)"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("2. `true の低` (較正済み確率: 10.0%)"),
+            "{prompt}"
         );
     }
 

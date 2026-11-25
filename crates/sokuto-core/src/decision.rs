@@ -127,14 +127,9 @@ fn evaluate_score_list_with_buf(
     // 順序尺度分散確信度の算出。
     let confidence = normalized_variance_confidence_from_variance(m_observed, var);
 
-    // 呼び出し側の検証でラベルの重複と空文字は拒否済みのため、ラベルをそのままキーにできる。
-    let probabilities = list
-        .iter()
-        .cloned()
-        .zip(probs_buf.iter().copied())
-        .collect();
+    let stages = list.iter().cloned().zip(probs_buf.iter().copied());
 
-    Ok(Answer::score(score_val, probabilities, confidence))
+    Ok(Answer::score(score_val, stages, confidence))
 }
 
 /// 作業用バッファを活用し、Score プリミティブの生ロジットから加重平均スコア実数値、確率分布、および分散確信度を算出する。
@@ -145,8 +140,8 @@ fn evaluate_score_list_with_buf(
 /// - 加重平均期待値 $\hat{s} = \sum_{k=0}^{M-1} k \cdot p_k$ を連続値スコアとして算出する。
 /// - 確信度には順序尺度のバイモーダル(両極端割れ)と低分散(隣接割れ)を適切に分離する
 ///   正規化分散確信度 $C_{\text{var}} = 1.0 - \frac{4 \cdot \text{Var}\[S\]}{(M-1)^2}$ を採用する。
-/// - 確率マップのキーには評価段階ラベルを用いる。ラベルの重複と空文字は検証で拒否する。
-///   JSON へ変換する際は、キーが段階の添字 (`"0"`, `"1"`, ...) に置き換わり、ラベルは `legend` に出力される。
+/// - 確率マップのキーには評価段階の添字 (`"0"`, `"1"`, ...) を用い、段階ラベルは `legend` に格納する。
+///   ラベルの重複と空文字は検証で拒否する。
 /// - 同一確率バッファに対する加重平均期待値と事後分散の算出は [`score_moments_iter`] による単一パス走査に集約し、二重走査を排除する。
 ///
 /// # 引数
@@ -412,10 +407,28 @@ mod tests {
 
         let probs = answer.probabilities().unwrap();
         assert_eq!(probs.len(), 3);
-        assert!(probs["高"] > probs["中"]);
+        assert!(probs["2"] > probs["1"]);
 
         let conf = answer.confidence().unwrap();
         assert!(conf > 0.0 && conf <= 1.0);
+    }
+
+    #[test]
+    fn test_evaluate_score_keys_probabilities_by_stage_index() {
+        let criteria = Criteria::List(vec!["低".to_string(), "中".to_string(), "高".to_string()]);
+
+        let answer = evaluate_score(&[0.0, 1.0, 3.0], &criteria, 1.0).unwrap();
+
+        let probs = answer.probabilities().unwrap();
+        let keys: Vec<_> = probs.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["0", "1", "2"]);
+        assert!(probs["2"] > probs["1"]);
+
+        let value = serde_json::to_value(&answer).unwrap();
+        assert_eq!(
+            value["legend"],
+            serde_json::json!({"0": "低", "1": "中", "2": "高"})
+        );
     }
 
     #[test]

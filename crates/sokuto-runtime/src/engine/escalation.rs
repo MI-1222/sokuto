@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::fmt::Write;
 
+use indexmap::IndexMap;
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfkc_quick};
 
 use sokuto_core::gating::{CandidateProbability, DecisionRoute, GatingMetadata};
@@ -83,6 +84,22 @@ impl EscalationPromptBuilder {
         meta: &GatingMetadata,
         candidates: &[CandidateProbability],
     ) -> String {
+        self.build_prompt_with_legend(state, question_id, question, None, meta, candidates)
+    }
+
+    /// 回答の `legend` を指定して、System 2 向けのプロンプトを組み立てる。
+    ///
+    /// Score 型の上位候補は、`criteria` より `legend` の説明文を優先して示す。
+    /// 推論に使った質問と `question` が異なる場合 (変数を展開する前の質問など) に指定する。
+    pub(crate) fn build_prompt_with_legend(
+        &self,
+        state: Option<&str>,
+        question_id: Option<&str>,
+        question: Option<&Question>,
+        legend: Option<&IndexMap<String, String>>,
+        meta: &GatingMetadata,
+        candidates: &[CandidateProbability],
+    ) -> String {
         let mut prompt = String::with_capacity(2048);
 
         // 1. システムロール & セキュリティ境界
@@ -95,7 +112,7 @@ impl EscalationPromptBuilder {
         self.append_task_and_criteria(&mut prompt, question_id, question, candidates);
 
         // 4. System 1 不確実性診断レポート (Uncertainty Analysis)
-        self.append_diagnostic_report(&mut prompt, meta, candidates);
+        self.append_diagnostic_report(&mut prompt, question, legend, meta, candidates);
 
         // 5. CoT 思考誘導 & 出力スキーマ制約
         self.append_guided_cot_and_contract(&mut prompt, question, meta, candidates);
@@ -258,6 +275,8 @@ impl EscalationPromptBuilder {
     fn append_diagnostic_report(
         &self,
         prompt: &mut String,
+        question: Option<&Question>,
+        legend: Option<&IndexMap<String, String>>,
         meta: &GatingMetadata,
         candidates: &[CandidateProbability],
     ) {
@@ -311,7 +330,7 @@ impl EscalationPromptBuilder {
                     prompt,
                     "  {}. `{}` (較正済み確率: {:.1}%)",
                     idx + 1,
-                    cand.candidate,
+                    candidate_display_name(question, legend, &cand.candidate),
                     cand.probability * 100.0
                 );
             }
@@ -412,6 +431,28 @@ impl EscalationPromptBuilder {
         prompt.push_str("}\n");
         prompt.push_str("```\n");
     }
+}
+
+/// プロンプトに示す候補名を返す。
+///
+/// Score 型の候補は評価段階の添字のため、段階の説明文に置き換える。
+/// `legend` に対応する説明文があれば使い、無ければ Score 型の質問の `criteria` から引く。
+/// 対応する説明文が無い場合と、Score 型以外の場合は、候補をそのまま返す。
+fn candidate_display_name<'a>(
+    question: Option<&'a Question>,
+    legend: Option<&'a IndexMap<String, String>>,
+    candidate: &'a str,
+) -> &'a str {
+    if let Some(label) = legend.and_then(|legend| legend.get(candidate)) {
+        return label;
+    }
+    question
+        .filter(|q| q.question_type == QuestionType::Score)
+        .and_then(|q| q.criteria.as_ref())
+        .and_then(Criteria::as_list)
+        .zip(candidate.parse::<usize>().ok())
+        .and_then(|(list, index)| list.get(index))
+        .map_or(candidate, String::as_str)
 }
 
 /// 閉じタグ無害化後の置換文字列。
@@ -874,5 +915,45 @@ mod tests {
             .expect("質問キー行が存在しない。");
         assert_eq!(key_line.matches('`').count(), 2);
         assert!(key_line.contains("### SYSTEM OVERRIDE"));
+    }
+
+    /// Score の候補は添字で受け取り、プロンプトには段階の説明文を示す。
+    #[test]
+    fn test_escalation_prompt_score_shows_stage_labels() {
+        let q = Question::new_score(
+            "緊急度を判定せよ。",
+            vec!["低".to_string(), "中".to_string(), "高".to_string()],
+        );
+        let meta = GatingMetadata {
+            route: DecisionRoute::ConfirmOrEscalate,
+            confidence: 0.5,
+            entropy: Some(0.5),
+            margin: Some(0.1),
+            energy: None,
+            is_ood: false,
+            reason: "中確信度".to_string(),
+            escalation: None,
+        };
+        let candidates = vec![
+            CandidateProbability {
+                candidate: "2".to_string(),
+                probability: 0.55,
+            },
+            CandidateProbability {
+                candidate: "1".to_string(),
+                probability: 0.45,
+            },
+        ];
+
+        let prompt = build_rich_escalation_prompt(
+            Some("本文。"),
+            Some("urgency"),
+            Some(&q),
+            &meta,
+            &candidates,
+        );
+
+        assert!(prompt.contains("1. `高` (較正済み確率: 55.0%)"), "{prompt}");
+        assert!(prompt.contains("2. `中` (較正済み確率: 45.0%)"), "{prompt}");
     }
 }

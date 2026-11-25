@@ -169,17 +169,24 @@ async fn test_dag_endpoint_restores_score_labels_with_prefixes() {
     let dag_res: DagResponse =
         serde_json::from_slice(&body_bytes).expect("有効な DagResponse であること。");
 
-    // 最終決定と各ステップの回答で、確率のキーがクライアント送信時のラベルと一致すること。
+    // 最終決定と各ステップの回答で、legend がクライアント送信時のラベルと一致し、確率のキーが添字であること。
     let step_answer = dag_res.steps["severity"].answer.as_ref().unwrap();
     let final_answer = dag_res.final_decision.as_ref().unwrap();
     for answer in [step_answer, final_answer] {
+        let legend: Vec<&str> = answer
+            .legend()
+            .expect("Score 型は legend を持つこと。")
+            .values()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(legend, labels);
         let keys: Vec<&str> = answer
             .probabilities()
             .expect("Score 型は確率分布を持つこと。")
             .keys()
             .map(String::as_str)
             .collect();
-        assert_eq!(keys, labels);
+        assert_eq!(keys, ["0", "1", "2"]);
     }
 }
 

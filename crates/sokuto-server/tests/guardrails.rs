@@ -355,13 +355,17 @@ async fn test_guardrail_score_prefix_sanitization_and_key_restoration() {
     let resp_prefixed: SystemOneResponse = serde_json::from_slice(&bytes).unwrap();
 
     let ans_prefixed = resp_prefixed.answers.get("q_score").unwrap();
-    let probs_prefixed = ans_prefixed.probabilities().unwrap();
-
-    // クライアントがリクエストした元ラベルキーがレスポンスで非破壊維持されていること
-    assert!(probs_prefixed.contains_key("1: 軽微"));
-    assert!(probs_prefixed.contains_key("2. 中度"));
-    assert!(probs_prefixed.contains_key("(3) 重大"));
-    assert!(probs_prefixed.contains_key("第4段階: 致命的"));
+    // クライアントがリクエストした元ラベルが、レスポンスの legend で非破壊維持されていること
+    let labels_prefixed: Vec<&str> = ans_prefixed
+        .legend()
+        .unwrap()
+        .values()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        labels_prefixed,
+        ["1: 軽微", "2. 中度", "(3) 重大", "第4段階: 致命的"]
+    );
 
     // 2. 記号プレフィックスなしの純粋ラベルリクエスト
     let mut questions_clean = IndexMap::new();

@@ -8,7 +8,7 @@ use std::fmt;
 
 use indexmap::IndexMap;
 use serde::de::Deserializer;
-use serde::ser::{SerializeMap, SerializeStruct, Serializer};
+use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::contract::model_spec::{
@@ -550,11 +550,13 @@ pub enum AnswerPayload {
         /// 分布の尖り度に基づく正規化確信度(0.0 <= C <= 1.0)。
         confidence: f64,
     },
-    /// Score 型: 加重平均スコア値、各評価段階の確率分布マップ、および正規化確信度。
+    /// Score 型: 加重平均スコア値、評価段階の説明文と確率分布、および正規化確信度。
     Score {
         /// 加重平均スコア値。
         value: f64,
-        /// 各評価段階の確率分布マップ。
+        /// 評価段階の添字 (`"0"`, `"1"`, ...) から段階の説明文への対応。段階の順に並ぶ。
+        legend: IndexMap<String, String>,
+        /// 各評価段階の確率分布マップ。キーは `legend` と同じ評価段階の添字。
         probabilities: IndexMap<String, f64>,
         /// 分布の尖り度に基づく正規化確信度(0.0 <= C <= 1.0)。
         confidence: f64,
@@ -615,6 +617,14 @@ impl AnswerPayload {
         matches!(self, Self::Noul { .. })
     }
 
+    /// Score の評価段階の添字から説明文への対応を取得する。Score 型以外は `None`。
+    pub fn legend(&self) -> Option<&IndexMap<String, String>> {
+        match self {
+            Self::Score { legend, .. } => Some(legend),
+            _ => None,
+        }
+    }
+
     /// 確率分布マップの参照を取得する。
     pub fn probabilities(&self) -> Option<&IndexMap<String, f64>> {
         match self {
@@ -636,6 +646,8 @@ impl AnswerPayload {
     }
 
     /// 確率分布マップを更新する。Choice / Score 型の場合に適用される。
+    ///
+    /// Score 型のキーは、`legend` と同じ評価段階の添字にする。
     pub fn set_probabilities(&mut self, new_probabilities: IndexMap<String, f64>) {
         match self {
             Self::Choice { probabilities, .. } | Self::Score { probabilities, .. } => {
@@ -670,9 +682,9 @@ impl AnswerPayload {
 /// `confidence`, `gating`)と型安全な直和型表現(`AnswerPayload`)を透過的に相互変換する。
 ///
 /// # 備考
-/// Score 型の確率分布は、内部では段階ラベルをキーに保持する。JSON では Jev に合わせ、
-/// `probabilities` のキーを段階の添字 (`"0"`, `"1"`, ...) とし、添字からラベルへの対応を `legend` に出力する。
-/// 逆変換では `legend` を使ってラベルをキーに戻す。`legend` を持たない JSON はキーをそのまま保持する。
+/// Score 型の確率分布は、Jev に合わせて段階の添字 (`"0"`, `"1"`, ...) をキーとし、
+/// 添字から段階の説明文への対応を `legend` に持つ。説明文はキーに使わないため、重複しても段階は区別される。
+/// `legend` を持たない JSON は、確率分布のキーをそのまま保持する。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
     /// 判定ペイロード(Choice / Score / Noul の直和型)。
@@ -753,32 +765,6 @@ impl utoipa::ToSchema for Answer {
     }
 }
 
-/// Score 型の確率分布を、段階の添字をキーとするマップとして直列化するアダプタ。
-///
-/// `legend` が真の場合は添字からラベルへの対応を、偽の場合は添字から確率値への対応を出力する。
-struct ScoreIndexedMap<'a> {
-    probabilities: &'a IndexMap<String, f64>,
-    legend: bool,
-}
-
-impl Serialize for ScoreIndexedMap<'_> {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut map = serializer.serialize_map(Some(self.probabilities.len()))?;
-        for (index, (label, probability)) in self.probabilities.iter().enumerate() {
-            let key = index.to_string();
-            if self.legend {
-                map.serialize_entry(&key, label)?;
-            } else {
-                map.serialize_entry(&key, probability)?;
-            }
-        }
-        map.end()
-    }
-}
-
 impl Serialize for Answer {
     fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
     where
@@ -798,24 +784,15 @@ impl Serialize for Answer {
             }
             AnswerPayload::Score {
                 value,
+                legend,
                 probabilities,
                 confidence,
             } => {
                 state.serialize_field("score", value)?;
-                state.serialize_field(
-                    "legend",
-                    &ScoreIndexedMap {
-                        probabilities,
-                        legend: true,
-                    },
-                )?;
-                state.serialize_field(
-                    "probabilities",
-                    &ScoreIndexedMap {
-                        probabilities,
-                        legend: false,
-                    },
-                )?;
+                if !legend.is_empty() {
+                    state.serialize_field("legend", legend)?;
+                }
+                state.serialize_field("probabilities", probabilities)?;
                 state.serialize_field("confidence", confidence)?;
             }
             AnswerPayload::Noul { probability } => {
@@ -854,22 +831,6 @@ struct AnswerFlatHelper {
     logits: Option<Vec<f64>>,
 }
 
-/// 添字をキーとする Score 型の確率分布を、`legend` を使ってラベルをキーとする分布へ戻す。
-///
-/// `legend` に無いキーが確率分布に含まれる場合は、そのキーを `Err` で返す。
-fn relabel_score_probabilities(
-    probabilities: IndexMap<String, f64>,
-    legend: &IndexMap<String, String>,
-) -> std::result::Result<IndexMap<String, f64>, String> {
-    probabilities
-        .into_iter()
-        .map(|(key, probability)| match legend.get(&key) {
-            Some(label) => Ok((label.clone(), probability)),
-            None => Err(key),
-        })
-        .collect()
-}
-
 impl<'de> Deserialize<'de> for Answer {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
@@ -884,17 +845,16 @@ impl<'de> Deserialize<'de> for Answer {
             },
             (None, Some(value), None) => {
                 let probabilities = helper.probabilities.unwrap_or_default();
-                let probabilities = match helper.legend {
-                    Some(ref legend) => relabel_score_probabilities(probabilities, legend)
-                        .map_err(|key| {
-                            serde::de::Error::custom(format!(
-                                "Answer 'probabilities' contains key '{key}' that is missing from 'legend'."
-                            ))
-                        })?,
-                    None => probabilities,
-                };
+                if let Some(ref legend) = helper.legend
+                    && let Some(key) = probabilities.keys().find(|key| !legend.contains_key(*key))
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "Answer 'probabilities' contains key '{key}' that is missing from 'legend'."
+                    )));
+                }
                 AnswerPayload::Score {
                     value,
+                    legend: helper.legend.unwrap_or_default(),
                     probabilities,
                     confidence: helper.confidence.unwrap_or(0.0),
                 }
@@ -948,10 +908,28 @@ impl Answer {
     }
 
     /// Score 判定結果を生成する。
-    pub fn score(value: f64, probabilities: IndexMap<String, f64>, confidence: f64) -> Self {
+    ///
+    /// # 引数
+    /// - `value`: 加重平均スコア値。
+    /// - `stages`: 段階の順に並べた、説明文と確率値の組。並び順が段階の添字になる。
+    /// - `confidence`: 正規化確信度。
+    pub fn score(
+        value: f64,
+        stages: impl IntoIterator<Item = (String, f64)>,
+        confidence: f64,
+    ) -> Self {
+        let (legend, probabilities) = stages
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, probability))| {
+                let key = index.to_string();
+                ((key.clone(), label), (key, probability))
+            })
+            .unzip();
         Self {
             payload: AnswerPayload::Score {
                 value,
+                legend,
                 probabilities,
                 confidence,
             },
@@ -1041,6 +1019,11 @@ impl Answer {
     /// Noul 判定であるかどうかを判定する。
     pub fn is_noul(&self) -> bool {
         self.payload.is_noul()
+    }
+
+    /// Score の評価段階の添字から説明文への対応を取得する。Score 型以外は `None`。
+    pub fn legend(&self) -> Option<&IndexMap<String, String>> {
+        self.payload.legend()
     }
 
     /// 確率分布マップの参照を取得する。
@@ -1380,13 +1363,10 @@ mod tests {
     }
 
     #[test]
-    fn test_answer_score_json_converts_between_index_keys_and_labels() {
-        let probs = IndexMap::from([
-            ("低".to_string(), 0.1),
-            ("中".to_string(), 0.3),
-            ("高".to_string(), 0.6),
-        ]);
-        let answer = Answer::score(1.5, probs, 0.7);
+    fn test_answer_score_json_roundtrips_index_keys_and_legend() {
+        let stages = [("低", 0.1), ("中", 0.3), ("高", 0.6)]
+            .map(|(label, probability)| (label.to_string(), probability));
+        let answer = Answer::score(1.5, stages, 0.7);
 
         let value = serde_json::to_value(&answer).unwrap();
         assert_eq!(
@@ -1400,7 +1380,27 @@ mod tests {
             })
         );
 
-        // legend を使って、内部表現のラベルキーへ戻る。
+        let restored: Answer = serde_json::from_value(value).unwrap();
+        assert_eq!(restored, answer);
+    }
+
+    /// 説明文が重複しても、段階は添字で区別される。
+    #[test]
+    fn test_answer_score_keeps_stages_with_duplicate_labels() {
+        let stages = [("同じ", 0.25), ("同じ", 0.75)]
+            .map(|(label, probability)| (label.to_string(), probability));
+        let answer = Answer::score(0.75, stages, 0.25);
+
+        let value = serde_json::to_value(&answer).unwrap();
+        assert_eq!(
+            value["legend"],
+            serde_json::json!({"0": "同じ", "1": "同じ"})
+        );
+        assert_eq!(
+            value["probabilities"],
+            serde_json::json!({"0": 0.25, "1": 0.75})
+        );
+
         let restored: Answer = serde_json::from_value(value).unwrap();
         assert_eq!(restored, answer);
     }
@@ -1451,9 +1451,15 @@ mod tests {
             "confidence": 0.6,
         }))
         .unwrap();
-        // legend が無い場合は、キーをそのまま保持する。
+        // legend が無い場合は、キーをそのまま保持し、legend を出力しない。
         let keys: Vec<_> = score.probabilities().unwrap().keys().cloned().collect();
         assert_eq!(keys, ["低", "高"]);
+        assert!(
+            serde_json::to_value(&score)
+                .unwrap()
+                .get("legend")
+                .is_none()
+        );
 
         let noul: Answer = serde_json::from_value(serde_json::json!({"noul": 0.9})).unwrap();
         assert_eq!(noul.as_noul(), Some(0.9));

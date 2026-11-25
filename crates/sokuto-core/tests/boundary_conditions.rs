@@ -448,7 +448,7 @@ mod deterministic_and_contract {
         let err_ws = evaluate_score(&logits, &crit_whitespace, 1.0).unwrap_err();
         assert!(matches!(err_ws, CoreError::EmptyCriteriaLabel { .. }));
 
-        // 4. 重複も空文字もない正常系では元のラベルがそのまま使用される。
+        // 4. 重複も空文字もない正常系では、元のラベルが `legend` に段階の順で格納される。
         let crit_normal = Criteria::List(vec![
             "Low".to_string(),
             "Mid".to_string(),
@@ -457,9 +457,13 @@ mod deterministic_and_contract {
         let ans_normal = evaluate_score(&logits, &crit_normal, 1.0).unwrap();
         let probs_normal = ans_normal.probabilities().unwrap();
         assert_eq!(probs_normal.len(), 3);
-        assert!(probs_normal.contains_key("Low"));
-        assert!(probs_normal.contains_key("Mid"));
-        assert!(probs_normal.contains_key("High"));
+        let labels: Vec<&str> = ans_normal
+            .legend()
+            .unwrap()
+            .values()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(labels, ["Low", "Mid", "High"]);
     }
 
     #[test]

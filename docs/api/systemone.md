@@ -186,7 +186,7 @@ Jev とは完全な互換ではありません。`box`、`assets`(画像入力)�
         "escalation": {
           "top_candidates": [
             {
-              "candidate": "string",
+              "candidate": "string", // Choice 型は候補ラベル、Score 型は legend の添字、Noul 型は "true" / "false"
               "probability": "number"
             }
           ],
@@ -225,6 +225,7 @@ Jev とは完全な互換ではありません。`box`、`assets`(画像入力)�
 | `answers.<id>.probabilities` | マップ       | 全候補・全段階の事後較正済み確率分布(合計 1.0)。キーは、Choice 型では候補ラベル、Score 型では `legend` と同じ添字。 |
 | `answers.<id>.confidence`    | 数値         | 分布の尖り度に基づく正規化確信度スコア(0.0 〜 1.0)。                                                 |
 | `answers.<id>.gating`        | オブジェクト | ゲーティング有効時の単一回答ルーティング詳細(ルート、確信度、マージン、OOD、理由など)。              |
+| `answers.<id>.gating.escalation.top_candidates[].candidate` | 文字列 | エスカレーション時の上位候補の識別子。Choice 型は候補ラベル、Score 型は `legend` と同じ添字、Noul 型は `true` または `false`。 |
 | `answers.<id>.logits`        | 配列         | 温度適用前の生ロジット(候補・段階の出現順)。リクエストで `include_logits: true` を指定した場合のみ返却されます。 |
 | `usage.input_tokens`         | 整数         | 入力コンテキスト(State + Questions)のトークン総数。                                                  |
 | `usage.output_tokens`        | 整数         | **常に 0**(文章生成を行わないため)。                                                                 |

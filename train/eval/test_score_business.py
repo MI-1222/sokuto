@@ -4,6 +4,7 @@
 """
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -174,14 +175,14 @@ def test_build_descriptions_json_contains_level_label_and_description() -> None:
 
 
 def test_forms_exclude_duplicate_form() -> None:
-    """サーバーが重複を拒否するため、重複ありの形式を含まないことの確認。"""
+    """正解の段階が一意に決まらなくなる、重複ありの形式を含まないことの確認。"""
     assert "duplicate" not in FORMS
 
 
 @pytest.mark.parametrize("form", FORMS)
 @pytest.mark.parametrize("num_levels", SCALE_SIZES)
 def test_build_descriptions_are_unique_after_trim(num_levels: int, form: str) -> None:
-    """どの組み合わせでも、前後の空白を除いた説明文が重複しないことの確認 (サーバーの契約)。"""
+    """どの組み合わせでも、前後の空白を除いた説明文が空でなく、重複しないことの確認。"""
     descriptions = build_descriptions(make_topic(), num_levels, form)
     assert len({text.strip() for text in descriptions}) == num_levels
     assert all(text.strip() for text in descriptions)
@@ -928,3 +929,260 @@ def test_summarize_reversal_counts_reversed_only_pair_as_failed() -> None:
 def test_summarize_reversal_empty_returns_empty() -> None:
     """空の入力に対して空を返すことの確認。"""
     assert summarize_reversal([]) == {}
+
+
+def test_build_descriptions_native_all_null_sends_null() -> None:
+    """JSON の値で送る場合に、全部欠落の形式がすべて null になることの確認。"""
+    descriptions = build_descriptions(make_topic(), 4, "all_null", "native")
+    assert descriptions == [None, None, None, None]
+
+
+@pytest.mark.parametrize(
+    ("num_levels", "expected"),
+    [
+        (2, ["詳しい文0", None]),
+        (3, ["詳しい文0", None, "詳しい文9"]),
+        (5, ["詳しい文0", None, "詳しい文5", None, "詳しい文9"]),
+    ],
+    ids=["M2", "M3", "M5"],
+)
+def test_build_descriptions_native_partial_null_sends_null_for_odd_levels(
+    num_levels: int, expected: list[str | None]
+) -> None:
+    """JSON の値で送る場合に、奇数番目の段階だけが null になることの確認。"""
+    descriptions = build_descriptions(
+        make_topic(), num_levels, "partial_null", "native"
+    )
+    assert descriptions == expected
+
+
+def test_build_descriptions_native_json_sends_objects() -> None:
+    """JSON の値で送る場合に、JSON の形式がオブジェクトになることの確認。"""
+    assert build_descriptions(make_topic(), 2, "json", "native") == [
+        {"level": 1, "label": "短0", "description": "詳しい文0"},
+        {"level": 2, "label": "短9", "description": "詳しい文9"},
+    ]
+
+
+@pytest.mark.parametrize("form", ["short", "detailed", "numeric"])
+@pytest.mark.parametrize("num_levels", SCALE_SIZES)
+def test_build_descriptions_native_keeps_plain_forms(
+    num_levels: int, form: str
+) -> None:
+    """欠落も JSON も含まない形式は、送り方を変えても同じ説明文になることの確認。"""
+    topic = make_topic()
+    assert build_descriptions(topic, num_levels, form, "native") == build_descriptions(
+        topic, num_levels, form, "string"
+    )
+
+
+@pytest.mark.parametrize("form", ["partial_null", "all_null"])
+@pytest.mark.parametrize("num_levels", SCALE_SIZES)
+def test_build_descriptions_native_null_filled_with_index_equals_string(
+    num_levels: int, form: str
+) -> None:
+    """null を 0 始まりの添字で補うと、文字列で送る説明文と一致することの確認。
+
+    サーバーの補い方と同じ規則で、2 通りの送り方の推論結果を比べる前提になる。
+    """
+    for topic in load_business_topics():
+        native = build_descriptions(topic, num_levels, form, "native")
+        filled = [
+            str(level) if value is None else value for level, value in enumerate(native)
+        ]
+        assert None in native
+        assert filled == build_descriptions(topic, num_levels, form, "string")
+
+
+@pytest.mark.parametrize("num_levels", SCALE_SIZES)
+def test_build_descriptions_native_json_has_same_content_as_string(
+    num_levels: int,
+) -> None:
+    """オブジェクトと JSON 文字列の内容が一致することの確認。"""
+    for topic in load_business_topics():
+        native = build_descriptions(topic, num_levels, "json", "native")
+        encoded = build_descriptions(topic, num_levels, "json", "string")
+        assert native == [json.loads(text) for text in encoded]
+
+
+@pytest.mark.parametrize("element_style", ["", "Native", "unknown"])
+def test_build_descriptions_rejects_unknown_element_style(element_style: str) -> None:
+    """未知の送り方で ValueError となることの確認。"""
+    with pytest.raises(ValueError):
+        build_descriptions(make_topic(), 5, "short", element_style)
+
+
+def test_build_business_items_rejects_unknown_element_style_without_topics() -> None:
+    """トピックが空でも、未知の送り方で ValueError となることの確認。"""
+    with pytest.raises(ValueError):
+        build_business_items([], element_style="unknown")
+
+
+def test_build_business_items_native_keeps_ids_and_marks_meta() -> None:
+    """送り方を変えても識別子、State、正解が変わらず、`meta` にだけ印が付くことの確認。"""
+    topics = [make_topic()]
+    plain = build_business_items(topics, element_style="string")
+    native = build_business_items(topics, element_style="native")
+    assert [(i.item_id, i.state, i.label) for i in native] == [
+        (i.item_id, i.state, i.label) for i in plain
+    ]
+    assert all("element_style" not in item.meta for item in plain)
+    assert all(item.meta["element_style"] == "native" for item in native)
+    assert [item.meta for item in build_business_items(topics)] == [
+        item.meta for item in plain
+    ]
+    sample = next(
+        item
+        for item in native
+        if item.meta["num_levels"] == 3 and item.meta["form"] == "all_null"
+    )
+    assert sample.question["criteria"] == [None, None, None]
+
+
+def test_build_reversal_items_reverses_native_objects() -> None:
+    """オブジェクトで送る説明の並びも、逆順になることの確認。"""
+    items = build_business_items(
+        [make_topic()],
+        scale_sizes=(3,),
+        forms=("json",),
+        element_style="native",
+    )
+    result = build_reversal_items(items)
+    for original, flipped in zip(result[::2], result[1::2]):
+        assert flipped.question["criteria"] == original.question["criteria"][::-1]
+        assert flipped.meta["element_style"] == "native"
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "form", "is_expected"),
+    [
+        ([], "all_null", lambda c: c == ["0", "1", "2"]),
+        (["--element-style", "native"], "all_null", lambda c: c == [None] * 3),
+        (
+            ["--element-style", "native"],
+            "partial_null",
+            lambda c: (
+                [value is None for value in c] == [False, True, False]
+                and isinstance(c[0], str)
+                and isinstance(c[2], str)
+            ),
+        ),
+        (
+            ["--element-style", "native"],
+            "json",
+            lambda c: (
+                all(isinstance(value, dict) for value in c)
+                and [value["level"] for value in c] == [1, 2, 3]
+            ),
+        ),
+    ],
+    ids=["default", "native-all-null", "native-partial-null", "native-json"],
+)
+def test_main_sends_criteria_in_selected_element_style(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    extra_args: list[str],
+    form: str,
+    is_expected: Callable[[list[Any]], bool],
+) -> None:
+    """`--element-style` の指定どおりの `criteria` が、サーバーに送られ保存されることの確認。"""
+    sent: list[list[Any]] = []
+    inner = make_oracle_server()
+
+    def query(payload: dict[str, Any]) -> tuple[int, Any]:
+        sent.extend(question["criteria"] for question in payload["questions"].values())
+        return inner(payload)
+
+    monkeypatch.setattr(score_business, "http_query_fn", lambda *_: query)
+    output_dir = tmp_path / "out"
+    score_business.main(
+        [
+            "--scale-sizes",
+            "3",
+            "--forms",
+            form,
+            "--output-dir",
+            str(output_dir),
+            *extra_args,
+        ]
+    )
+    assert len(sent) == 40
+    assert all(is_expected(criteria) for criteria in sent)
+    saved = [
+        json.loads(line)
+        for line in (output_dir / "items.jsonl").read_text("utf-8").splitlines()
+    ]
+    assert [item["question"]["criteria"] for item in saved] == sent
+
+
+@pytest.mark.parametrize("form", ["partial_null", "all_null"])
+@pytest.mark.parametrize("num_levels", SCALE_SIZES)
+def test_main_reversal_rejects_null_levels_before_inference(
+    monkeypatch: pytest.MonkeyPatch, num_levels: int, form: str
+) -> None:
+    """null を含む説明の逆順を、推論の前に拒否することの確認。
+
+    サーバーは null を送った位置の添字で補うため、並びを反転しても補った内容は逆順にならない。
+    """
+    sent: list[dict[str, Any]] = []
+    inner = make_oracle_server()
+
+    def query(payload: dict[str, Any]) -> tuple[int, Any]:
+        sent.append(payload)
+        return inner(payload)
+
+    monkeypatch.setattr(score_business, "http_query_fn", lambda *_: query)
+    with pytest.raises(ValueError, match="逆順にできません"):
+        score_business.main(
+            [
+                "--reversal",
+                "--element-style",
+                "native",
+                "--scale-sizes",
+                str(num_levels),
+                "--forms",
+                form,
+            ]
+        )
+    assert sent == []
+
+
+def test_main_reversal_sends_native_objects(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--reversal` と `native` の併用で、`json` の元と逆順がオブジェクトのまま送られることの確認。"""
+    sent: list[list[Any]] = []
+    inner = make_oracle_server()
+
+    def query(payload: dict[str, Any]) -> tuple[int, Any]:
+        sent.extend(question["criteria"] for question in payload["questions"].values())
+        return inner(payload)
+
+    monkeypatch.setattr(score_business, "http_query_fn", lambda *_: query)
+    output_dir = tmp_path / "out"
+    score_business.main(
+        [
+            "--reversal",
+            "--element-style",
+            "native",
+            "--scale-sizes",
+            "3",
+            "--forms",
+            "json",
+            "--output-dir",
+            str(output_dir),
+        ]
+    )
+    assert len(sent) == 80
+    for original, flipped in zip(sent[::2], sent[1::2]):
+        assert [value["level"] for value in original] == [1, 2, 3]
+        assert flipped == original[::-1]
+    records = [
+        json.loads(line)
+        for line in (output_dir / "records.jsonl").read_text("utf-8").splitlines()
+    ]
+    assert len(records) == 80
+    assert all(record["status"] == "ok" for record in records)
+    assert all(record["meta"]["element_style"] == "native" for record in records)
+    summary = json.loads((output_dir / "summary.json").read_text("utf-8"))
+    assert set(summary) == {"M=3", "M=3/json"}

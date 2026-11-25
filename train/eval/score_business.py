@@ -12,22 +12,33 @@ State の 10 段階の位置 (`step`) は、四捨五入 (切り上げ) で M �
     - `short`: 短い語。
     - `detailed`: 詳しい文。
     - `numeric`: 1 始まりの尺度値のみ (`"1"`、`"2"`、...)。
-    - `partial_null`: 奇数番目の段階の説明文が欠け、0 始まりの添字で補ったもの。
-    - `all_null`: すべての説明文が欠け、0 始まりの添字で補ったもの。
-    - `json`: 段階、短い語、詳しい文を持つ JSON 文字列。
+    - `partial_null`: 奇数番目の段階の説明文が欠けたもの。
+    - `all_null`: すべての説明文が欠けたもの。
+    - `json`: 段階、短い語、詳しい文を持つ JSON。
 
-API の `criteria` は文字列の配列で `null` を受け付けないため、欠落は添字で補う。
-また、サーバーは前後の空白を除いた説明文の重複を拒否するため、説明文が重複する形式は作らない。
-添字は、ランタイムが段階に振る候補キー (`"0"`、`"1"`、...) と同じ書き方である。
+欠落と JSON の送り方は、`--element-style` (`ELEMENT_STYLES`) で選ぶ。
+    - `string` (既定): 欠落は 0 始まりの添字の文字列で、JSON は `json.dumps` の既定の書き方の文字列で送る。
+    - `native`: 欠落は `null` で、JSON はオブジェクトで送る。
+
+サーバーは、`null` を 0 始まりの添字の文字列で補う。
+このため、`partial_null` と `all_null` は、どちらの送り方でも同じ入力になる。
+オブジェクトは、サーバーが空白を含まずキーを並べ替えた文字列に直すため、`json` は送り方によって入力が変わる。
+識別子と正解は送り方によらないため、記録は `id` で対にできる。
+
+正解の段階が一意に決まらなくなるため、説明文が重複する形式は作らない。
 
 `--reversal` を付けると、各質問に、説明文の並びを逆にした対 (正解は `M-1-正解`) を加えて推論し、
 期待値が逆向きに動くかを測る。逆順は、できあがった説明文の配列の反転である。
+サーバーは `null` を送った位置の添字で補うため、`null` を含む説明は反転しても逆順にならない。
+`--element-style native` と併用する場合は、`--forms` から `partial_null` と `all_null` を外す。
 
 使い方は次のとおり。
     ```bash
     target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
     uv run python -m eval.score_business --base-url http://127.0.0.1:18080 --output-dir runs/eval/score_business
     uv run python -m eval.score_business --reversal --base-url http://127.0.0.1:18080 --output-dir runs/eval/score_reversal
+    uv run python -m eval.score_business --element-style native --forms partial_null all_null json \
+        --base-url http://127.0.0.1:18080 --output-dir runs/eval/score_native
     ```
 """
 
@@ -66,6 +77,16 @@ FORMS: tuple[str, ...] = (
     "json",
 )
 """段階の説明文の書き方。"""
+
+ELEMENT_STYLES: tuple[str, ...] = ("string", "native")
+"""`criteria` の要素の送り方。
+
+`string` は、欠落を添字の文字列で、JSON を文字列で送る。
+`native` は、欠落を `null` で、JSON をオブジェクトで送る。
+"""
+
+DEFAULT_ELEMENT_STYLE = "string"
+"""要素の送り方の既定値。"""
 
 LADDER_SIZE = 10
 """語彙と State の段の数。M の最大値と同じ。"""
@@ -194,51 +215,66 @@ def gold_level(step: int, num_levels: int) -> int:
     return _scale_position(step, num_levels)
 
 
-def build_descriptions(topic: BusinessTopic, num_levels: int, form: str) -> list[str]:
+def _check_element_style(element_style: str) -> None:
+    """要素の送り方が既知か確かめる。"""
+    if element_style not in ELEMENT_STYLES:
+        raise ValueError(f"未知の送り方です: {element_style}。")
+
+
+def build_descriptions(
+    topic: BusinessTopic,
+    num_levels: int,
+    form: str,
+    element_style: str = DEFAULT_ELEMENT_STYLE,
+) -> list[Any]:
     """段階の説明文を、形式に従って作る。
 
     Args:
         topic (BusinessTopic): トピック。
         num_levels (int): 段階数 M (2〜10)。
         form (str): `FORMS` のいずれか。
+        element_style (str): `ELEMENT_STYLES` のいずれか。
 
     Returns:
-        list[str]: 低い段階から高い段階への M 個の説明文。
+        list[Any]: 低い段階から高い段階への M 個の説明。`string` では、全要素が文字列である。
+            `native` では、欠落した段階が None、`json` の形式の段階が dict、ほかは文字列になる。
 
     Raises:
-        ValueError: 未知の形式名、または段階数が範囲外の場合。
+        ValueError: 未知の形式名か送り方、または段階数が範囲外の場合。
     """
     if form not in FORMS:
         raise ValueError(f"未知の形式です: {form}。")
+    _check_element_style(element_style)
     entries = [topic.ladder[step] for step in select_ladder_steps(num_levels)]
+    native = element_style == "native"
     if form == "short":
         return [entry.short for entry in entries]
     if form == "detailed":
         return [entry.detailed for entry in entries]
     if form == "numeric":
         return [str(level + 1) for level in range(num_levels)]
+    missing = [None if native else str(level) for level in range(num_levels)]
     if form == "all_null":
-        return [str(level) for level in range(num_levels)]
+        return missing
     if form == "partial_null":
         return [
-            str(level) if level % 2 == 1 else entry.detailed
+            missing[level] if level % 2 == 1 else entry.detailed
             for level, entry in enumerate(entries)
         ]
-    return [
-        json.dumps(
-            {
-                "level": level + 1,
-                "label": entry.short,
-                "description": entry.detailed,
-            },
-            ensure_ascii=False,
-        )
+    objects = [
+        {"level": level + 1, "label": entry.short, "description": entry.detailed}
         for level, entry in enumerate(entries)
     ]
+    if native:
+        return objects
+    return [json.dumps(value, ensure_ascii=False) for value in objects]
 
 
 def build_business_question(
-    topic: BusinessTopic, num_levels: int, form: str
+    topic: BusinessTopic,
+    num_levels: int,
+    form: str,
+    element_style: str = DEFAULT_ELEMENT_STYLE,
 ) -> dict[str, Any]:
     """Score の質問定義を作る。
 
@@ -246,6 +282,7 @@ def build_business_question(
         topic (BusinessTopic): トピック。
         num_levels (int): 段階数 M。
         form (str): `FORMS` のいずれか。
+        element_style (str): `ELEMENT_STYLES` のいずれか。
 
     Returns:
         dict[str, Any]: API の質問定義。指示文は、トピックの指示文に段階数を足したもの。
@@ -253,7 +290,7 @@ def build_business_question(
     return {
         "type": "score",
         "instructions": f"{topic.instructions}{num_levels} 段階で評価してください。",
-        "criteria": build_descriptions(topic, num_levels, form),
+        "criteria": build_descriptions(topic, num_levels, form, element_style),
     }
 
 
@@ -261,6 +298,7 @@ def build_business_items(
     topics: Sequence[BusinessTopic],
     scale_sizes: Sequence[int] = SCALE_SIZES,
     forms: Sequence[str] = FORMS,
+    element_style: str = DEFAULT_ELEMENT_STYLE,
 ) -> list[EvalItem]:
     """トピック × 段階数 × 形式 × State の評価項目を作る。
 
@@ -268,15 +306,18 @@ def build_business_items(
         topics (Sequence[BusinessTopic]): トピック。
         scale_sizes (Sequence[int]): 段階数 M。
         forms (Sequence[str]): 説明文の形式。
+        element_style (str): `ELEMENT_STYLES` のいずれか。識別子は送り方によらない。
 
     Returns:
         list[EvalItem]: 評価項目。`meta` に `domain` (`business_<トピック>`)、`topic`、
             `num_levels`、`form`、`step`、`state_id` を入れる。
+            送り方が既定でない場合は、`element_style` も入れる。
 
     Raises:
         ValueError: トピックの識別子が重複する場合、段階数または形式が空、重複、
-            範囲外、未知のいずれかの場合。
+            範囲外、未知のいずれかの場合、または送り方が未知の場合。
     """
+    _check_element_style(element_style)
     topic_ids = [topic.topic_id for topic in topics]
     if len(set(topic_ids)) != len(topic_ids):
         raise ValueError("トピックの識別子が重複しています。")
@@ -289,11 +330,18 @@ def build_business_items(
     for form in forms:
         if form not in FORMS:
             raise ValueError(f"未知の形式です: {form}。")
+    style_meta = (
+        {}
+        if element_style == DEFAULT_ELEMENT_STYLE
+        else {"element_style": element_style}
+    )
     items: list[EvalItem] = []
     for topic in topics:
         for num_levels in scale_sizes:
             for form in forms:
-                question = build_business_question(topic, num_levels, form)
+                question = build_business_question(
+                    topic, num_levels, form, element_style
+                )
                 for state in topic.states:
                     items.append(
                         EvalItem(
@@ -308,6 +356,7 @@ def build_business_items(
                                 "form": form,
                                 "step": state.step,
                                 "state_id": state.state_id,
+                                **style_meta,
                             },
                         )
                     )
@@ -515,7 +564,8 @@ def build_reversal_items(items: Sequence[EvalItem]) -> list[EvalItem]:
             逆順の項目の識別子は、元の識別子に `-reversed` を付けたもの。
 
     Raises:
-        ValueError: 項目が Score でない場合、`meta` の `num_levels` と `form` が無い、
+        ValueError: 項目が Score でない場合、説明に None を含む場合、
+            `meta` の `num_levels` と `form` が無い、
             または `num_levels` が説明文の数と違う場合、正解が段階の範囲外の場合、
             識別子が重複する場合、または逆順の識別子が既存の識別子と衝突する場合。
     """
@@ -529,6 +579,12 @@ def build_reversal_items(items: Sequence[EvalItem]) -> list[EvalItem]:
         criteria = item.question.get("criteria")
         if item.question.get("type") != "score" or not isinstance(criteria, list):
             raise ValueError(f"{item.item_id}: Score の質問ではありません。")
+        if None in criteria:
+            raise ValueError(
+                f"{item.item_id}: null を含む説明は逆順にできません。"
+                "サーバーが送った位置の添字で補うためです。"
+                "--forms から partial_null と all_null を外してください。"
+            )
         num_levels = len(criteria)
         if item.meta.get("num_levels") != num_levels or "form" not in item.meta:
             raise ValueError(
@@ -745,6 +801,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--scale-sizes", type=int, nargs="+", default=list(SCALE_SIZES))
     parser.add_argument("--forms", nargs="+", choices=FORMS, default=list(FORMS))
     parser.add_argument(
+        "--element-style",
+        choices=ELEMENT_STYLES,
+        default=DEFAULT_ELEMENT_STYLE,
+        help="欠落と JSON の送り方。native は、null とオブジェクトのまま送る。",
+    )
+    parser.add_argument(
         "--reversal",
         action="store_true",
         help="段階の説明文の並びを逆にした入力も推論し、期待値が逆向きに動くかを測る。",
@@ -759,7 +821,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.output_dir is not None and args.output_dir.exists():
         raise SystemExit(f"保存先が既に存在します: {args.output_dir}。")
     items = build_business_items(
-        load_business_topics(args.sets), tuple(args.scale_sizes), tuple(args.forms)
+        load_business_topics(args.sets),
+        tuple(args.scale_sizes),
+        tuple(args.forms),
+        args.element_style,
     )
     query = http_query_fn(args.base_url, args.timeout)
     saved: Mapping[str, Any]

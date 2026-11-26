@@ -11,10 +11,15 @@
 //! 4. **エスカレーション契約 & Zero-Allocation**: `AutoExecute` 時のエスカレーション構造体非生成 (`None`)、
 //!    および非 AutoExecute 時の `<context>` カプセル化付き CoT プロンプト生成を検証すること。
 //! 5. **最悪値集約ルール**: 複数質問リクエストにおける `aggregate_route` の保守的論理結合を検証すること。
+//!
+//! フィクスチャは特定のモデルの出力であり、ほかのモデルとは一致しない。
+//! 全ケースの期待値の照合、決済インシデント、不正検知のシナリオは、
+//! 生成元のモデル (`models/modernbert-130m-fp32`) で実行し、無い環境ではスキップする。
+//! それ以外のテストは配布モデル (`models/default`) で実行する。
 
 mod common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -30,6 +35,11 @@ use tower::ServiceExt;
 /// 許容最大絶対誤差 (Atol)。
 const PARITY_ATOL: f64 = 1.0e-4;
 
+/// フィクスチャの生成元のモデル。
+///
+/// `train/export/generate_parity_fixtures.py` の `DEFAULT_MODEL_DIR` と一致させる。
+const PARITY_MODEL_NAME: &str = "modernbert-130m-fp32";
+
 /// ゴールデンフィクスチャ JSON ファイルのパスを取得する。
 fn fixtures_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -38,11 +48,26 @@ fn fixtures_path() -> PathBuf {
         .join("e2e_parity_fixtures.json")
 }
 
-/// テスト用 `AppState` の初期化ヘルパー。
+/// 配布モデルを使う、テスト用 `AppState` の初期化ヘルパー。
 ///
 /// モデルファイルが存在しない場合は `None` を返却し、テストを安全にスキップする。
 fn init_test_app_state() -> Option<Arc<AppState>> {
-    let parts = common::load_model_parts(1)?;
+    build_app_state(&common::default_model_dir())
+}
+
+/// フィクスチャの生成元のモデルを使う、テスト用 `AppState` の初期化ヘルパー。
+///
+/// モデルファイルが存在しない場合は `None` を返却し、テストを安全にスキップする。
+fn init_parity_app_state() -> Option<Arc<AppState>> {
+    let model_dir = common::workspace_root()
+        .join("models")
+        .join(PARITY_MODEL_NAME);
+    build_app_state(&model_dir)
+}
+
+/// 指定ディレクトリのモデルから、基準時刻の付加と相対日時の注記を止めた `AppState` を構築する。
+fn build_app_state(model_dir: &Path) -> Option<Arc<AppState>> {
+    let parts = common::load_model_parts_from(model_dir, 1)?;
 
     let mut guardrail_config = sokuto_server::guardrails::GuardrailConfig::default();
     guardrail_config.temporal.attach_reference_time = false;
@@ -78,7 +103,7 @@ fn load_fixtures() -> Option<Value> {
 /// 全ゴールデンテストケースに対する Python 参照出力と Rust API レスポンスの完全パリティ検証。
 #[tokio::test]
 async fn test_e2e_parity_all_golden_cases() {
-    let state = match init_test_app_state() {
+    let state = match init_parity_app_state() {
         Some(s) => s,
         None => return,
     };
@@ -86,6 +111,12 @@ async fn test_e2e_parity_all_golden_cases() {
         Some(f) => f,
         None => return,
     };
+
+    assert_eq!(
+        fixtures["generated_with"],
+        format!("models/{PARITY_MODEL_NAME}/model.onnx"),
+        "フィクスチャの生成元が、照合に使うモデルと一致しません。"
+    );
 
     let cases = fixtures["cases"]
         .as_array()
@@ -334,7 +365,7 @@ async fn test_e2e_scenario_ec_hardware_defect_details() {
 /// 実務再現シナリオ B (決済インシデント E-403) の詳細結合検証。
 #[tokio::test]
 async fn test_e2e_scenario_payment_incident_e403_details() {
-    let state = match init_test_app_state() {
+    let state = match init_parity_app_state() {
         Some(s) => s,
         None => return,
     };
@@ -392,7 +423,7 @@ async fn test_e2e_scenario_payment_incident_e403_details() {
 /// 実務再現シナリオ C (不正検知スクリーニング) の詳細結合検証。
 #[tokio::test]
 async fn test_e2e_scenario_fraud_detection_vip_details() {
-    let state = match init_test_app_state() {
+    let state = match init_parity_app_state() {
         Some(s) => s,
         None => return,
     };

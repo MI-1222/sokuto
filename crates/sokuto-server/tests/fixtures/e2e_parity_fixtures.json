@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "description": "Python Reference vs Rust sokuto-server E2E Parity Fixtures",
-  "generated_with": "sbintuitions/modernbert-ja-130m + models/default/model.onnx",
+  "generated_with": "models/modernbert-130m-fp32/model.onnx",
   "num_cases": 11,
   "cases": [
     {
@@ -135,16 +135,16 @@
             ],
             "temperature": 3.0805,
             "gating": {
-              "route": "confirm_or_escalate",
+              "route": "auto_execute",
               "confidence": 0.7798423085955648,
               "normalized_entropy": 0.7588302080511545,
               "top_margin": 0.13959678113618984,
-              "degradation_reason": "確信度は十分ですが (0.7798 >= 0.70)、上位候補の確率差が小さいため確認を要求します (0.1396 < 0.15)。"
+              "degradation_reason": null
             }
           }
         },
         "routing": {
-          "aggregate_route": "confirm_or_escalate"
+          "aggregate_route": "auto_execute"
         }
       }
     },

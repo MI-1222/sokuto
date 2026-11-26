@@ -11,6 +11,7 @@ use serde_json::Value;
 use sokuto_core::schema::{Criteria, Question, QuestionType, SystemOneRequest, SystemOneResponse};
 use sokuto_runtime::hierarchical::mapping::HierarchicalMapping;
 use sokuto_server::create_router;
+use sokuto_server::handlers::MAX_DAG_TIMEOUT_MS;
 use sokuto_server::schema::dag::{
     DagDefinitionDto, DagExecutionStatus, DagNodeDto, DagRequest, DagResponse, NodeConditionDto,
     NodeConditionOpDto,
@@ -18,6 +19,12 @@ use sokuto_server::schema::dag::{
 use tower::ServiceExt;
 
 mod common;
+
+/// タイムアウト自体を検証しないテストで使う、DAG の制限時間。
+///
+/// テストは並列に走り、それぞれがモデルを読み込むため、debug ビルドでは推論が遅くなる。
+/// 短い制限時間では実行環境の負荷で結果が変わるため、サーバーが受け付ける上限を指定する。
+const UNHURRIED_TIMEOUT_MS: u64 = MAX_DAG_TIMEOUT_MS;
 
 #[tokio::test]
 async fn test_dag_endpoint_completed_execution() {
@@ -31,7 +38,8 @@ async fn test_dag_endpoint_completed_execution() {
 
     let app = create_router(state, None);
 
-    // 2 ステップ (推論 -> 推論) の DAG
+    // 2 ステップ (推論 -> 推論) の DAG。
+    // 実行経路をモデルの判定に依存させないため、真偽のどちらでも step2 へ進む。
     let mut nodes = IndexMap::new();
     nodes.insert(
         "step1".to_string(),
@@ -48,7 +56,7 @@ async fn test_dag_endpoint_completed_execution() {
                     field: "answer".to_string(),
                     op: NodeConditionOpDto::Eq,
                     value: Some(Value::Bool(false)),
-                    target_node: "escalate".to_string(),
+                    target_node: "step2".to_string(),
                 },
             ],
             reason: None,
@@ -65,12 +73,6 @@ async fn test_dag_endpoint_completed_execution() {
             reason: None,
         },
     );
-    nodes.insert(
-        "escalate".to_string(),
-        DagNodeDto::Escalate {
-            reason: Some("電化製品以外の注文のためエスカレーション".to_string()),
-        },
-    );
 
     let dag_req = DagRequest {
         state: serde_json::json!(
@@ -78,7 +80,7 @@ async fn test_dag_endpoint_completed_execution() {
         ),
         dag: DagDefinitionDto {
             dag_id: "defect_triage_dag".to_string(),
-            timeout_ms: 500,
+            timeout_ms: UNHURRIED_TIMEOUT_MS,
             entry_node: "step1".to_string(),
             nodes,
         },
@@ -145,7 +147,7 @@ async fn test_dag_endpoint_restores_score_labels_with_prefixes() {
         ),
         dag: DagDefinitionDto {
             dag_id: "score_label_dag".to_string(),
-            timeout_ms: 500,
+            timeout_ms: UNHURRIED_TIMEOUT_MS,
             entry_node: "severity".to_string(),
             nodes,
         },
@@ -236,7 +238,7 @@ async fn test_dag_endpoint_escalated_execution() {
         state: serde_json::json!("昨日購入した商品について質問です。"),
         dag: DagDefinitionDto {
             dag_id: "escalation_test_dag".to_string(),
-            timeout_ms: 500,
+            timeout_ms: UNHURRIED_TIMEOUT_MS,
             entry_node: "entry".to_string(),
             nodes,
         },
@@ -713,8 +715,6 @@ async fn test_systemone_transparent_hierarchical_routing_fallback_on_partial_map
 
 #[tokio::test]
 async fn test_dag_endpoint_timeout_clamped_to_max() {
-    use sokuto_server::handlers::MAX_DAG_TIMEOUT_MS;
-
     let state = match common::init_benchmark_app_state(32, 2) {
         Some(s) => s,
         None => {
@@ -898,7 +898,7 @@ async fn test_dag_endpoint_sanitizes_op_markers() {
         state: serde_json::json!("ノートパソコン [OP] の注文です。"),
         dag: DagDefinitionDto {
             dag_id: "op_marker_dag".to_string(),
-            timeout_ms: 500,
+            timeout_ms: UNHURRIED_TIMEOUT_MS,
             entry_node: "step1".to_string(),
             nodes,
         },

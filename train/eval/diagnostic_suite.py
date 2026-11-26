@@ -32,6 +32,8 @@ Choice、Score、Noul、OOD の各評価モジュールを順に呼び、最後�
 - 基準時刻の設定 (`--reference-time`、`--no-attach-reference-time`、同じ内容の環境変数) は、`--model-dir` で
   起動するサーバーに引数として渡し、`suite.json` の `reference_time_settings` に記録する。
   `--base-url` のサーバーの設定は分からないため、記録は null となる。
+- Banking77-ja の受け皿の意図は、既定で除く。`--include-catch-all` を指定すると、
+  Choice と OOD の評価に同じ引数を渡して含め、`suite.json` の `include_catch_all` に記録する。
 """
 
 from __future__ import annotations
@@ -47,12 +49,16 @@ import sys
 import time
 import traceback
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from eval.choice_diagnostic import CONDITIONS
+from eval.choice_diagnostic import (
+    CONDITIONS,
+    INCLUDE_CATCH_ALL_OPTION,
+    add_include_catch_all_argument,
+)
 from eval.metrics import load_records
 from eval.suite_metrics import (
     DriftRow,
@@ -69,6 +75,14 @@ from eval.suite_metrics import (
 
 CHOICE_MODULE = "eval.choice_diagnostic"
 """Choice の診断用評価のモジュール名。"""
+
+BANKING77_MODULES: tuple[str, ...] = (
+    CHOICE_MODULE,
+    "eval.ood_near",
+    "eval.ood_mid",
+    "eval.ood_far",
+)
+"""Banking77-ja の発話と候補を使う評価モジュール。受け皿の意図の指定を渡す対象。"""
 
 COUNTERFACTUAL_STEP = "counterfactual"
 """対照セットの評価の名前。"""
@@ -228,7 +242,9 @@ StepRunner = Callable[[SuiteStep, Path], None]
 """評価 1 つを実行する関数。出力先のディレクトリ (一式の出力先) を受け取り、失敗時は例外を送出する。"""
 
 
-def build_steps(inputs: SuiteInputs) -> list[SuiteStep]:
+def build_steps(
+    inputs: SuiteInputs, *, include_catch_all: bool = False
+) -> list[SuiteStep]:
     """一式の評価を、実行する順に並べる。
 
     順序は Choice (条件、識別子の書き方、候補数、順序の入れ替え)、Score、Noul、OOD、対照セットである。
@@ -237,6 +253,8 @@ def build_steps(inputs: SuiteInputs) -> list[SuiteStep]:
 
     Args:
         inputs (SuiteInputs): 外部データのパス。
+        include_catch_all (bool): 受け皿の意図を含めて測るかどうか。`True` の場合、
+            `BANKING77_MODULES` の評価の引数に `INCLUDE_CATCH_ALL_OPTION` を足す。
 
     Returns:
         list[SuiteStep]: 評価の並び。
@@ -318,13 +336,21 @@ def build_steps(inputs: SuiteInputs) -> list[SuiteStep]:
             required_inputs=("massive", "jsquad"),
         ),
     ]
-    return [
+    steps = [
         *choice,
         *permutations,
         *score,
         *noul,
         *ood,
         SuiteStep(COUNTERFACTUAL_STEP, None),
+    ]
+    if not include_catch_all:
+        return steps
+    return [
+        replace(step, args=(*step.args, INCLUDE_CATCH_ALL_OPTION))
+        if step.module in BANKING77_MODULES
+        else step
+        for step in steps
     ]
 
 
@@ -877,6 +903,7 @@ class SuiteManifest:
         reference_time_settings (ReferenceTimeSettings | None): 起動したサーバーの基準時刻の設定。
             起動済みのサーバーを使った場合は、設定が分からないため None。
         inputs (dict[str, str | None]): 外部データのパス。
+        include_catch_all (bool): Banking77-ja の受け皿の意図を含めて測ったか。
         steps (list[dict[str, Any]]): 評価ごとの結果 (`StepResult`)。
         derived (str | None): 派生指標の書き出しの結果。
         previous_runs (list[dict[str, Any]]): `--resume` より前の実行の記録 (古い順)。
@@ -894,6 +921,7 @@ class SuiteManifest:
     model_sha256: str | None = None
     server_command: list[str] | None = None
     reference_time_settings: ReferenceTimeSettings | None = None
+    include_catch_all: bool = False
     steps: list[dict[str, Any]] = field(default_factory=list)
     derived: str | None = None
     previous_runs: list[dict[str, Any]] = field(default_factory=list)
@@ -958,6 +986,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help="JSTS dev の行の JSONL。省略すると Hugging Face から取得する。",
     )
+    add_include_catch_all_argument(run)
     run.add_argument("--steps", nargs="+", default=None, help="実行する評価の名前。")
     run.add_argument("--skip-steps", nargs="+", default=None, help="除く評価の名前。")
     run.add_argument(
@@ -1016,7 +1045,11 @@ def _run_suite(args: argparse.Namespace, argv: list[str]) -> None:
     """`run` サブコマンドの本体。"""
     inputs = SuiteInputs(massive=args.massive, jsquad=args.jsquad, jsts=args.jsts)
     try:
-        steps = select_steps(build_steps(inputs), args.steps, args.skip_steps)
+        steps = select_steps(
+            build_steps(inputs, include_catch_all=args.include_catch_all),
+            args.steps,
+            args.skip_steps,
+        )
     except ValueError as error:
         raise SystemExit(str(error)) from error
     problems = missing_inputs(steps, inputs)
@@ -1074,6 +1107,7 @@ def _run_suite(args: argparse.Namespace, argv: list[str]) -> None:
                 "jsquad": _optional_path(inputs.jsquad),
                 "jsts": _optional_path(inputs.jsts),
             },
+            include_catch_all=args.include_catch_all,
         )
         manifest.previous_runs = _previous_runs(output_dir) if args.resume else []
         manifest.git_commit, manifest.git_dirty = _git_state()

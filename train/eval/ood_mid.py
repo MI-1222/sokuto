@@ -1,6 +1,6 @@
 """Mid-OOD の評価セット (MASSIVE ja-JP の未知意図と、ドメイン違いの発話) のモジュール。
 
-MASSIVE ja-JP (音声アシスタントへの依頼、60 意図) と Banking77-ja (銀行の問い合わせ、77 意図) から、
+MASSIVE ja-JP (音声アシスタントへの依頼、60 意図) と Banking77-ja (銀行の問い合わせ、76 意図) から、
 正解が候補に無い Choice の質問 (OOD) と、正解が候補に有る質問 (ID) を作り、
 自由エネルギーなどのスコアで、両者をどれだけ見分けられるかを測る。
 語彙は共通でないが、どちらも「短い日本語の発話を意図に分ける」同じ形の課題であり、
@@ -14,6 +14,9 @@ MASSIVE ja-JP (音声アシスタントへの依頼、60 意図) と Banking77-j
       Banking77 の発話は OOD (どの候補も正解ではない)。
     - `massive_in_banking`: `banking_in_massive` の逆。候補を Banking77 の意図から選ぶ。
       Banking77 の発話が ID、MASSIVE の発話が OOD になる。
+
+Banking77-ja の受け皿の意図は、既定で発話と候補の両方から除く (`eval.choice_diagnostic` を参照)。
+`--include-catch-all` を指定すると 77 意図になる。
 
 質問文は、発話の出所ではなく、候補群のドメインに合わせる。
 集計は `eval.ood_near.summarize_near_ood` と共通で、指標の定義も同じである。
@@ -49,6 +52,7 @@ from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.choice_diagnostic import (
     DEFAULT_NUM_CANDIDATES,
     DEFAULT_SAMPLES_PATH,
+    add_include_catch_all_argument,
     load_samples,
 )
 from eval.choice_diagnostic import (
@@ -398,6 +402,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="MASSIVE ja-JP の test の parquet (`AmazonScience/massive` の `refs/convert/parquet`)。",
     )
     parser.add_argument("--banking-samples", type=Path, default=DEFAULT_SAMPLES_PATH)
+    add_include_catch_all_argument(parser)
     parser.add_argument(
         "--samples-per-intent", type=int, default=DEFAULT_SAMPLES_PER_INTENT
     )
@@ -431,7 +436,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     massive_samples, massive_descriptions = load_massive_samples(
         args.massive, args.samples_per_intent
     )
-    banking_samples, banking_descriptions = load_samples(args.banking_samples)
+    banking_samples, banking_descriptions = load_samples(
+        args.banking_samples, include_catch_all=args.include_catch_all
+    )
     query = http_query_fn(args.base_url, args.timeout)
     items, records, summaries = run_mid_ood(
         query,

@@ -458,3 +458,77 @@ def test_instructions_follow_candidate_domain() -> None:
     assert len(banking) == len(massive) == 1
     assert banking == clinc_banking == symbols
     assert banking != massive
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"), [([], False), (["--include-catch-all"], True)]
+)
+def test_main_includes_catch_all_intent_only_when_requested(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    options: list[str],
+    expected: bool,
+) -> None:
+    """`--include-catch-all` の指定がある場合だけ、受け皿の意図の発話と候補が加わることの確認。"""
+    descriptions = {**BANKING_DESCRIPTIONS, "other_or_unsupported": "その他。"}
+    samples = [
+        *BANKING_SAMPLES,
+        {"sample_id": "other", "state": "その他。", "target": "other_or_unsupported"},
+    ]
+    banking_path = tmp_path / "banking.jsonl"
+    banking_path.write_text(
+        "".join(
+            json.dumps(
+                {**sample, "intent_description": descriptions[sample["target"]]},
+                ensure_ascii=False,
+            )
+            + "\n"
+            for sample in samples
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ood_far, "http_query_fn", lambda *_: fake_query)
+    output_dir = tmp_path / "out"
+    ood_far.main(
+        [
+            "--scenarios", "clinc_in_banking",
+            "--seeds", "0",
+            "--banking-samples", str(banking_path),
+            "--num-candidates", "5",
+            "--output-dir", str(output_dir),
+            *options,
+        ]
+    )  # fmt: skip
+    lines = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
+    items = [json.loads(line) for line in lines]
+    candidates = [set(item["question"]["criteria"]) for item in items]
+    assert any("other_or_unsupported" in c for c in candidates) is expected
+    # ID の項目は、Banking77-ja の発話 1 件につき 1 件になる。
+    in_dist = sum(not item["meta"]["is_ood"] for item in items)
+    assert in_dist == len(BANKING_SAMPLES) + int(expected)
+
+
+def test_bundled_banking77_far_ood_items_exclude_catch_all_intent() -> None:
+    """同梱の Banking77-ja を使う Far-OOD の候補と本来の意図に、受け皿の意図が入らないことの確認。
+
+    記号の識別子を使うシナリオは識別子に意図名が現れないため、説明文でも確かめる。
+    """
+    from eval.choice_diagnostic import DEFAULT_SAMPLES_PATH, load_samples
+
+    _, all_descriptions = load_samples(DEFAULT_SAMPLES_PATH, include_catch_all=True)
+    catch_all_description = all_descriptions["other_or_unsupported"]
+    banking_samples, banking = load_samples(DEFAULT_SAMPLES_PATH)
+    for scenario in ("jsquad_in_banking", "jsquad_in_symbols", "clinc_in_banking"):
+        for item in build_far_ood_items(
+            JSQUAD_SAMPLES,
+            [],
+            {},
+            banking_samples,
+            banking,
+            scenario,
+            clinc_samples=CLINC_SAMPLES,
+        ):
+            criteria = item.question["criteria"]
+            assert "other_or_unsupported" not in criteria, item.item_id
+            assert catch_all_description not in criteria.values(), item.item_id
+            assert item.meta["target"] != "other_or_unsupported", item.item_id

@@ -547,7 +547,7 @@ def test_parse_args_accepts_key_styles() -> None:
 
 
 def test_banking77_benchmark_builds_all_five_key_styles() -> None:
-    """実データの Banking77-ja 154 発話から 5 種類の並列キーセットで全質問が作れることの確認。"""
+    """実データの Banking77-ja 152 発話から 5 種類の並列キーセットで全質問が作れることの確認。"""
     benchmark_path = (
         Path(__file__).resolve().parent.parent
         / "data"
@@ -1594,3 +1594,91 @@ def test_main_applies_blank_style_to_saved_and_sent_questions(
         assert row["meta"].get("blank_style") == recorded_style
         criteria = row["question"]["criteria"]
         assert criteria == {key: render(key) for key in criteria}
+
+
+# --- 受け皿の意図の除外 ---
+
+
+def _write_samples_with_catch_all(path: Path) -> None:
+    """通常の意図 12 件と受け皿の意図を、1 発話ずつ持つ疑似の発話の JSONL を書き出す。"""
+    intents = [*list(BANKING77_INTENTS)[:12], "other_or_unsupported"]
+    rows = [
+        {
+            "sample_id": f"s{i}",
+            "state": f"発話 {i}。",
+            "target": intent,
+            "intent_description": f"説明文 {i}。",
+        }
+        for i, intent in enumerate(intents)
+    ]
+    path.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_load_samples_excludes_catch_all_intent_by_default(tmp_path: Path) -> None:
+    """既定では、受け皿の意図の発話と説明文を読み込まないことの確認。"""
+    path = tmp_path / "samples.jsonl"
+    _write_samples_with_catch_all(path)
+    samples, descriptions = load_samples(path)
+    assert [s["sample_id"] for s in samples] == [f"s{i}" for i in range(12)]
+    assert list(descriptions) == list(BANKING77_INTENTS)[:12]
+
+
+def test_load_samples_keeps_catch_all_intent_when_requested(tmp_path: Path) -> None:
+    """指定がある場合は、受け皿の意図も読み込むことの確認。"""
+    path = tmp_path / "samples.jsonl"
+    _write_samples_with_catch_all(path)
+    samples, descriptions = load_samples(path, include_catch_all=True)
+    assert len(samples) == len(descriptions) == 13
+    assert samples[-1]["target"] == "other_or_unsupported"
+
+
+@pytest.mark.parametrize(
+    ("include_catch_all", "num_samples", "num_intents"),
+    [(False, 152, 76), (True, 154, 77)],
+)
+def test_load_samples_counts_of_bundled_banking77(
+    include_catch_all: bool, num_samples: int, num_intents: int
+) -> None:
+    """同梱の Banking77-ja の発話数と意図数が、指定の有無で決まることの確認。"""
+    samples, descriptions = load_samples(
+        BANKING77_PATH, include_catch_all=include_catch_all
+    )
+    assert (len(samples), len(descriptions)) == (num_samples, num_intents)
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"), [([], False), (["--include-catch-all"], True)]
+)
+@pytest.mark.parametrize("mode", [[], ["--permutations", "1"]])
+def test_main_includes_catch_all_intent_only_when_requested(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    options: list[str],
+    expected: bool,
+    mode: list[str],
+) -> None:
+    """`--include-catch-all` の指定がある場合だけ、受け皿の意図の発話と候補が加わることの確認。"""
+    samples_path = tmp_path / "samples.jsonl"
+    _write_samples_with_catch_all(samples_path)
+    monkeypatch.setattr(choice_diagnostic, "http_query_fn", lambda *_: make_server())
+    output_dir = tmp_path / "out"
+    choice_diagnostic.main(
+        [
+            "--samples", str(samples_path),
+            "--seeds", "0",
+            "--conditions", "full",
+            "--output-dir", str(output_dir),
+            *mode,
+            *options,
+        ]
+    )  # fmt: skip
+    lines = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
+    items = [json.loads(line) for line in lines]
+    candidates = [set(item["question"]["criteria"]) for item in items]
+    assert any("other_or_unsupported" in c for c in candidates) is expected
+    # 順序の入れ替えを測る場合は、1 発話につき元の並びと入れ替えた並びの 2 件になる。
+    assert len(items) == (12 + int(expected)) * (2 if mode else 1)
+    assert any(item["meta"]["sample_id"] == "s12" for item in items) is expected

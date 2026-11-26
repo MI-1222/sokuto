@@ -1715,3 +1715,63 @@ def test_managed_server_passes_settings_to_process(
         REFERENCE_TIME,
         "--no-attach-reference-time",
     ]
+
+
+# --- 受け皿の意図の指定 ---
+
+CATCH_ALL_MODULES = {
+    "eval.choice_diagnostic",
+    "eval.ood_near",
+    "eval.ood_mid",
+    "eval.ood_far",
+}
+
+
+def test_build_steps_adds_catch_all_option_only_to_banking77_modules() -> None:
+    """指定がある場合、Banking77-ja の候補を使う評価の引数だけに `--include-catch-all` が加わることの確認。"""
+    inputs = SuiteInputs(massive=Path("m.parquet"), jsquad=Path("j.json"))
+    default = build_steps(inputs)
+    included = build_steps(inputs, include_catch_all=True)
+    assert [step.name for step in included] == [step.name for step in default]
+    for before, after in zip(default, included, strict=True):
+        assert "--include-catch-all" not in before.args
+        extra = ("--include-catch-all",) if before.module in CATCH_ALL_MODULES else ()
+        assert after.args == (*before.args, *extra), before.name
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"), [([], False), (["--include-catch-all"], True)]
+)
+def test_main_run_passes_and_records_catch_all_option(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    options: list[str],
+    expected: bool,
+) -> None:
+    """指定の有無が評価の引数に渡り、`suite.json` に記録されることの確認。"""
+    received: list[SuiteStep] = []
+    monkeypatch.setattr(
+        diagnostic_suite,
+        "make_step_runner",
+        lambda base_url, timeout_sec: lambda step, out: received.append(step),
+    )
+    output_dir = tmp_path / "out"
+    main(
+        [
+            "run",
+            "--base-url",
+            "http://127.0.0.1:1",
+            "--output-dir",
+            str(output_dir),
+            "--steps",
+            "choice_conditions",
+            "noul_question",
+            *options,
+        ]
+    )
+    assert [("--include-catch-all" in step.args) for step in received] == [
+        expected,
+        False,
+    ]
+    manifest = json.loads((output_dir / "suite.json").read_text(encoding="utf-8"))
+    assert manifest["include_catch_all"] is expected

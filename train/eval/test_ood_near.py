@@ -59,7 +59,7 @@ def test_split_intents_rejects_out_of_range_known_count(num_known: int) -> None:
 
 
 def test_default_known_count_matches_banking77_split() -> None:
-    """既知の既定が 50 であることの確認 (Banking77 の 77 意図を 50 と 27 に分ける)。"""
+    """既知の既定が 50 であることの確認 (受け皿を除く Banking77 の 76 意図を 50 と 26 に分ける)。"""
     assert DEFAULT_NUM_KNOWN_INTENTS == 50
 
 
@@ -450,13 +450,71 @@ def test_main_writes_items_records_and_summary(
     assert payload["drop_gold"]["count_ood"] == len(SAMPLES)
 
 
-def test_bundled_banking77_samples_cover_77_intents() -> None:
-    """同梱の Banking77-ja で、既定の分割が 50 と 27 の意図になることの確認。"""
+def test_bundled_banking77_ood_items_exclude_catch_all_intent() -> None:
+    """同梱の Banking77-ja で作る Near-OOD の候補と本来の意図に、受け皿の意図が入らないことの確認。"""
     from eval.choice_diagnostic import DEFAULT_SAMPLES_PATH, load_samples
 
     samples, descriptions = load_samples(DEFAULT_SAMPLES_PATH)
-    assert len(descriptions) == 77
+    for scenario in SCENARIOS:
+        for item in build_near_ood_items(samples, descriptions, scenario):
+            assert "other_or_unsupported" not in criteria_of(item), item.item_id
+            assert item.meta["target"] != "other_or_unsupported", item.item_id
+
+
+def test_bundled_banking77_samples_cover_76_intents() -> None:
+    """同梱の Banking77-ja で、既定の分割が 50 と 26 の意図になることの確認。"""
+    from eval.choice_diagnostic import DEFAULT_SAMPLES_PATH, load_samples
+
+    samples, descriptions = load_samples(DEFAULT_SAMPLES_PATH)
+    assert len(descriptions) == 76
     known, unknown = split_intents(list(descriptions), seed=0)
-    assert (len(known), len(unknown)) == (50, 27)
+    assert (len(known), len(unknown)) == (50, 26)
     items = build_near_ood_items(samples, descriptions, "split", seeds=[0])
     assert len(items) == len(samples)
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"), [([], False), (["--include-catch-all"], True)]
+)
+def test_main_includes_catch_all_intent_only_when_requested(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    options: list[str],
+    expected: bool,
+) -> None:
+    """`--include-catch-all` の指定がある場合だけ、受け皿の意図が候補に入ることの確認。"""
+    descriptions = {**DESCRIPTIONS, "other_or_unsupported": "その他。"}
+    samples = [
+        *SAMPLES,
+        {"sample_id": "other", "state": "その他。", "target": "other_or_unsupported"},
+    ]
+    samples_path = tmp_path / "samples.jsonl"
+    samples_path.write_text(
+        "".join(
+            json.dumps(
+                {**sample, "intent_description": descriptions[sample["target"]]},
+                ensure_ascii=False,
+            )
+            + "\n"
+            for sample in samples
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ood_near, "http_query_fn", lambda *_: fake_query)
+    output_dir = tmp_path / "out"
+    ood_near.main(
+        [
+            "--samples", str(samples_path),
+            "--seeds", "0",
+            "--num-known", "12",
+            "--output-dir", str(output_dir),
+            *options,
+        ]
+    )  # fmt: skip
+    lines = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
+    items = [json.loads(line) for line in lines]
+    assert (
+        any("other_or_unsupported" in item["question"]["criteria"] for item in items)
+        is expected
+    )
+    assert len(items) == (len(SAMPLES) + int(expected)) * 3

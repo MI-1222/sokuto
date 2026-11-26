@@ -22,6 +22,9 @@ CLINC150 は英語のデータで、日本語訳が配布されていない。�
 金融と時刻、天気など業務の候補群と話題が重なるものを除いて 100 件を選び、日本語に訳して
 `eval/ood_sets/clinc150_oos_ja.json` に収めた (原文を `english` に併記)。原典は CC BY 3.0 で、帰属表示が要る。
 
+Banking77-ja の受け皿の意図は、既定で発話と候補の両方から除く (`eval.choice_diagnostic` を参照)。
+`--include-catch-all` を指定すると含める。
+
 質問文は、候補群のドメインに合わせる。
 集計は `eval.ood_near.summarize_near_ood` と共通で、指標の定義も同じである。
 合否の基準は置かず、値の記録にとどめる。
@@ -52,6 +55,7 @@ from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.choice_diagnostic import (
     DEFAULT_NUM_CANDIDATES,
     DEFAULT_SAMPLES_PATH,
+    add_include_catch_all_argument,
     load_samples,
 )
 from eval.choice_diagnostic import (
@@ -417,6 +421,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="CLINC150 の範囲外の発話の日本語訳 (JSON)。`clinc_in_*` を測るときに読む。",
     )
     parser.add_argument("--banking-samples", type=Path, default=DEFAULT_SAMPLES_PATH)
+    add_include_catch_all_argument(parser)
     parser.add_argument(
         "--samples-per-intent", type=int, default=DEFAULT_SAMPLES_PER_INTENT
     )
@@ -475,7 +480,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     if all(name.endswith("_in_massive") for name in args.scenarios):
         banking_samples, banking_descriptions = [], {}
     else:
-        banking_samples, banking_descriptions = load_samples(args.banking_samples)
+        banking_samples, banking_descriptions = load_samples(
+            args.banking_samples, include_catch_all=args.include_catch_all
+        )
     query = http_query_fn(args.base_url, args.timeout)
     items, records, summaries = run_far_ood(
         query,

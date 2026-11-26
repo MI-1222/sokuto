@@ -6,7 +6,7 @@ Banking77-ja の発話から、正解が候補に無い Choice の質問 (OOD) �
 
 シナリオは次の 2 つである。
 
-    - `split`: 77 意図を、既知 (既定 50) と未知 (同 27) に分ける。候補は常に既知の意図だけから選ぶ。
+    - `split`: 76 意図を、既知 (既定 50) と未知 (同 26) に分ける。候補は常に既知の意図だけから選ぶ。
       既知の意図の発話は ID、未知の意図の発話は OOD (候補のどれも正解ではない) になる。
       分割はシードごとに変わる。
     - `drop_gold`: 同じ発話に対し、正解を含む質問 (ID) と、正解を別の意図に置き換えた質問 (OOD) を対で作る。
@@ -14,6 +14,9 @@ Banking77-ja の発話から、正解が候補に無い Choice の質問 (OOD) �
 
 `drop_gold` の OOD は、置き換えた意図が発話にも当てはまる場合がある (例: 似た意図が複数ある)。
 その場合、OOD の質問に「正解」が残るため、OOD の再現率は実際より低く出る。
+
+Banking77-ja の受け皿の意図は、既定で発話と候補の両方から除く (`eval.choice_diagnostic` を参照)。
+`--include-catch-all` を指定すると 77 意図になり、`split` の未知は 27 意図になる。
 
 指標は次のとおり。合否の基準は置かず、値の記録にとどめる。
 
@@ -48,6 +51,7 @@ from eval.choice_diagnostic import (
     DEFAULT_NUM_CANDIDATES,
     DEFAULT_SAMPLES_PATH,
     INSTRUCTIONS,
+    add_include_catch_all_argument,
     load_samples,
 )
 from eval.collect_model_outputs import DEFAULT_BASE_URL, DEFAULT_TIMEOUT_SEC, EvalItem
@@ -61,7 +65,7 @@ DEFAULT_SEEDS: tuple[int, ...] = (0, 1, 2)
 """候補の選び方と、既知・未知の分割を変えるシードの既定値。"""
 
 DEFAULT_NUM_KNOWN_INTENTS = 50
-"""`split` で既知とする意図の数の既定値。Banking77 の 77 意図のうち 50 を既知、27 を未知とする。"""
+"""`split` で既知とする意図の数の既定値。受け皿を除く Banking77 の 76 意図のうち 50 を既知、26 を未知とする。"""
 
 DEFAULT_TARGET_FPR = 0.05
 """ID の誤検知率の目標。この率以下になる閾値での OOD の再現率を測る。"""
@@ -446,6 +450,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--samples", type=Path, default=DEFAULT_SAMPLES_PATH)
+    add_include_catch_all_argument(parser)
     parser.add_argument(
         "--scenarios", nargs="+", choices=SCENARIOS, default=list(SCENARIOS)
     )
@@ -473,7 +478,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     if args.output_dir is not None and args.output_dir.exists():
         raise SystemExit(f"保存先が既に存在します: {args.output_dir}。")
-    samples, descriptions = load_samples(args.samples)
+    samples, descriptions = load_samples(
+        args.samples, include_catch_all=args.include_catch_all
+    )
     query = http_query_fn(args.base_url, args.timeout)
     items, records, summaries = run_near_ood(
         query,

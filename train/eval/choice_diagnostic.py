@@ -13,6 +13,12 @@ Banking77-ja の発話から、正解 1 件と不正解の候補を混ぜた Cho
 
 候補と空欄の選び方は、発話の添字とシードから決まる。
 同じ発話とシードでは、条件が違っても候補の集合が同じになる。
+
+受け皿の意図 (`CATCH_ALL_INTENT`) は、既定で発話と候補の両方から除く。説明文が「上記のいずれにも該当しないその他の問い合わせ」で、
+どの発話にも当てはまりうるため、不正解の候補に入ると正解率と較正が、OOD の評価に入ると検出の指標が歪む。
+受け皿を含めていた過去の記録を再現する場合は、`--include-catch-all` を指定する。
+同じ指定は、発話の読み込みを共有する OOD の評価 (`eval.ood_near`、`eval.ood_mid`、`eval.ood_far`) にもある。
+
 `half` の集計は、正解の説明文が空だった質問と、有った質問に分ける。
 空欄の候補は選ばれにくく、分けないと偏りが平均に埋もれるためである。
 
@@ -93,6 +99,12 @@ DEFAULT_SAMPLES_PATH = Path("data/benchmarks/banking77_ja_test.jsonl")
 INSTRUCTIONS = "顧客の問い合わせの意図を分類してください。"
 """全条件で共通の質問文。"""
 
+CATCH_ALL_INTENT = "other_or_unsupported"
+"""Banking77-ja の受け皿の意図。他のどの意図にも該当しない問い合わせを表し、既定で評価から除く。"""
+
+INCLUDE_CATCH_ALL_OPTION = "--include-catch-all"
+"""受け皿の意図を評価に含めるコマンドライン引数の名前。"""
+
 SYMBOLS: tuple[str, ...] = (*string.ascii_uppercase, *(f"A{c}" for c in "ABCDEF"))
 """記号の識別子 (`A` から `Z`、続けて `AA` から `AF` の 32 個)。候補の並びの先頭から順に割り当てる。"""
 
@@ -161,18 +173,21 @@ class ConditionSummary:
     accuracy_gold_filled: float | None = None
 
 
-def load_samples(path: Path) -> tuple[list[dict[str, Any]], dict[str, str]]:
+def load_samples(
+    path: Path, *, include_catch_all: bool = False
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Banking77-ja の JSONL を読み込む。
 
     Args:
         path (Path): 発話の JSONL。各行に `sample_id`、`state`、`target`、`intent_description` を持つ。
+        include_catch_all (bool): `True` の場合、受け皿の意図 (`CATCH_ALL_INTENT`) の発話と説明文も読み込む。
 
     Returns:
         tuple[list[dict[str, Any]], dict[str, str]]: 発話の一覧と、意図名から説明文への対応。
             対応は、各意図の最初の行の説明文を採る。
 
     Raises:
-        ValueError: 必須項目が無い行がある場合。
+        ValueError: 必須項目が無い行がある場合。読み込まない受け皿の行も検査する。
     """
     samples: list[dict[str, Any]] = []
     descriptions: dict[str, str] = {}
@@ -190,9 +205,26 @@ def load_samples(path: Path) -> tuple[list[dict[str, Any]], dict[str, str]]:
                 raise ValueError(
                     f"{line_number} 行目に必須項目がありません: {missing}。"
                 )
+            if raw["target"] == CATCH_ALL_INTENT and not include_catch_all:
+                continue
             samples.append(raw)
             descriptions.setdefault(raw["target"], raw["intent_description"])
     return samples, descriptions
+
+
+def add_include_catch_all_argument(parser: argparse.ArgumentParser) -> None:
+    """受け皿の意図を評価に含める引数 (`INCLUDE_CATCH_ALL_OPTION`) を追加する。
+
+    値は `include_catch_all` に入り、`load_samples` の同名の引数にそのまま渡す。
+
+    Args:
+        parser (argparse.ArgumentParser): Banking77-ja の発話を読み込む評価の引数解析器。
+    """
+    parser.add_argument(
+        INCLUDE_CATCH_ALL_OPTION,
+        action="store_true",
+        help=f"Banking77-ja の受け皿の意図 ({CATCH_ALL_INTENT}) を、発話と候補に含める。過去の記録の再現用。",
+    )
 
 
 def build_candidates(
@@ -1034,6 +1066,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--samples", type=Path, default=DEFAULT_SAMPLES_PATH)
+    add_include_catch_all_argument(parser)
     parser.add_argument("--seeds", type=int, nargs="+", default=list(DEFAULT_SEEDS))
     parser.add_argument(
         "--conditions", nargs="+", choices=CONDITIONS, default=list(CONDITIONS)
@@ -1097,7 +1130,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     if args.output_dir is not None and args.output_dir.exists():
         raise SystemExit(f"保存先が既に存在します: {args.output_dir}。")
-    samples, descriptions = load_samples(args.samples)
+    samples, descriptions = load_samples(
+        args.samples, include_catch_all=args.include_catch_all
+    )
     query = http_query_fn(args.base_url, args.timeout)
     if args.permutations is not None:
         items, records, permutation_summary = run_permutation_diagnostic(

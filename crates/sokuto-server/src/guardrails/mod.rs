@@ -41,7 +41,9 @@ use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use serde_json::Value;
 use sokuto_core::gating::EscalationContext;
-use sokuto_core::schema::{Answer, Criteria, Question, QuestionType, SystemOneRequest};
+use sokuto_core::schema::{
+    Answer, AnswerPayload, Criteria, Question, QuestionType, SystemOneRequest,
+};
 use sokuto_runtime::dag::schema::{DagDefinition, DagExecutionResult, DagNode};
 
 use crate::error::ServerError;
@@ -237,11 +239,20 @@ impl GuardrailPipeline {
         &self.config
     }
 
+    /// 前処理の基準日時を決める。
+    ///
+    /// 引数 `ref_time`、設定の固定値 (`TemporalConfig::reference_time`)、現在日時の順に採用する。
+    fn resolve_reference_time(&self, ref_time: Option<DateTime<Utc>>) -> DateTime<Utc> {
+        ref_time
+            .or(self.config.temporal.reference_time)
+            .unwrap_or_else(Utc::now)
+    }
+
     /// リクエストを検査および正規化する。
     ///
     /// # 引数
     /// - `req`: 可変推論リクエスト参照。
-    /// - `ref_time`: 基準日時 (省略時は現在日時 `Utc::now()`)。
+    /// - `ref_time`: 基準日時 (省略時は設定の固定値、固定値も無い場合は現在日時)。
     ///
     /// # 戻り値
     /// 成功時は前処理レポートを返却し、物理上限超過時は `ServerError::PayloadTooLarge` を返却する。
@@ -254,7 +265,7 @@ impl GuardrailPipeline {
             return Ok(PreprocessReport::default());
         }
 
-        let now = ref_time.unwrap_or_else(Utc::now);
+        let now = self.resolve_reference_time(ref_time);
         let mut report = PreprocessReport::default();
 
         // 0. 決定論的 Fast-Fail 走査 (Aho-Corasick, <0.1ms)
@@ -287,7 +298,7 @@ impl GuardrailPipeline {
     /// # 引数
     /// - `state`: 可変 State JSON 値参照。
     /// - `dag`: 可変 DAG 定義参照。
-    /// - `ref_time`: 基準日時 (省略時は現在日時 `Utc::now()`)。
+    /// - `ref_time`: 基準日時 (省略時は設定の固定値、固定値も無い場合は現在日時)。
     ///
     /// # 戻り値
     /// 成功時は前処理レポートを返却し、物理上限超過時は `ServerError::PayloadTooLarge`、
@@ -302,7 +313,7 @@ impl GuardrailPipeline {
             return Ok(PreprocessReport::default());
         }
 
-        let now = ref_time.unwrap_or_else(Utc::now);
+        let now = self.resolve_reference_time(ref_time);
         let mut report = PreprocessReport::default();
 
         // 0. ノード総数の検証 (静的検証の n^2 確保と深い再帰を、走査や検証より前に遮断する)
@@ -365,7 +376,7 @@ impl GuardrailPipeline {
             return Ok(PreprocessReport::default());
         }
 
-        let now = ref_time.unwrap_or_else(Utc::now);
+        let now = self.resolve_reference_time(ref_time);
         let mut report = PreprocessReport::default();
 
         // 0. 決定論的 Fast-Fail 走査 (質問側のみ)
@@ -668,6 +679,8 @@ impl GuardrailPipeline {
     ///
     /// 各テキストは縮約・サニタイズ・日時正規化の結果が元と異なる場合のみ置換し、
     /// 変更のない質問では文字列の複製やコンテナの再構築を行わない。
+    /// 正規化で空文字または空白のみになる段階 (`Criteria::List` の要素) は、
+    /// 0 起点の段階の添字に置き換える。
     /// 変更後の各テキストは再走査し、変換によって禁止語が成立した場合は遮断する。
     ///
     /// # エラー
@@ -694,7 +707,7 @@ impl GuardrailPipeline {
         match &mut question.criteria {
             Some(Criteria::Map(map)) => self.normalize_criteria_map(map)?,
             Some(Criteria::List(list)) => {
-                for item in list.iter_mut() {
+                for (index, item) in list.iter_mut().enumerate() {
                     let redacted = self.redact_text(item);
                     let compacted = map_cow(redacted, |t| compact_text(t, &self.config.compactor));
                     let sanitized =
@@ -702,13 +715,17 @@ impl GuardrailPipeline {
                     if let Cow::Owned(text) = self.verify_transformed(sanitized)? {
                         *item = text;
                     }
+                    // 読み込み時と同じく、空の段階は添字を説明文にする。
+                    if item.trim().is_empty() {
+                        *item = index.to_string();
+                    }
                 }
             }
             None => {}
         }
 
         // Score 型 Criteria の数字・記号プレフィックス自動サニタイズ (プロンプト用)
-        // 重複発生時は自動的に元リストへロールバックされる。
+        // 剥離で段階が区別できなくなる場合は、自動的に元リストへロールバックされる。
         if question.question_type == QuestionType::Score
             && self.config.sanitizer.sanitize_score_prefixes
             && let Some(criteria) = &mut question.criteria
@@ -791,8 +808,9 @@ impl GuardrailPipeline {
     ///
     /// # 処理内容
     /// 1. **二峰性 (バイモーダル) 分布検出**: Score 型の回答において意見二極化を検知した場合、Gating を `ConfirmOrEscalate` へ強制降格する。
-    /// 2. **Score 型レスポンスキーの非破壊復元**: 前処理サニタイズで剥離されたプレフィックスを持つ元のラベル名に `probabilities` のマップキーを復元し、クライアント API 破壊を防止する。
-    ///    あわせて `gating.escalation` の `top_candidates[].candidate` と `prompt_template` 内の候補ラベルも同じ対応で復元し、`probabilities` のキーとの不整合を防ぐ。
+    /// 2. **Score 型の段階ラベルの非破壊復元**: 前処理サニタイズで書き換えた `legend` の説明文を、クライアントが送信した元のラベルへ復元する。
+    ///    あわせて `gating.escalation` の `prompt_template` 内の候補ラベルも同じ対応で復元し、`legend` との不整合を防ぐ。
+    ///    Score プレフィックスのサニタイズが無効な場合は、説明文が段階の添字になっている段階だけを復元する。
     pub fn post_process(
         &self,
         answers: &mut IndexMap<String, Answer>,
@@ -805,27 +823,38 @@ impl GuardrailPipeline {
         // 1. 二峰性 (バイモーダル) 分布検出と Gating 降格
         verify_and_adjust_bimodal(answers, original_questions, &self.bimodal_detector);
 
-        // 2. Score 型レスポンスキーの復元
-        if self.config.sanitizer.sanitize_score_prefixes {
-            for (qid, answer) in answers.iter_mut() {
-                if let Some(orig_q) = original_questions.get(qid) {
-                    restore_score_labels(answer, orig_q);
-                }
+        // 2. Score 型の段階ラベルの復元
+        let scope = self.score_label_restore_scope();
+        for (qid, answer) in answers.iter_mut() {
+            if let Some(orig_q) = original_questions.get(qid) {
+                restore_score_labels(answer, orig_q, scope);
             }
         }
     }
 
-    /// 前処理で Score 型 Criteria のプレフィックスが剥離されうる質問を、前処理の前に退避する。
+    /// 後処理で元のラベルへ復元する Score の段階の範囲を返す。
+    ///
+    /// 空の段階を添字で補う処理は、Score プレフィックスのサニタイズの設定によらず働くため、
+    /// サニタイズが無効でも、補った段階は復元する。
+    fn score_label_restore_scope(&self) -> ScoreRestoreScope {
+        if self.config.sanitizer.sanitize_score_prefixes {
+            ScoreRestoreScope::AllLevels
+        } else {
+            ScoreRestoreScope::IndexLevels
+        }
+    }
+
+    /// 前処理で Score 型 Criteria の段階が書き換わりうる質問を、前処理の前に退避する。
     ///
     /// `process_dag` はノードの質問をインプレースで書き換えるため、実行後のラベル復元
     /// (`restore_dag_score_labels`) に必要な元の質問を、`process_dag` の呼び出し前に取得する。
-    /// ガードレールまたは Score プレフィックスのサニタイズが無効な場合は、復元が不要なため空を返す。
+    /// ガードレールが無効な場合は、復元が不要なため空を返す。
     /// 復元の対象は `Criteria::List` を持つ Score 型の `Inference` ノードに限り、それ以外は複製しない。
     ///
     /// # 戻り値
     /// ノード ID から元の質問への対応表。
     pub fn snapshot_score_questions(&self, dag: &DagDefinition) -> IndexMap<String, Question> {
-        if !self.config.enabled || !self.config.sanitizer.sanitize_score_prefixes {
+        if !self.config.enabled {
             return IndexMap::new();
         }
 
@@ -867,11 +896,12 @@ impl GuardrailPipeline {
             .and_then(|gating| gating.escalation.as_ref())
             .and_then(|escalation| escalation.prompt_template.clone());
 
+        let scope = self.score_label_restore_scope();
         for (node_id, step) in result.steps.iter_mut() {
             if let (Some(answer), Some(orig_q)) =
                 (step.answer.as_mut(), original_questions.get(node_id))
             {
-                restore_score_labels(answer, orig_q);
+                restore_score_labels(answer, orig_q, scope);
             }
         }
 
@@ -906,12 +936,24 @@ impl GuardrailPipeline {
     }
 }
 
+/// 元のラベルへ復元する Score の段階の範囲。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScoreRestoreScope {
+    /// 全段階。
+    AllLevels,
+    /// 説明文が段階の添字になっている段階のみ。
+    IndexLevels,
+}
+
 /// 単一の Score 型回答について、サニタイズ後のラベルを元のラベルへ復元する。
 ///
-/// `probabilities` のキーに加え、`gating.escalation` の候補ラベルとプロンプトも復元する。
+/// `legend` の説明文と、`gating.escalation` のプロンプトを復元する。
+/// `probabilities` と `top_candidates` は段階の添字を持つため変更しない。
+/// プロンプトでは、同じサニタイズ後ラベルに違う元ラベルが対応する場合、復元先が定まらないため
+/// 置き換えない。
 /// Score 型以外の質問、`Criteria::List` を持たない質問、および段階数が元のラベル数と
-/// 一致しない回答は変更しない。
-fn restore_score_labels(answer: &mut Answer, orig_q: &Question) {
+/// 一致しない回答は変更しない。`scope` の範囲外の段階は、現在のラベルのままにする。
+fn restore_score_labels(answer: &mut Answer, orig_q: &Question, scope: ScoreRestoreScope) {
     if orig_q.question_type != QuestionType::Score {
         return;
     }
@@ -920,61 +962,65 @@ fn restore_score_labels(answer: &mut Answer, orig_q: &Question) {
         return;
     };
 
-    let Some(probs) = answer.probabilities_mut() else {
+    let AnswerPayload::Score { legend, .. } = &mut answer.payload else {
         return;
     };
 
-    // 段階数が一致している場合、元のラベルキーでマップを再構築する
-    if probs.len() != orig_list.len() {
+    // 段階数が一致し、書き換えられたラベルがある場合に限り、段階の順に元のラベルへ置き換える。
+    if legend.len() != orig_list.len() || legend.values().eq(orig_list) {
         return;
     }
 
-    // 位置対応でサニタイズ後ラベル -> 元ラベルの対応表を作る (キー復元前に取得する)。
-    let label_map: HashMap<String, String> = probs
-        .keys()
-        .zip(orig_list.iter())
-        .filter(|(sanitized, orig)| sanitized.as_str() != orig.as_str())
-        .map(|(sanitized, orig)| (sanitized.clone(), orig.clone()))
-        .collect();
-
-    let mut restored_probs = IndexMap::with_capacity(orig_list.len());
-    for (k, orig_label) in orig_list.iter().enumerate() {
-        if let Some((_, &p)) = probs.get_index(k) {
-            restored_probs.insert(orig_label.clone(), p);
-        }
+    // サニタイズ後ラベルごとの復元先を控える。復元先が一意に定まらない場合は `None`。
+    let mut targets: HashMap<String, Option<String>> = HashMap::new();
+    for (index, (label, orig)) in legend.values_mut().zip(orig_list).enumerate() {
+        let is_restored = scope == ScoreRestoreScope::AllLevels || *label == index.to_string();
+        let restored = if is_restored {
+            orig.clone()
+        } else {
+            label.clone()
+        };
+        let sanitized = std::mem::replace(label, restored.clone());
+        targets
+            .entry(sanitized)
+            .and_modify(|target| {
+                if target.as_ref() != Some(&restored) {
+                    *target = None;
+                }
+            })
+            .or_insert(Some(restored));
     }
-    *probs = restored_probs;
+    let label_map: HashMap<String, String> = targets
+        .into_iter()
+        .filter_map(|(sanitized, target)| {
+            let restored = target.filter(|restored| *restored != sanitized)?;
+            Some((sanitized, restored))
+        })
+        .collect();
 
     if let Some(escalation) = answer
         .gating
         .as_mut()
         .and_then(|gating| gating.escalation.as_mut())
     {
-        restore_escalation_labels(escalation, &label_map);
+        restore_escalation_prompt(escalation, &label_map);
     }
 }
 
-/// `EscalationContext` 内の候補ラベルを、サニタイズ後から元のラベルへ復元する。
+/// `EscalationContext` のプロンプト内の候補ラベルを、サニタイズ後から元のラベルへ復元する。
 ///
-/// - `top_candidates[].candidate`: 対応表に存在するラベルを置換する。
-/// - `prompt_template`: エスカレーションプロンプトが候補を `「ラベル」` の形式で埋め込むため、
-///   この形式に一致する箇所のみを置換し、本文中の同一文字列を誤置換しない。
+/// エスカレーションプロンプトが候補を `「ラベル」` の形式で埋め込むため、
+/// この形式に一致する箇所のみを置換し、本文中の同一文字列を誤置換しない。
 ///
 /// # 引数
 /// - `escalation`: 復元対象のエスカレーションコンテキスト。
 /// - `label_map`: サニタイズ後ラベルから元ラベルへの対応表。空の場合は何もしない。
-fn restore_escalation_labels(
+fn restore_escalation_prompt(
     escalation: &mut EscalationContext,
     label_map: &HashMap<String, String>,
 ) {
     if label_map.is_empty() {
         return;
-    }
-
-    for candidate in escalation.top_candidates.iter_mut() {
-        if let Some(orig) = label_map.get(&candidate.candidate) {
-            candidate.candidate = orig.clone();
-        }
     }
 
     if let Some(prompt) = escalation.prompt_template.as_mut() {
@@ -1144,13 +1190,21 @@ mod tests {
         // 後処理の適用
         pipeline.post_process(&mut answers, &orig_questions);
 
-        // Score 型の probabilities キーがクライアント送信時の元ラベルに復元されていること
+        // Score 型の legend がクライアント送信時の元ラベルに復元され、確率は添字キーのままであること
         let ans_score = answers.get("q_score").unwrap();
+        let labels: Vec<_> = ans_score.legend().unwrap().values().cloned().collect();
+        assert_eq!(
+            labels,
+            ["1: 軽微", "2. 中度", "(3) 重大", "第4段階: 致命的"]
+        );
         let probs = ans_score.probabilities().unwrap();
-        assert_eq!(probs.get("1: 軽微"), Some(&0.1));
-        assert_eq!(probs.get("2. 中度"), Some(&0.7));
-        assert_eq!(probs.get("(3) 重大"), Some(&0.15));
-        assert_eq!(probs.get("第4段階: 致命的"), Some(&0.05));
+        assert_eq!(
+            probs
+                .iter()
+                .map(|(k, &p)| (k.as_str(), p))
+                .collect::<Vec<_>>(),
+            [("0", 0.1), ("1", 0.7), ("2", 0.15), ("3", 0.05)]
+        );
     }
 
     #[test]
@@ -1191,11 +1245,11 @@ mod tests {
             escalation: Some(EscalationContext {
                 top_candidates: vec![
                     CandidateProbability {
-                        candidate: "中度".to_string(),
+                        candidate: "1".to_string(),
                         probability: 0.45,
                     },
                     CandidateProbability {
-                        candidate: "軽微".to_string(),
+                        candidate: "0".to_string(),
                         probability: 0.40,
                     },
                 ],
@@ -1220,19 +1274,66 @@ mod tests {
             .and_then(|g| g.escalation.as_ref())
             .expect("escalation が保持されていること。");
 
-        // top_candidates のキーが probabilities と同じ元ラベルに復元されていること
+        // top_candidates は probabilities と同じ添字のままであること
         let probs = restored.probabilities().unwrap();
         for candidate in &esc.top_candidates {
             assert!(probs.contains_key(&candidate.candidate));
         }
-        assert_eq!(esc.top_candidates[0].candidate, "2. 中度");
-        assert_eq!(esc.top_candidates[1].candidate, "1: 軽微");
+        assert_eq!(esc.top_candidates[0].candidate, "1");
+        assert_eq!(esc.top_candidates[1].candidate, "0");
 
         // プロンプト内の候補ラベルも復元され、候補以外の本文は変化しないこと
         let prompt = esc.prompt_template.as_deref().unwrap();
         assert!(prompt.contains("候補「2. 中度」(確信度 45.0%)"));
         assert!(prompt.contains("「1: 軽微」(確信度 40.0%)"));
         assert!(prompt.contains("質問「q_score」(重大度を判定せよ。)"));
+    }
+
+    /// 剥離後の説明文が添字と同じ文字列でも、上位候補の添字は置き換えない。
+    #[test]
+    fn test_pipeline_score_restore_keeps_index_candidates() {
+        let pipeline = GuardrailPipeline::default();
+        // 剥離後の説明文は "1" と "0" になり、段階の添字と入れ違いになる。
+        let originals = vec!["(1) 1".to_string(), "(2) 0".to_string()];
+        let questions = IndexMap::from([(
+            "q_score".to_string(),
+            Question::new_score("重大度を判定せよ。".to_string(), originals.clone()),
+        )]);
+
+        let sanitized = Criteria::List(vec!["1".to_string(), "0".to_string()]);
+        let mut answer =
+            sokuto_core::decision::evaluate_score(&[1.0, 0.0], &sanitized, 1.0).unwrap();
+        answer.gating = Some(sokuto_core::gating::GatingMetadata {
+            route: sokuto_core::gating::DecisionRoute::ConfirmOrEscalate,
+            confidence: 0.5,
+            entropy: None,
+            margin: None,
+            energy: None,
+            is_ood: false,
+            reason: "中確信度".to_string(),
+            escalation: Some(sokuto_core::gating::build_escalation_context(
+                &answer,
+                Some("q_score"),
+                None,
+                None,
+                "中確信度",
+                true,
+            )),
+        });
+        let mut answers = IndexMap::from([("q_score".to_string(), answer)]);
+
+        pipeline.post_process(&mut answers, &questions);
+
+        let value = serde_json::to_value(&answers["q_score"]).unwrap();
+        assert_eq!(value["legend"], json!({"0": "(1) 1", "1": "(2) 0"}));
+        let top = &value["gating"]["escalation"]["top_candidates"];
+        assert_eq!(top[0]["candidate"], "0");
+        assert_eq!(top[1]["candidate"], "1");
+        let prompt = value["gating"]["escalation"]["prompt_template"]
+            .as_str()
+            .unwrap();
+        assert!(prompt.contains("候補「(1) 1」"), "{prompt}");
+        assert!(prompt.contains("と「(2) 0」"), "{prompt}");
     }
 
     #[test]
@@ -1268,7 +1369,7 @@ mod tests {
             reason: "中確信度".to_string(),
             escalation: Some(EscalationContext {
                 top_candidates: vec![CandidateProbability {
-                    candidate: "軽微".to_string(),
+                    candidate: "0".to_string(),
                     probability: 0.5,
                 }],
                 margin: None,
@@ -1287,7 +1388,7 @@ mod tests {
             .as_ref()
             .and_then(|g| g.escalation.as_ref())
             .unwrap();
-        assert_eq!(esc.top_candidates[0].candidate, "軽微");
+        assert_eq!(esc.top_candidates[0].candidate, "0");
         assert_eq!(esc.prompt_template.as_deref(), Some(prompt.as_str()));
     }
 
@@ -1321,6 +1422,216 @@ mod tests {
             }
             _ => panic!("Criteria::List が必要です。"),
         }
+    }
+
+    /// サニタイズで空になる Score の段階は、段階の添字で補う。
+    #[test]
+    fn test_pipeline_fills_score_levels_emptied_by_guardrails() {
+        let pipeline = GuardrailPipeline::default();
+        let questions = IndexMap::from([(
+            "q_score".to_string(),
+            Question::new_score(
+                "評価を判定せよ。".to_string(),
+                vec![
+                    "\u{200b}".to_string(),
+                    "中".to_string(),
+                    "\u{200b}\u{feff}".to_string(),
+                    String::new(),
+                ],
+            ),
+        )]);
+        let mut req = SystemOneRequest::new("本文。".to_string(), questions);
+
+        pipeline.process(&mut req, None).unwrap();
+
+        let list = req.questions["q_score"].validate_score_list(None).unwrap();
+        assert_eq!(list, ["0", "中", "2", "3"]);
+    }
+
+    /// 前処理、判定、後処理を通した Score 回答を返す。委託プロンプトは添字の若い順の 2 候補を示す。
+    fn run_score_round_trip(pipeline: &GuardrailPipeline, levels: &[&str]) -> Answer {
+        let questions = IndexMap::from([(
+            "q_score".to_string(),
+            Question::new_score(
+                "評価を判定せよ。".to_string(),
+                levels.iter().map(|s| s.to_string()).collect(),
+            ),
+        )]);
+        let mut req = SystemOneRequest::new("本文。".to_string(), questions.clone());
+        pipeline.process(&mut req, None).unwrap();
+
+        let criteria = req.questions["q_score"].criteria.as_ref().unwrap();
+        let logits: Vec<f64> = (0..levels.len()).rev().map(|i| i as f64).collect();
+        let mut answer = sokuto_core::decision::evaluate_score(&logits, criteria, 1.0).unwrap();
+        answer.gating = Some(sokuto_core::gating::GatingMetadata {
+            route: sokuto_core::gating::DecisionRoute::ConfirmOrEscalate,
+            confidence: 0.5,
+            entropy: None,
+            margin: None,
+            energy: None,
+            is_ood: false,
+            reason: "中確信度".to_string(),
+            escalation: Some(sokuto_core::gating::build_escalation_context(
+                &answer,
+                Some("q_score"),
+                None,
+                None,
+                "中確信度",
+                true,
+            )),
+        });
+        let mut answers = IndexMap::from([("q_score".to_string(), answer)]);
+
+        pipeline.post_process(&mut answers, &questions);
+        answers.swap_remove("q_score").unwrap()
+    }
+
+    fn legend_of(answer: &Answer) -> Vec<&str> {
+        answer
+            .legend()
+            .unwrap()
+            .values()
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn prompt_of(answer: &Answer) -> &str {
+        answer
+            .gating
+            .as_ref()
+            .and_then(|g| g.escalation.as_ref())
+            .and_then(|e| e.prompt_template.as_deref())
+            .unwrap()
+    }
+
+    fn pipeline_without_score_prefix_sanitization() -> GuardrailPipeline {
+        let mut config = GuardrailConfig::default();
+        config.sanitizer.sanitize_score_prefixes = false;
+        GuardrailPipeline::new(config)
+    }
+
+    /// 添字で補った段階と、同じ添字を指定した段階が混在しても、`legend` は元の文字列に戻る。
+    #[test]
+    fn test_pipeline_score_round_trip_with_filled_and_literal_index() {
+        // モデルへの入力はどちらも同じ添字の文字列で、復元先が定まらないため、委託プロンプトは
+        // 置き換えない。どちらの段階が補われる並びでも同じになる。
+        let cases: [(&str, [&str; 3], &str); 2] = [
+            ("先の段階を補う", ["\u{200b}", "0", "高"], "0"),
+            ("後の段階を補う", ["1", "\u{200b}", "高"], "1"),
+        ];
+        for (name, levels, shared) in cases {
+            let answer = run_score_round_trip(&GuardrailPipeline::default(), &levels);
+
+            assert_eq!(legend_of(&answer), levels, "{name}");
+            let prompt = prompt_of(&answer);
+            let first = format!("候補「{shared}」(段階 0)");
+            let second = format!("と「{shared}」(段階 1)");
+            assert!(prompt.contains(&first), "{name}: {prompt}");
+            assert!(prompt.contains(&second), "{name}: {prompt}");
+        }
+    }
+
+    /// 段階番号の剥離が無効でも、添字で補った段階は元の文字列に戻る。
+    #[test]
+    fn test_pipeline_score_restores_filled_levels_without_prefix_sanitization() {
+        let pipeline = pipeline_without_score_prefix_sanitization();
+
+        let answer = run_score_round_trip(&pipeline, &["\u{200b}", "高"]);
+
+        assert_eq!(legend_of(&answer), ["\u{200b}", "高"]);
+        let prompt = prompt_of(&answer);
+        assert!(prompt.contains("候補「\u{200b}」"), "{prompt}");
+        assert!(prompt.contains("と「高」"), "{prompt}");
+    }
+
+    /// 段階番号の剥離が無効な場合、添字で補っていない段階は、前処理後の説明文のままにする。
+    #[test]
+    fn test_pipeline_score_keeps_normalized_levels_without_prefix_sanitization() {
+        let pipeline = pipeline_without_score_prefix_sanitization();
+
+        let answer = run_score_round_trip(&pipeline, &["低\u{200b}い", "\u{200b}"]);
+
+        assert_eq!(legend_of(&answer), ["低い", "\u{200b}"]);
+    }
+
+    /// 段階番号の剥離が無効な DAG でも、添字で補った段階は元の文字列に戻る。
+    #[test]
+    fn test_pipeline_dag_restores_filled_levels_without_prefix_sanitization() {
+        let pipeline = pipeline_without_score_prefix_sanitization();
+        let mut dag = build_score_dag(&["\u{200b}", "高"]);
+        let originals = pipeline.snapshot_score_questions(&dag);
+        pipeline
+            .process_dag(&mut json!("本文。"), &mut dag, None)
+            .unwrap();
+
+        let criteria = dag.nodes["severity"]
+            .question()
+            .and_then(|q| q.criteria.as_ref())
+            .unwrap();
+        let answer = sokuto_core::decision::evaluate_score(&[1.0, 0.0], criteria, 1.0).unwrap();
+        assert_eq!(legend_of(&answer), ["0", "高"]);
+        let mut result = build_dag_result(answer, None);
+
+        pipeline.restore_dag_score_labels(&mut result, &originals);
+
+        assert_eq!(
+            legend_of(result.final_answer.as_ref().unwrap()),
+            ["\u{200b}", "高"]
+        );
+    }
+
+    /// 剥離後の説明文が同じで元の説明文が違う段階は、委託プロンプトでは復元しない。
+    #[test]
+    fn test_pipeline_score_restore_skips_ambiguous_labels() {
+        use sokuto_core::gating::{DecisionRoute, EscalationContext, GatingMetadata};
+
+        let pipeline = GuardrailPipeline::default();
+        let originals = vec![
+            "高\u{200b}".to_string(),
+            "高".to_string(),
+            "1: 低".to_string(),
+        ];
+        let questions = IndexMap::from([(
+            "q_score".to_string(),
+            Question::new_score("重大度を判定せよ。".to_string(), originals.clone()),
+        )]);
+
+        let sanitized = Criteria::List(vec!["高".to_string(), "高".to_string(), "低".to_string()]);
+        let mut answer =
+            sokuto_core::decision::evaluate_score(&[1.0, 0.5, 0.0], &sanitized, 1.0).unwrap();
+        let prompt = "候補「高」(段階 0) と「低」の間で迷いが生じています。".to_string();
+        answer.gating = Some(GatingMetadata {
+            route: DecisionRoute::ConfirmOrEscalate,
+            confidence: 0.5,
+            entropy: None,
+            margin: None,
+            energy: None,
+            is_ood: false,
+            reason: "中確信度".to_string(),
+            escalation: Some(EscalationContext {
+                top_candidates: Vec::new(),
+                margin: None,
+                uncertainty_reason: "中確信度".to_string(),
+                prompt_template: Some(prompt),
+            }),
+        });
+        let mut answers = IndexMap::from([("q_score".to_string(), answer)]);
+
+        pipeline.post_process(&mut answers, &questions);
+
+        // `legend` は段階の順に復元する。
+        let legend: Vec<_> = answers["q_score"].legend().unwrap().values().collect();
+        assert_eq!(legend, originals.iter().collect::<Vec<_>>());
+        let restored = answers["q_score"]
+            .gating
+            .as_ref()
+            .and_then(|g| g.escalation.as_ref())
+            .and_then(|e| e.prompt_template.as_deref())
+            .unwrap();
+        assert_eq!(
+            restored,
+            "候補「高」(段階 0) と「1: 低」の間で迷いが生じています。"
+        );
     }
 
     #[test]
@@ -1497,6 +1808,120 @@ mod tests {
             q_noul.instructions,
             "前提テキストの情報のみに基づいて、言明「初期不良」が真実であるか評価せよ。"
         );
+    }
+
+    /// 基準時刻の固定値を 2026-01-01T12:00:00Z とし、付加の有無を指定したパイプラインを生成する。
+    fn pipeline_with_fixed_reference_time(attach_reference_time: bool) -> GuardrailPipeline {
+        let mut config = GuardrailConfig::default();
+        config.temporal.reference_time = Some(Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap());
+        config.temporal.attach_reference_time = attach_reference_time;
+        GuardrailPipeline::new(config)
+    }
+
+    /// 相対日時の表現を State と指示文の両方に持つリクエストを生成する。
+    fn relative_date_request(state: &str) -> SystemOneRequest {
+        let questions = IndexMap::from([(
+            "q1".to_string(),
+            Question::new_choice(
+                "昨日の注文を確認せよ。".to_string(),
+                IndexMap::from([("yes".to_string(), "対応する".to_string())]),
+            ),
+        )]);
+        SystemOneRequest::new(state.to_string(), questions)
+    }
+
+    #[test]
+    fn test_pipeline_fixed_reference_time_applies_to_state_and_questions() {
+        let pipeline = pipeline_with_fixed_reference_time(true);
+
+        let run = || {
+            let mut req = relative_date_request("今日届いた。");
+            pipeline.process(&mut req, None).unwrap();
+            req
+        };
+        let first = run();
+        let second = run();
+
+        assert_eq!(
+            first.state.as_str().unwrap(),
+            "今日 (2026-01-01)届いた。\n[Reference Time: 2026-01-01T12:00:00Z]"
+        );
+        assert_eq!(
+            first.questions.get("q1").unwrap().instructions,
+            "昨日 (2025-12-31)の注文を確認せよ。"
+        );
+        assert_eq!(first.state, second.state, "同じ入力の State の一致に失敗。");
+    }
+
+    /// 呼び出し側が基準日時を直接指定した場合は、設定の固定値より優先する。
+    #[test]
+    fn test_pipeline_explicit_reference_time_overrides_fixed_value() {
+        let pipeline = pipeline_with_fixed_reference_time(true);
+        let ref_time = Utc.with_ymd_and_hms(2026, 9, 22, 10, 0, 0).unwrap();
+
+        let mut req = relative_date_request("今日届いた。");
+        pipeline.process(&mut req, Some(ref_time)).unwrap();
+
+        assert_eq!(
+            req.state.as_str().unwrap(),
+            "今日 (2026-09-22)届いた。\n[Reference Time: 2026-09-22T10:00:00Z]"
+        );
+    }
+
+    #[test]
+    fn test_pipeline_fixed_reference_time_without_attachment() {
+        let pipeline = pipeline_with_fixed_reference_time(false);
+
+        let mut req = relative_date_request("今日届いた。");
+        let report = pipeline.process(&mut req, None).unwrap();
+
+        let state = req.state.as_str().unwrap();
+        assert_eq!(state, "今日 (2026-01-01)届いた。");
+        assert!(!report.added_reference_time);
+        assert_eq!(report.state_body_len, Some(state.len()));
+    }
+
+    #[test]
+    fn test_pipeline_fixed_reference_time_applies_to_questions_only() {
+        let pipeline = pipeline_with_fixed_reference_time(true);
+
+        let mut req = relative_date_request("");
+        pipeline.process_questions_only(&mut req, None).unwrap();
+
+        assert_eq!(
+            req.questions.get("q1").unwrap().instructions,
+            "昨日 (2025-12-31)の注文を確認せよ。"
+        );
+    }
+
+    #[test]
+    fn test_pipeline_fixed_reference_time_applies_to_dag() {
+        let pipeline = pipeline_with_fixed_reference_time(true);
+
+        let mut state = json!("今日届いた。");
+        let nodes = IndexMap::from([(
+            "step1".to_string(),
+            DagNode::Inference {
+                question: Question::new_noul("昨日の注文は届いたか。".to_string()),
+                conditions: Vec::new(),
+                reason: None,
+            },
+        )]);
+        let mut dag = DagDefinition {
+            dag_id: "test_dag".to_string(),
+            timeout_ms: 500,
+            entry_node: "step1".to_string(),
+            nodes,
+        };
+
+        pipeline.process_dag(&mut state, &mut dag, None).unwrap();
+
+        assert_eq!(
+            state.as_str().unwrap(),
+            "今日 (2026-01-01)届いた。\n[Reference Time: 2026-01-01T12:00:00Z]"
+        );
+        let question = dag.nodes.get("step1").unwrap().question().unwrap();
+        assert!(question.instructions.contains("昨日 (2025-12-31)"));
     }
 
     #[test]
@@ -2182,7 +2607,7 @@ mod tests {
             reason: "中確信度".to_string(),
             escalation: Some(EscalationContext {
                 top_candidates: vec![CandidateProbability {
-                    candidate: "中度".to_string(),
+                    candidate: "1".to_string(),
                     probability: 0.45,
                 }],
                 margin: Some(0.05),
@@ -2266,10 +2691,12 @@ mod tests {
         let step_answer = result.steps["severity"].answer.as_ref().unwrap();
         let final_answer = result.final_answer.as_ref().unwrap();
         for answer in [step_answer, final_answer] {
+            let labels: Vec<_> = answer.legend().unwrap().values().cloned().collect();
+            assert_eq!(labels, ["1: 軽微", "2. 中度", "(3) 重大"]);
             let keys: Vec<_> = answer.probabilities().unwrap().keys().cloned().collect();
-            assert_eq!(keys, ["1: 軽微", "2. 中度", "(3) 重大"]);
+            assert_eq!(keys, ["0", "1", "2"]);
             let esc = answer.gating.as_ref().unwrap().escalation.as_ref().unwrap();
-            assert_eq!(esc.top_candidates[0].candidate, "2. 中度");
+            assert_eq!(esc.top_candidates[0].candidate, "1");
             assert_eq!(esc.prompt_template.as_deref(), Some(expected_prompt));
         }
 
@@ -2279,7 +2706,8 @@ mod tests {
             .as_ref()
             .and_then(|gating| gating.escalation.as_ref())
             .unwrap();
-        assert_eq!(esc.top_candidates[0].candidate, "2. 中度");
+        assert_eq!(esc.top_candidates[0].candidate, "1");
+        assert_eq!(esc.prompt_template.as_deref(), Some(expected_prompt));
         assert_eq!(result.escalation_prompt.as_deref(), Some(expected_prompt));
     }
 
@@ -2317,14 +2745,11 @@ mod tests {
         let originals = pipeline.snapshot_score_questions(&dag);
         assert_eq!(originals.keys().collect::<Vec<_>>(), ["severity"]);
 
-        // プレフィックスのサニタイズ無効時は復元が不要なため、退避しない。
+        // プレフィックスのサニタイズ無効時も、添字で補った段階の復元に使うため退避する。
         let mut config = GuardrailConfig::default();
         config.sanitizer.sanitize_score_prefixes = false;
-        assert!(
-            GuardrailPipeline::new(config)
-                .snapshot_score_questions(&dag)
-                .is_empty()
-        );
+        let originals = GuardrailPipeline::new(config).snapshot_score_questions(&dag);
+        assert_eq!(originals.keys().collect::<Vec<_>>(), ["severity"]);
 
         // ガードレール無効時も退避しない。
         let config = GuardrailConfig {

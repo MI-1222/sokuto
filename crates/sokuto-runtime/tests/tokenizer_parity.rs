@@ -4,11 +4,97 @@
 //! Rust 側のランタイムトークナイザー (`sokuto-runtime::JevTokenizer`) において、
 //! 同一プロンプトに対する `input_ids` および `op_indices` が 1 トークン単位で
 //! 完全に一致することを検証する。
+//!
+//! 説明文の無い候補の識別子を語に区切る規則は、Python のテストと同じ対応表
+//! (`train/data/identifier_split_cases.json`、`identifier_collision_cases.json`) を読み、
+//! 両言語が同じ文字列を作ることを確かめる。
+//! `criteria` のオブジェクトと配列を JSON 文字列に直す規則も、同じ方法で
+//! `train/data/criteria_json_cases.json` と照合する。対応表の検証にはトークナイザーを使わない。
 
 use indexmap::IndexMap;
-use sokuto_core::schema::Question;
+use serde::Deserialize;
+use sokuto_core::identifier::{resolve_choice_criteria, resolve_choice_description};
+use sokuto_core::schema::{Criteria, Question};
 use sokuto_runtime::JevTokenizer;
 use std::path::PathBuf;
+
+/// 候補を単独で見て入力文字列を決める場合の対応表。
+const SPLIT_CASES_JSON: &str = include_str!("../../../train/data/identifier_split_cases.json");
+
+/// 質問の全候補を見て入力文字列を決める場合の対応表。
+const COLLISION_CASES_JSON: &str =
+    include_str!("../../../train/data/identifier_collision_cases.json");
+
+/// 候補ごとの対応表の 1 ケース。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SplitCase {
+    name: String,
+    identifier: String,
+    /// `null` は説明文の省略を表し、Rust では空文字として扱う。
+    description: Option<String>,
+    expected: String,
+}
+
+/// 衝突の対応表の 1 ケース。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CollisionCase {
+    name: String,
+    candidates: Vec<CollisionCandidate>,
+}
+
+/// 衝突の対応表の 1 候補。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CollisionCandidate {
+    identifier: String,
+    /// `null` は説明文の省略を表し、Rust では空文字として扱う。
+    description: Option<String>,
+    expected: String,
+}
+
+/// `criteria` のオブジェクトと配列を JSON 文字列に直す場合の対応表。
+const CRITERIA_JSON_CASES_JSON: &str = include_str!("../../../train/data/criteria_json_cases.json");
+
+/// JSON 文字列化の対応表の 1 ケース。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CriteriaJsonCase {
+    name: String,
+    /// リクエストに書くオブジェクトまたは配列の JSON テキスト。
+    input_json: String,
+    expected: String,
+}
+
+/// Score の段階と Choice の説明文が、対応表と同じ JSON 文字列になることを確かめる。
+#[test]
+fn test_python_parity_criteria_json_case_table() {
+    let cases: Vec<CriteriaJsonCase> = serde_json::from_str(CRITERIA_JSON_CASES_JSON)
+        .expect("JSON 文字列化の対応表の読み込みに成功すること。");
+    assert!(!cases.is_empty(), "対応表が空です。");
+
+    for case in cases {
+        // 入力の書式とキーの順序を保つため、JSON テキストのまま埋め込んで読み込む。
+        let score: Criteria = serde_json::from_str(&format!("[{}]", case.input_json))
+            .unwrap_or_else(|err| panic!("Score の読み込みに失敗しました: {}: {err}", case.name));
+        assert_eq!(
+            score.as_list().expect("List 形式であること。"),
+            std::slice::from_ref(&case.expected),
+            "Score のケース: {}",
+            case.name
+        );
+
+        let choice: Criteria = serde_json::from_str(&format!(r#"{{"a": {}}}"#, case.input_json))
+            .unwrap_or_else(|err| panic!("Choice の読み込みに失敗しました: {}: {err}", case.name));
+        assert_eq!(
+            choice.as_map().expect("Map 形式であること。")["a"],
+            case.expected,
+            "Choice のケース: {}",
+            case.name
+        );
+    }
+}
 
 /// ワークスペース内の default tokenizer.json のパスを取得する。
 fn default_tokenizer_path() -> Option<PathBuf> {
@@ -150,5 +236,146 @@ fn test_python_parity_state_priority_truncation() {
     assert_eq!(
         tokenized.option_keys,
         vec!["opt_a", "opt_b", "opt_c", "opt_d"]
+    );
+}
+
+#[test]
+fn test_python_parity_identifier_split_case_table() {
+    let cases: Vec<SplitCase> = serde_json::from_str(SPLIT_CASES_JSON).unwrap();
+    assert!(!cases.is_empty(), "候補ごとの対応表の読み込みに失敗。");
+
+    for case in cases {
+        let description = case.description.unwrap_or_default();
+        assert_eq!(
+            resolve_choice_description(&case.identifier, &description),
+            case.expected,
+            "ケース '{}' の入力の解決に失敗。",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn test_python_parity_identifier_collision_case_table() {
+    let cases: Vec<CollisionCase> = serde_json::from_str(COLLISION_CASES_JSON).unwrap();
+    assert!(!cases.is_empty(), "衝突の対応表の読み込みに失敗。");
+
+    for case in cases {
+        let mut criteria = IndexMap::new();
+        let mut expected = Vec::with_capacity(case.candidates.len());
+        for candidate in case.candidates {
+            let previous = criteria.insert(
+                candidate.identifier,
+                candidate.description.unwrap_or_default(),
+            );
+            assert!(
+                previous.is_none(),
+                "ケース '{}' の識別子の重複が原因で失敗しました。",
+                case.name
+            );
+            expected.push(candidate.expected);
+        }
+
+        assert_eq!(
+            resolve_choice_criteria(&criteria),
+            expected,
+            "ケース '{}' の入力の解決に失敗。",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn test_python_parity_choice_split_identifiers() {
+    let Some(path) = default_tokenizer_path() else {
+        return;
+    };
+
+    let tokenizer = JevTokenizer::from_file(&path).unwrap();
+
+    // 区切る識別子と、区切らない候補 (説明文あり、日本語、記号的) の混在。
+    let criteria = IndexMap::from([
+        ("activate_my_card".to_string(), String::new()),
+        ("lostOrStolen".to_string(), "  ".to_string()),
+        ("ATMCard".to_string(), String::new()),
+        ("billing.refund-request".to_string(), String::new()),
+        ("cat01".to_string(), String::new()),
+        ("card_fee".to_string(), "手数料の確認".to_string()),
+        ("解約".to_string(), String::new()),
+        ("A".to_string(), String::new()),
+    ]);
+    let question = Question::new_choice("問い合わせの意図を選択せよ。", criteria);
+    let state = "カードを紛失したので、利用を止めてください。";
+
+    let tokenized = tokenizer.encode_question(state, &question).unwrap();
+
+    // Python 側 (train/data/formatter.py) で実測された期待値。
+    let expected_input_ids: Vec<i64> = vec![
+        6, 1765, 287, 271, 20520, 23791, 12824, 275, 1689, 49928, 1051, 278, 25, 26996, 496, 287,
+        271, 12514, 69703, 12615, 24835, 278, 25, 39806, 287, 271, 102400, 271, 17596, 434, 3094,
+        271, 102400, 2495, 348, 20817, 271, 102400, 340, 381, 3094, 271, 102400, 38082, 18891,
+        1412, 271, 102400, 5111, 271, 274, 277, 271, 102400, 271, 8086, 10274, 271, 102400, 271,
+        10277, 271, 102400, 419, 4,
+    ];
+    let expected_op_indices: Vec<i64> = vec![26, 32, 37, 42, 47, 53, 58, 62];
+
+    assert_eq!(tokenized.input_ids, expected_input_ids);
+    assert_eq!(tokenized.op_indices, expected_op_indices);
+    assert_eq!(
+        tokenized.option_keys,
+        vec![
+            "activate_my_card",
+            "lostOrStolen",
+            "ATMCard",
+            "billing.refund-request",
+            "cat01",
+            "card_fee",
+            "解約",
+            "A"
+        ]
+    );
+}
+
+#[test]
+fn test_python_parity_choice_collided_identifiers() {
+    let Some(path) = default_tokenizer_path() else {
+        return;
+    };
+
+    let tokenizer = JevTokenizer::from_file(&path).unwrap();
+
+    // 区切った結果どうしの衝突と、説明文との衝突は、元の識別子に戻る。
+    let criteria = IndexMap::from([
+        ("card_lost".to_string(), String::new()),
+        ("activate_my_card".to_string(), String::new()),
+        ("cardLost".to_string(), String::new()),
+        ("other".to_string(), "pin block".to_string()),
+        ("pin_block".to_string(), String::new()),
+    ]);
+    let question = Question::new_choice("問い合わせの意図を選択せよ。", criteria);
+    let state = "カードを紛失したので、利用を止めてください。";
+
+    let tokenized = tokenizer.encode_question(state, &question).unwrap();
+
+    // Python 側 (train/data/formatter.py) で実測された期待値。
+    let expected_input_ids: Vec<i64> = vec![
+        6, 1765, 287, 271, 20520, 23791, 12824, 275, 1689, 49928, 1051, 278, 25, 26996, 496, 287,
+        271, 12514, 69703, 12615, 24835, 278, 25, 39806, 287, 271, 102400, 3094, 290, 42204, 271,
+        102400, 271, 17596, 434, 3094, 271, 102400, 3094, 44758, 271, 102400, 16693, 2629, 271,
+        102400, 16693, 290, 3003, 4,
+    ];
+    let expected_op_indices: Vec<i64> = vec![26, 31, 37, 41, 45];
+
+    assert_eq!(tokenized.input_ids, expected_input_ids);
+    assert_eq!(tokenized.op_indices, expected_op_indices);
+    assert_eq!(
+        tokenized.option_keys,
+        vec![
+            "card_lost",
+            "activate_my_card",
+            "cardLost",
+            "other",
+            "pin_block"
+        ]
     );
 }

@@ -7,11 +7,47 @@ Python の型空間へ安全にバインドするためのコンテナを提供�
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_core import core_schema
+
+
+def label_score_probabilities(
+    probabilities: Mapping[str, Any],
+    legend: Mapping[str, Any],
+) -> dict[str, float]:
+    """Score の確率分布の添字キーを、`legend` の段階の説明文に置き換える。
+
+    段階は添字で区別するため、説明文は重複しうる。前後の空白を除いて一致する段階が
+    ほかにある場合は、説明文の後に `(段階 <添字>)` を添える。
+    添えた結果も含めてキーが一意にならない場合は、すべてのキーを添字のままにする。
+
+    Args:
+        probabilities (Mapping[str, Any]): 段階の添字をキーとする確率分布。
+        legend (Mapping[str, Any]): 段階の添字から説明文への対応。
+
+    Returns:
+        dict[str, float]: 説明文をキーとする確率分布。要素の数と順序は入力と同じ。
+            `legend` に無いキーは、そのまま使う。
+    """
+    stripped_counts = Counter(str(label).strip() for label in legend.values())
+
+    def key_of(index: str) -> str:
+        if index not in legend:
+            return index
+        label = str(legend[index])
+        if stripped_counts[label.strip()] > 1:
+            return f"{label}(段階 {index})"
+        return label
+
+    labeled = {key_of(index): float(value) for index, value in probabilities.items()}
+    if len(labeled) < len(probabilities):
+        return {index: float(value) for index, value in probabilities.items()}
+    return labeled
 
 
 class SokutoMeta(BaseModel):
@@ -20,6 +56,8 @@ class SokutoMeta(BaseModel):
     Attributes:
         confidence (float): 較正済み確信度 (0.0 <= conf <= 1.0)。
         probabilities (dict[str, float] | None): 全候補または全段階の確率分布マップ。
+            キーは、Choice 型では候補ラベル、Score 型では段階の説明文
+            (`label_score_probabilities` を参照)。
         free_energy (float | None): ヘルムホルツ自由エネルギー (OOD 検知指標)。
         normalized_entropy (float | None): 正規化シャノンエントロピー (0.0 <= H <= 1.0)。
         top_margin (float | None): 上位2候補の確率差 (Top-Margin)。
@@ -89,10 +127,8 @@ class SokutoMeta(BaseModel):
         gating = answer.get("gating") or {}
         probabilities = answer.get("probabilities")
         if probabilities is not None:
-            # Score 型の確率分布は段階の添字をキーとして返るため、legend でラベルのキーへ戻す。
-            # legend が無い場合や、legend に無いキーは、そのまま使う。
-            legend = answer.get("legend") or {}
-            probabilities = {str(legend.get(k, k)): float(v) for k, v in probabilities.items()}
+            # Score 型の確率分布は段階の添字をキーとして返るため、legend で説明文のキーへ戻す。
+            probabilities = label_score_probabilities(probabilities, answer.get("legend") or {})
 
         free_energy = gating.get("free_energy")
         if free_energy is None:

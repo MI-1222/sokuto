@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
 use crate::math::{normalized_entropy, normalized_entropy_iter, top_margin_iter};
-use crate::schema::{Answer, AnswerPayload, Question};
+use crate::schema::{Answer, AnswerPayload, Question, duplicated_level_note};
 
 /// デフォルトの高確信度閾値 (自動実行境界)。
 pub const DEFAULT_HIGH_CONFIDENCE_THRESHOLD: f64 = 0.70;
@@ -517,7 +517,8 @@ impl GatingPatch {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CandidateProbability {
-    /// 候補識別子ラベル。
+    /// 候補の識別子。Choice 型は候補ラベル、Score 型は回答の `legend` と同じ評価段階の添字、
+    /// Noul 型は `true` または `false`。
     pub candidate: String,
     /// 較正済み確率値 (0.0 <= p <= 1.0)。
     pub probability: f64,
@@ -938,6 +939,7 @@ pub fn build_escalation_context(
             question_id,
             question,
             &top_candidates,
+            answer.payload.legend(),
             margin,
         ))
     } else {
@@ -1060,11 +1062,35 @@ fn extract_top3_candidates(probabilities: &IndexMap<String, f64>) -> Vec<Candida
         .collect()
 }
 
+/// 委託用プロンプト案に示す候補名と、その注記を返す。
+///
+/// `legend` に候補の添字がある場合は段階の説明文を、それ以外は候補をそのまま返す。
+/// 注記は、説明文がほかの段階と重複する場合の段階の添字で、それ以外は空文字。
+fn display_name<'a>(
+    candidate: &'a CandidateProbability,
+    legend: Option<&'a IndexMap<String, String>>,
+) -> (&'a str, String) {
+    let stage = legend.and_then(|legend| Some((legend, legend.get(&candidate.candidate)?)));
+    let Some((legend, label)) = stage else {
+        return (&candidate.candidate, String::new());
+    };
+    let note = duplicated_level_note(
+        legend.values().map(String::as_str),
+        label,
+        &candidate.candidate,
+    );
+    (label, note.unwrap_or_default())
+}
+
 /// System 2 (大型自己回帰LLM) に向けた委託用プロンプト案を生成する。
+///
+/// `legend` がある場合 (Score 型)、候補は添字ではなく段階の説明文で示す。
+/// 説明文がほかの段階と重複する候補には、段階の添字を添える。
 fn build_escalation_prompt(
     question_id: Option<&str>,
     question: Option<&Question>,
     candidates: &[CandidateProbability],
+    legend: Option<&IndexMap<String, String>>,
     margin: Option<f64>,
 ) -> String {
     let q_name = question_id.unwrap_or("target_question");
@@ -1075,14 +1101,14 @@ fn build_escalation_prompt(
     if candidates.len() >= 2 {
         let c1 = &candidates[0];
         let c2 = &candidates[1];
+        let (name1, note1) = display_name(c1, legend);
+        let (name2, note2) = display_name(c2, legend);
 
         let mut prompt = String::with_capacity(256);
         let _ = write!(
             prompt,
-            "質問「{q_name}」({instructions}) について、System 1 の判定では候補「{}」(確信度 {:.1}%) と「{}」(確信度 {:.1}%) の間で迷いが生じています ",
-            c1.candidate,
+            "質問「{q_name}」({instructions}) について、System 1 の判定では候補「{name1}」{note1} (確信度 {:.1}%) と「{name2}」{note2} (確信度 {:.1}%) の間で迷いが生じています ",
             c1.probability * 100.0,
-            c2.candidate,
             c2.probability * 100.0
         );
         if let Some(m) = margin {
@@ -2006,5 +2032,64 @@ mod tests {
         assert_eq!(patch.thresholds.high_threshold, Some(0.88));
         assert_eq!(patch.thresholds.low_threshold, None);
         assert_eq!(patch.thresholds.energy_threshold, Some(-2.0));
+    }
+
+    /// Score の上位候補は段階の添字を返し、委託プロンプト案は段階の説明文を示す。
+    #[test]
+    fn test_build_escalation_context_score_returns_stage_index() {
+        let criteria = crate::schema::Criteria::List(vec![
+            "低".to_string(),
+            "中".to_string(),
+            "高".to_string(),
+        ]);
+        let answer = crate::decision::evaluate_score(&[0.0, 1.0, 3.0], &criteria, 1.0).unwrap();
+
+        let context = build_escalation_context(&answer, Some("q"), None, None, "理由", true);
+
+        let candidates: Vec<_> = context
+            .top_candidates
+            .iter()
+            .map(|c| c.candidate.as_str())
+            .collect();
+        assert_eq!(candidates, ["2", "1", "0"]);
+        let prompt = context.prompt_template.unwrap();
+        assert!(prompt.contains("候補「高」"), "{prompt}");
+        assert!(prompt.contains("と「中」"), "{prompt}");
+    }
+
+    /// 説明文が重複する段階にだけ、委託プロンプト案で段階の添字を添える。
+    #[test]
+    fn test_build_escalation_context_score_notes_duplicated_levels() {
+        let cases: [(&str, [&str; 3], &str, &str); 3] = [
+            (
+                "上位 2 段階が重複",
+                ["低", "高", "高"],
+                "候補「高」(段階 2) (確信度",
+                "と「高」(段階 1) (確信度",
+            ),
+            (
+                "上位の片方だけが重複",
+                ["高", "中", "高"],
+                "候補「高」(段階 2) (確信度",
+                "と「中」 (確信度",
+            ),
+            (
+                "重複なし",
+                ["低", "中", "高"],
+                "候補「高」 (確信度",
+                "と「中」 (確信度",
+            ),
+        ];
+        for (name, levels, first, second) in cases {
+            let criteria =
+                crate::schema::Criteria::List(levels.iter().map(|s| s.to_string()).collect());
+            let answer = crate::decision::evaluate_score(&[0.0, 1.0, 3.0], &criteria, 1.0).unwrap();
+
+            let context = build_escalation_context(&answer, Some("q"), None, None, "理由", true);
+
+            let prompt = context.prompt_template.unwrap();
+            assert!(prompt.contains(first), "{name}: {prompt}");
+            assert!(prompt.contains(second), "{name}: {prompt}");
+        }
     }
 }

@@ -13,6 +13,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::error::CoreError;
 use sokuto_runtime::engine::{
@@ -23,6 +24,8 @@ use sokuto_runtime::tokenizer::JevTokenizer;
 
 use crate::cors::{CORS_ALLOWED_ORIGINS_ENV, CorsConfig, CorsConfigError};
 use crate::env::{parse_env_bool, parse_env_value};
+use crate::error::ServerError;
+use crate::guardrails::{GuardrailConfig, GuardrailPipeline};
 use crate::metrics::setup_metrics_recorder;
 use crate::net::{NetError, resolve_single_socket_addr};
 use crate::state::{AppState, DEFAULT_MODEL_DESCRIPTION, DEFAULT_MODEL_NAME};
@@ -52,6 +55,16 @@ pub enum BootstrapError {
     /// CORS 許可オリジンの形式が不正。
     #[error(transparent)]
     Cors(#[from] CorsConfigError),
+
+    /// 固定する基準時刻の指定を日時として解釈できない。
+    #[error(
+        "基準時刻 `{0}` を RFC 3339 形式の日時 (例: `2026-01-01T00:00:00Z`) として解釈できません。"
+    )]
+    InvalidReferenceTime(String),
+
+    /// 起動設定から組み立てた前処理ガードレール設定が不正。
+    #[error(transparent)]
+    InvalidGuardrailConfig(ServerError),
 
     /// バインド先ホストの名前解決に失敗。
     #[error(transparent)]
@@ -149,6 +162,10 @@ pub struct ServerBootstrapConfig {
     pub auto_hierarchical: bool,
     /// State 中間特徴量キャッシュの設定。
     pub state_cache: StateCacheConfig,
+    /// 前処理の基準時刻の固定値。`None` の場合はリクエストごとの現在日時を使う。
+    pub reference_time: Option<DateTime<Utc>>,
+    /// State 末尾に基準時刻メタデータ (`[Reference Time: ...]`) を付加するか。
+    pub attach_reference_time: bool,
 }
 
 impl ServerBootstrapConfig {
@@ -168,6 +185,8 @@ impl ServerBootstrapConfig {
             cors_config: CorsConfig::default(),
             auto_hierarchical: false,
             state_cache: StateCacheConfig::default(),
+            reference_time: None,
+            attach_reference_time: true,
         }
     }
 
@@ -189,11 +208,14 @@ impl ServerBootstrapConfig {
     /// | `SOKUTO_CORS_ALLOWED_ORIGINS` | CORS 許可オリジン (カンマ区切り) |
     /// | `SOKUTO_AUTO_HIERARCHICAL` | 透過的粗密ルーティングの有効化 |
     /// | `SOKUTO_STATE_CACHE_*` | [`StateCacheConfig::from_env`] を参照 |
+    /// | `SOKUTO_REFERENCE_TIME` | 前処理の基準時刻の固定値 (RFC 3339。未設定または空白のみの場合はリクエストごとの現在日時) |
+    /// | `SOKUTO_NO_ATTACH_REFERENCE_TIME` | 真で State 末尾への基準時刻の付加を停止 |
     ///
     /// 数値や真偽値として解釈できない値は、警告ログを出して既定値を使う。
     ///
     /// # エラー
     /// - `SOKUTO_CORS_ALLOWED_ORIGINS` の形式が不正な場合。許可範囲の誤設定を見逃さないよう失敗させる。
+    /// - `SOKUTO_REFERENCE_TIME` を日時として解釈できない場合。詳細は [`parse_reference_time`] を参照。
     pub fn from_env() -> Result<Self, BootstrapError> {
         Self::from_lookup(env_lookup)
     }
@@ -204,7 +226,7 @@ impl ServerBootstrapConfig {
     /// - `lookup`: 環境変数名から値を引く関数。未設定の場合は `None` を返す。
     ///
     /// # エラー
-    /// - CORS 許可オリジンの形式が不正な場合。
+    /// - CORS 許可オリジンの形式が不正な場合、または基準時刻を日時として解釈できない場合。
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, BootstrapError> {
         let model_dir = lookup("SOKUTO_MODEL_DIR").unwrap_or_else(|| DEFAULT_MODEL_DIR.to_string());
         let cors_config = match lookup(CORS_ALLOWED_ORIGINS_ENV) {
@@ -231,7 +253,19 @@ impl ServerBootstrapConfig {
             )
             .unwrap_or(false),
             state_cache: StateCacheConfig::from_lookup(&lookup),
+            reference_time: parse_reference_time(lookup("SOKUTO_REFERENCE_TIME").as_deref())?,
+            attach_reference_time: resolve_attach_reference_time(
+                lookup("SOKUTO_NO_ATTACH_REFERENCE_TIME").as_deref(),
+            ),
         })
+    }
+
+    /// 起動設定を反映した前処理ガードレール設定を返す。起動設定に無い項目は既定値となる。
+    fn guardrail_config(&self) -> GuardrailConfig {
+        let mut config = GuardrailConfig::default();
+        config.temporal.reference_time = self.reference_time;
+        config.temporal.attach_reference_time = self.attach_reference_time;
+        config
     }
 
     /// `host` と `port` からバインド先ソケットアドレスを解決する。
@@ -306,6 +340,39 @@ pub fn resolve_model_release_date(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// 固定する基準時刻の指定を解釈する。
+///
+/// 前後の空白を除いた値を RFC 3339 形式の日時として解釈し、UTC に変換して返す。
+/// 指定に含まれるオフセット (`+09:00` など) は時点の特定にだけ使い、以降の日付の計算には引き継がない。
+/// 未指定または空白のみの場合は `None` を返す。
+///
+/// # 引数
+/// - `raw`: 指定された基準時刻。未指定の場合は `None`。
+///
+/// # エラー
+/// - RFC 3339 形式の実在する日時として解釈できない場合に [`BootstrapError::InvalidReferenceTime`] を返す。
+///   固定したつもりの時刻が現在日時に置き換わらないよう、既定値にはしない。
+pub fn parse_reference_time(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, BootstrapError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    DateTime::parse_from_rfc3339(trimmed)
+        .map(|time| Some(time.with_timezone(&Utc)))
+        .map_err(|_| BootstrapError::InvalidReferenceTime(trimmed.to_string()))
+}
+
+/// 環境変数 `SOKUTO_NO_ATTACH_REFERENCE_TIME` の値から、State 末尾に基準時刻を付加するかを決める。
+///
+/// `sokuto-server` と `sokuto serve` が同じ解釈を使うための関数である。
+/// 値の解釈は [`parse_env_bool`] に従い、真の場合に付加を止める。
+/// 未指定または解釈できない値の場合は付加する。
+///
+/// # 引数
+/// - `raw`: 指定された値。未指定の場合は `None`。
+pub fn resolve_attach_reference_time(raw: Option<&str>) -> bool {
+    !parse_env_bool("SOKUTO_NO_ATTACH_REFERENCE_TIME", raw).unwrap_or(false)
+}
+
 /// モデルディレクトリと必須成果物 (`model.onnx`, `tokenizer.json`) の存在を検証する。
 ///
 /// ONNX セッションプールの構築は高コストなため、構築前に欠落を検知して Fast-Fail する。
@@ -341,13 +408,14 @@ impl AppState {
     /// 1. 必須成果物の存在検証。
     /// 2. 推論エンジンとトークナイザーのロード。
     /// 3. `calibration.json` のロード (無ければ既定値で警告)。
-    /// 4. CORS・ゲーティング・粗密ルーティング・階層マッピング・デュアルセッションの設定。
+    /// 4. CORS・ゲーティング・基準時刻・粗密ルーティング・階層マッピング・デュアルセッションの設定。
     ///
     /// # 引数
     /// - `config`: 起動設定。`host` と `port` は参照しない。
     ///
     /// # エラー
     /// - 必須成果物の欠落、エンジンやトークナイザーの構築失敗、`calibration.json` の不正。
+    /// - 起動設定から組み立てた前処理ガードレール設定の不正。
     pub fn from_model_dir(config: &ServerBootstrapConfig) -> Result<Self, BootstrapError> {
         let model_dir = config.model_dir.as_path();
         validate_model_files(model_dir)?;
@@ -388,7 +456,20 @@ impl AppState {
             );
         }
 
+        if let Some(reference_time) = config.reference_time {
+            tracing::warn!(
+                "基準時刻を {} に固定します。相対日時の注記もこの時刻を起点にします。",
+                reference_time.to_rfc3339()
+            );
+        }
+        if !config.attach_reference_time {
+            tracing::info!("State 末尾への基準時刻の付加を停止します。");
+        }
+        let guardrail_pipeline = GuardrailPipeline::try_new(config.guardrail_config())
+            .map_err(BootstrapError::InvalidGuardrailConfig)?;
+
         Ok(AppState::new(engine, tokenizer, calib_config)
+            .with_guardrail_pipeline(guardrail_pipeline)
             .with_cors_config(config.cors_config.clone())
             .with_model_name(config.model_name.clone())
             .with_model_metadata(
@@ -487,6 +568,7 @@ fn session_config_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Sessi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
     use std::collections::HashMap;
 
     /// 固定の連想配列を参照する `lookup` を生成する。
@@ -510,6 +592,102 @@ mod tests {
         assert!(!config.cors_config.is_enabled());
         assert!(!config.auto_hierarchical);
         assert_eq!(config.state_cache, StateCacheConfig::default());
+        assert_eq!(config.reference_time, None);
+        assert!(config.attach_reference_time);
+    }
+
+    #[test]
+    fn test_parse_reference_time_accepts_rfc3339() {
+        let expected = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        for raw in [
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T00:00:00+00:00",
+            // オフセット付きの指定は、同じ時点の UTC になる。
+            "2026-01-01T09:00:00+09:00",
+            "2025-12-31T19:00:00-05:00",
+            "  2026-01-01T00:00:00Z  ",
+        ] {
+            let parsed = parse_reference_time(Some(raw)).unwrap();
+            assert_eq!(parsed, Some(expected), "{raw}の解釈に失敗。");
+        }
+    }
+
+    #[test]
+    fn test_parse_reference_time_unset_and_blank_return_none() {
+        for raw in [None, Some(""), Some("   ")] {
+            assert_eq!(parse_reference_time(raw).unwrap(), None, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn test_parse_reference_time_rejects_invalid_values() {
+        for raw in [
+            // 時刻やオフセットの不足。
+            "2026-01-01",
+            "2026-01-01T00:00:00",
+            // 実在しない日付と時刻。
+            "2026-02-30T00:00:00Z",
+            "2026-01-01T24:00:00Z",
+            // 日時でない文字列。
+            "now",
+            "昨日",
+            "1767225600",
+        ] {
+            let result = parse_reference_time(Some(raw));
+            assert!(
+                matches!(&result, Err(BootstrapError::InvalidReferenceTime(value)) if value == raw),
+                "{raw}の拒否に失敗: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_from_lookup_applies_reference_time_settings() {
+        let config = ServerBootstrapConfig::from_lookup(lookup_from(&[
+            ("SOKUTO_REFERENCE_TIME", "2026-01-01T09:00:00+09:00"),
+            ("SOKUTO_NO_ATTACH_REFERENCE_TIME", "1"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            config.reference_time,
+            Some(Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap())
+        );
+        assert!(!config.attach_reference_time);
+
+        // 真偽値として解釈できない値は、既定 (付加する) になる。
+        for raw in ["0", "false", "maybe", ""] {
+            let config = ServerBootstrapConfig::from_lookup(lookup_from(&[(
+                "SOKUTO_NO_ATTACH_REFERENCE_TIME",
+                raw,
+            )]))
+            .unwrap();
+            assert!(config.attach_reference_time, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn test_from_lookup_invalid_reference_time_fails() {
+        let result = ServerBootstrapConfig::from_lookup(lookup_from(&[(
+            "SOKUTO_REFERENCE_TIME",
+            "2026-01-01",
+        )]));
+        assert!(matches!(
+            result,
+            Err(BootstrapError::InvalidReferenceTime(_))
+        ));
+    }
+
+    #[test]
+    fn test_guardrail_config_reflects_reference_time_settings() {
+        let mut config = ServerBootstrapConfig::new(DEFAULT_MODEL_DIR);
+        assert_eq!(config.guardrail_config(), GuardrailConfig::default());
+
+        let fixed = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        config.reference_time = Some(fixed);
+        config.attach_reference_time = false;
+        let temporal = config.guardrail_config().temporal;
+        assert_eq!(temporal.reference_time, Some(fixed));
+        assert!(!temporal.attach_reference_time);
     }
 
     #[test]

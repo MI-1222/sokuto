@@ -7,7 +7,7 @@
 // テストクレートごとに利用するヘルパーが異なるため、未使用警告を抑止する。
 #![allow(dead_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,9 +33,9 @@ pub fn default_model_dir() -> PathBuf {
     workspace_root().join("models").join("default")
 }
 
-/// 配布モデルから読み込んだ、`AppState` 構築用の部品一式。
+/// モデルディレクトリから読み込んだ、`AppState` 構築用の部品一式。
 pub struct ModelParts {
-    /// 配布モデルディレクトリ。
+    /// 読み込み元のモデルディレクトリ。
     pub model_dir: PathBuf,
     /// 推論セッション構成。
     pub session_config: SessionConfig,
@@ -49,10 +49,16 @@ pub struct ModelParts {
 
 /// 配布モデルを読み込み、`AppState` 構築用の部品一式を返す。
 ///
+/// 戻り値は [`load_model_parts_from`] と同じ。
+pub fn load_model_parts(pool_size: usize) -> Option<ModelParts> {
+    load_model_parts_from(&default_model_dir(), pool_size)
+}
+
+/// 指定ディレクトリのモデルを読み込み、`AppState` 構築用の部品一式を返す。
+///
 /// モデルまたはトークナイザーが存在しない、もしくは読み込みに失敗した場合は `None` を返す。
 /// 呼び出し側は `None` を受けてテストを安全にスキップする。
-pub fn load_model_parts(pool_size: usize) -> Option<ModelParts> {
-    let model_dir = default_model_dir();
+pub fn load_model_parts_from(model_dir: &Path, pool_size: usize) -> Option<ModelParts> {
     let onnx_path = model_dir.join("model.onnx");
     let tok_path = model_dir.join("tokenizer.json");
     let calib_path = model_dir.join("calibration.json");
@@ -81,7 +87,7 @@ pub fn load_model_parts(pool_size: usize) -> Option<ModelParts> {
     };
 
     Some(ModelParts {
-        model_dir,
+        model_dir: model_dir.to_path_buf(),
         session_config,
         engine,
         tokenizer,

@@ -301,7 +301,7 @@ def evaluate_gating(
                 free_energy=free_energy,
                 is_ood=False,
                 reason=f"Score 双峰性検知 (BC={bc:.3f} > {cfg.bimodality_threshold}: 評価対立)。",
-                top_candidates=[(f"score_{round(mean_val)}", confidence)],
+                top_candidates=[(str(round(mean_val)), confidence)],
             )
 
         if dispersion > cfg.score_var_threshold:
@@ -314,7 +314,7 @@ def evaluate_gating(
                 free_energy=free_energy,
                 is_ood=False,
                 reason=f"Score 分散過大検知 (Dispersion={dispersion:.3f} > {cfg.score_var_threshold})。",
-                top_candidates=[(f"score_{round(mean_val)}", confidence)],
+                top_candidates=[(str(round(mean_val)), confidence)],
             )
 
         return GatingDecision(
@@ -326,7 +326,7 @@ def evaluate_gating(
             free_energy=free_energy,
             is_ood=False,
             reason="Score 条件充足 (安定単峰性スコア)。",
-            top_candidates=[(f"score_{round(mean_val)}", confidence)],
+            top_candidates=[(str(round(mean_val)), confidence)],
         )
 
     # 3. Choice 型 (多クラス選択) の 3軸 Pareto 評価

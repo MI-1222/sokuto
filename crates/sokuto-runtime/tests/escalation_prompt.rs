@@ -452,3 +452,53 @@ fn test_escalation_prompt_context_tag_injection_sanitization() {
     let matches: Vec<_> = prompt.match_indices("</context>").collect();
     assert_eq!(matches.len(), 1);
 }
+
+/// 説明文の無い候補は、モデルへの入力と違い、識別子を語に区切らずに提示する。
+#[test]
+fn test_escalation_prompt_keeps_raw_identifier_for_empty_description() {
+    let criteria = IndexMap::from([
+        ("activate_my_card".to_string(), String::new()),
+        ("lostOrStolen".to_string(), "  ".to_string()),
+        ("top_up".to_string(), String::new()),
+    ]);
+    let q = Question::new_choice("意図を分類せよ。", criteria);
+
+    let meta = GatingMetadata {
+        route: DecisionRoute::ConfirmOrEscalate,
+        confidence: 0.45,
+        entropy: Some(0.55),
+        margin: Some(0.02),
+        energy: None,
+        is_ood: false,
+        reason: "僅差".to_string(),
+        escalation: None,
+    };
+    let candidates = vec![CandidateProbability {
+        candidate: "lostOrStolen".to_string(),
+        probability: 0.5,
+    }];
+
+    // 候補数の上限の指定が無い場合と、上限を超えて圧縮する場合の両方で確かめる。
+    for limit in [None, Some(2)] {
+        let config = EscalationTemplateConfig {
+            max_criteria_candidates: limit,
+            ..Default::default()
+        };
+        let prompt = EscalationPromptBuilder::new(config).build_prompt(
+            Some("コンテキスト"),
+            Some("intent"),
+            Some(&q),
+            &meta,
+            &candidates,
+        );
+
+        assert!(
+            prompt.contains("- `activate_my_card`: activate_my_card\n"),
+            "上限 {limit:?} で識別子の提示に失敗。"
+        );
+        assert!(
+            prompt.contains("- `lostOrStolen`: lostOrStolen\n"),
+            "上限 {limit:?} で識別子の提示に失敗。"
+        );
+    }
+}

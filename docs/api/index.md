@@ -38,8 +38,9 @@ Clef の公開スキーマと比べた結果、次の「互換している点」
 - Score の期待値が 0 起点であること
 - レスポンスの `type`、`model`、`usage`(`input_tokens` / `output_tokens`)、`confidence`、`probabilities`、Score の `legend`
 - `instructions` と Choice の説明文に、文字列のほかオブジェクトと配列を指定できること
-- Choice の説明文を省略(`null` または空文字)できること。省略した候補は識別子だけで解釈されるため、説明文がある場合より精度が下がります
+- Choice の説明文を省略(`null` または空文字)できること。省略した候補は識別子だけで解釈されるため、説明文がある場合より精度が下がることがあります
 - Choice の説明文どうしの重複を拒否しないこと
+- Score の `criteria` の要素に、文字列のほかオブジェクトと配列を指定できること。sokuto はこれらを JSON 文字列に直して扱い、`legend` にもその文字列を返します。`null`、空文字、空白のみの要素も受け付け、段階の添字を説明文として補います
 - Noul の `criteria` を `true` / `false` をキーとする辞書で渡せること(ただし、下の表のとおり推論には使われません)
 
 ### 異なる点
@@ -52,11 +53,10 @@ Clef の公開スキーマと比べた結果、次の「互換している点」
 | レスポンスの `model`           | 実際に使ったモデル名                         | `SOKUTO_MODEL_NAME` の値(未設定なら `sokuto`)                                                             |
 | `instructions`                 | 省略可                                       | 必須                                                                                                      |
 | Score の段階数                 | 1〜10 段階                                   | 2〜10 段階                                                                                                |
-| Score の `criteria` の要素     | 文字列、オブジェクト、配列                   | 文字列のみ                                                                                                |
 | Noul の `criteria`             | `true` / `false` の説明として使われる        | 受け付けるが、推論には使われない                                                                          |
 | 認証                           | `Authorization: Bearer` が必須               | なし(ヘッダーは無視される)                                                                                |
 | `TypeSafe-Danger-Zone-*` 等    | ヘッダーと `multipart/form-data` がある      | 未対応(ヘッダーは無視される)                                                                              |
-| エラーレスポンスの形式         | `{"detail": ...}`                            | `{"error": {"message", "type", "code"}}`。JSON の型の不整合(Score の説明文にオブジェクトを渡した場合など)は 422 で `invalid_json_schema`(詳細は「5. エラーレスポンス構造」)                               |
+| エラーレスポンスの形式         | `{"detail": ...}`                            | `{"error": {"message", "type", "code"}}`。JSON の型の不整合(Score の段階に数値を指定した場合など)は 422 で `invalid_json_schema`(詳細は「5. エラーレスポンス構造」)                               |
 | `usage.output_tokens`          | 実際の出力トークン数(0 より大きい)           | 常に 0(文章を生成しないため)                                                                              |
 | State の長さ                   | 既定は全体 64k トークン、質問ごと 32k。`TypeSafe-Danger-Zone-Long-Context` で 262k まで | `state` が 65,536 文字、またはリクエスト全体の推定トークン数が 16,384 を超えると 413 で拒否。それ以下でも、モデルへの入力は 8,192 トークンで切り詰める |
 | `GET /v1/models`               | あり                                         | あり。配信中の 1 件を返す。`release_date` は `SOKUTO_MODEL_RELEASE_DATE` を指定した場合のみ返す          |
@@ -72,10 +72,9 @@ Clef のスキーマには、エラーの形式、`GET /v1/models`、認証の�
 | 質問数                     | 1〜64 件                                                          | 1〜128 件(上限は設定で変更でき、超過は 413)                     |
 | 質問 ID                    | 英数字と `_`、`.`、`-` のみ、100 文字以内                         | 文字種と長さを検査しない                                        |
 | Choice の候補数            | 2〜255 個                                                         | 1〜255 個                                                       |
-| Score の `criteria` の要素 | 文字列、オブジェクト、配列                                        | 文字列のみ                                                      |
 | 長い State                 | 切り詰める                                                        | 上限(Jev との差分の表を参照)を超えると 413 で拒否する           |
 
-Clef 向けに書かれたリクエストのうち、`images` を使わず、Score の説明文が文字列であれば、`model` を含めてそのまま受け付けます。
+Clef 向けに書かれたリクエストのうち、`images` を使わず、`state` が上の長さの上限に収まるものは、`model` を含めてそのまま受け付けます。
 Clef の応答のうち sokuto が返さない項目はありません(Noul に `confidence` が無い点も同じです)。
 
 `gating`、`routing` などのレスポンスのフィールドと、`/v1/systemone/dag` は sokuto 独自の拡張であり、Jev にはありません。
@@ -142,6 +141,8 @@ Web UI 上で全エンドポイントの仕様確認やテストリクエスト�
 | `invalid_criteria_type`     | `invalid_request_error` | Choice 型に配列を指定した、または Score 型にオブジェクトを指定した。       |
 | `invalid_choice_count`      | `invalid_request_error` | Choice 型の候補数が 0 または 255 を超過している。                          |
 | `invalid_score_level_count` | `invalid_request_error` | Score 型の評価段階数が 2 未満または 10 を超過している。                    |
+| `empty_criteria_label`      | `invalid_request_error` | Choice 型の候補識別子が空文字または空白のみである。                        |
+| `duplicate_criteria_label`  | `invalid_request_error` | Choice 型の候補識別子が、前後の空白を除くと重複している。                  |
 | `payload_too_large`         | `invalid_request_error` | 質問数または State 文字列長が安全制限を超過している。                      |
 | `inference_engine_error`    | `internal_server_error` | ONNX Runtime の推論実行中にエラーが発生。                                  |
 | `internal_server_error`     | `internal_server_error` | サーバー内部の不整合・スレッド異常が発生。                                 |

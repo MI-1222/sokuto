@@ -8,17 +8,46 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from .types import GatingDecision, TriagePrompt
+from .types import Criteria, GatingDecision, TriagePrompt
+
+
+def _criteria_text(value: Any) -> str:
+    """評価基準の要素を、文面に載せる文字列にする。
+
+    `None` は空文字、文字列以外はキーを辞書順に整列した JSON 文字列とする。
+    """
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True, default=str)
+
+
+def _describe_candidates(criteria: Criteria | None) -> dict[str, str]:
+    """評価基準から、候補名と説明文の対応を作る。
+
+    配列 (Score) は段階の添字を候補名とし、空の段階はサーバーと同じく添字を説明文とする。
+    辞書でも配列でもない値 (文字列、バイト列、集合など) は、候補が無いものとする。
+    """
+    if isinstance(criteria, Mapping):
+        return {str(key): _criteria_text(value) for key, value in criteria.items()}
+    if not isinstance(criteria, Sequence) or isinstance(criteria, str | bytes):
+        return {}
+    descriptions: dict[str, str] = {}
+    for index, level in enumerate(criteria):
+        text = _criteria_text(level)
+        descriptions[str(index)] = text if text.strip() else str(index)
+    return descriptions
 
 
 def synthesize_triage_prompt(
     state: Any,
     instruction: str,
     gating: GatingDecision,
-    criteria: dict[str, str] | list[str] | None = None,
+    criteria: Criteria | None = None,
     allow_none_of_the_above: bool = True,
     context_keys: list[str] | None = None,
     context_reducer: Callable[[Any], str] | None = None,
@@ -36,7 +65,7 @@ def synthesize_triage_prompt(
         state (Any): 判断の根拠となる入力文脈 (文字列または辞書)。
         instruction (str): 判断タスクの指示文。
         gating (GatingDecision): 3軸ゲーティング評価結果。
-        criteria (dict[str, str] | list[str] | None): 選択肢の説明・基準定義。
+        criteria (Criteria | None): 選択肢の説明・基準定義。配列 (Score) の段階は添字で候補とする。
         allow_none_of_the_above (bool): 該当なし選択肢の検討を許可するか。
         context_keys (list[str] | None): state が辞書の場合に抽出するキーのリスト。
         context_reducer (Callable[[Any], str] | None): 長文文脈の縮約・トリミングコールバック。
@@ -71,11 +100,7 @@ def synthesize_triage_prompt(
     top_candidates = gating.top_candidates
     candidate_sections: list[str] = []
 
-    criteria_map: dict[str, str] = {}
-    if isinstance(criteria, dict):
-        criteria_map = {str(k): str(v) for k, v in criteria.items()}
-    elif isinstance(criteria, list):
-        criteria_map = {c: c for c in criteria}
+    criteria_map = _describe_candidates(criteria)
 
     if len(top_candidates) >= 2:
         cand_a_name, _ = top_candidates[0]
@@ -91,8 +116,8 @@ def synthesize_triage_prompt(
         desc = criteria_map.get(cand_name, "")
         candidate_sections.append(f"- 候補: `{cand_name}`" + (f" ({desc})" if desc else ""))
     else:
-        for c in criteria_map:
-            candidate_sections.append(f"- 選択肢: `{c}` ({criteria_map[c]})")
+        for name, desc in criteria_map.items():
+            candidate_sections.append(f"- 選択肢: `{name}`" + (f" ({desc})" if desc else ""))
 
     candidates_text = "\n".join(candidate_sections)
 

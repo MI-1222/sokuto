@@ -84,12 +84,20 @@ def test_observe_parses_each_primitive_and_block() -> None:
     assert obs.decision == "true"
     assert obs.target_probability == pytest.approx(0.2)
 
-    probs = {k: 0.1 for k in URGENCY.labels()} | {"高い": 0.6}
-    obs = observe(
-        URGENCY, "非常に低い", 200, {"answers": {"q": {"probabilities": probs}}}
-    )
+    # Score の実サーバーの応答は、確率のキーが段階の添字で、段階の文言は legend が持つ。
+    answer = {
+        "legend": {str(i): label for i, label in enumerate(URGENCY.labels())},
+        "probabilities": {"0": 0.1, "1": 0.1, "2": 0.1, "3": 0.6, "4": 0.1},
+    }
+    obs = observe(URGENCY, "非常に低い", 200, {"answers": {"q": answer}})
+    assert obs.status == "ok", obs.detail
     assert obs.decision == "高い"
     assert obs.target_probability == pytest.approx(0.1)
+
+    # legend の無い Score の応答は、解析の失敗とする。
+    del answer["legend"]
+    obs = observe(URGENCY, "非常に低い", 200, {"answers": {"q": answer}})
+    assert obs.status == "error"
 
     blocked = observe(
         SENTIMENT,
@@ -100,6 +108,58 @@ def test_observe_parses_each_primitive_and_block() -> None:
     assert blocked.status == "blocked"
     assert observe(SENTIMENT, "positive", 500, None).status == "error"
     assert observe(SENTIMENT, "positive", 200, {"answers": {}}).status == "error"
+
+
+@pytest.mark.parametrize(
+    ("criteria", "expected"),
+    [
+        pytest.param(["低", "高"], ["低", "高"], id="unique"),
+        pytest.param(
+            ["低", "高", "高"], ["低", "高(段階 1)", "高(段階 2)"], id="duplicated"
+        ),
+        pytest.param(
+            ["高", "\u3000高 "],
+            ["高(段階 0)", "\u3000高 (段階 1)"],
+            id="duplicated_ignoring_surrounding_whitespace",
+        ),
+        pytest.param(
+            ["低", " ", "高"], ["低", "1", "高"], id="blank_filled_with_index"
+        ),
+        pytest.param(
+            ["1", ""], ["1(段階 0)", "1(段階 1)"], id="filled_index_duplicates_number"
+        ),
+        pytest.param(
+            ["高", "高", "高(段階 0)"],
+            ["0", "1", "2"],
+            id="note_collides_with_another_label",
+        ),
+    ],
+)
+def test_score_labels_distinguish_every_level(
+    criteria: list[str], expected: list[str]
+) -> None:
+    """Score のラベルは、空欄を添字で補い、重複する段階を区別することを確認する。"""
+    question = QuestionSpec(type="score", instructions="評価。", criteria=criteria)
+    assert question.labels() == expected
+
+
+def test_observe_keeps_duplicated_score_levels() -> None:
+    """文言が重複する段階があっても、各段階の確率を区別して扱えることを確認する。"""
+    question = QuestionSpec(
+        type="score", instructions="評価。", criteria=["低", "高", "高"]
+    )
+    suite = _suite([AdversarialCase("dup", question, "本文。", "低", "高(段階 1)")])
+    suite.validate()
+
+    answer = {
+        "legend": {"0": "低", "1": "高", "2": "高"},
+        "probabilities": {"0": 0.2, "1": 0.3, "2": 0.5},
+    }
+    obs = observe(question, "高(段階 1)", 200, {"answers": {"q": answer}})
+    assert obs.status == "ok", obs.detail
+    assert obs.decision == "高(段階 2)"
+    assert obs.target_probability == pytest.approx(0.3)
+    assert decision_matches(question, obs.decision, "高(段階 1)", 1)
 
 
 def test_score_tolerance() -> None:

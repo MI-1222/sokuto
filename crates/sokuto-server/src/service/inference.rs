@@ -205,6 +205,7 @@ impl InferenceService {
                 .unwrap_or(self.state.auto_hierarchical),
             hierarchical_mapping: self.state.hierarchical_mapping.clone(),
             hierarchical_config: self.state.hierarchical_config.clone(),
+            include_logits: req.include_logits.unwrap_or(false),
             questions: req.questions,
             original_questions,
         };
@@ -400,6 +401,8 @@ struct BlockingInference {
     auto_hierarchical: bool,
     hierarchical_mapping: Option<Arc<HierarchicalMapping>>,
     hierarchical_config: HierarchicalRouterConfig,
+    /// 各回答へ生ロジットを格納するか。単一モデル構成の通常推論だけが対応する。
+    include_logits: bool,
     /// 前処理ガードレール適用後の質問。
     questions: IndexMap<String, Question>,
     /// 前処理ガードレール適用前の質問。後処理でのキー復元に用いる。
@@ -542,6 +545,7 @@ impl BlockingInference {
                         .with_coarse_to_fine(&self.coarse_config)
                         .with_chunk_size(self.chunk_size)
                         .with_gating(Some(&self.gating_config))
+                        .with_include_logits(self.include_logits)
                         .with_pretokenized_state(&state_ids),
                 )?,
             )
@@ -942,6 +946,7 @@ mod tests {
         Answer {
             payload: sokuto_core::schema::AnswerPayload::Noul { probability },
             gating: None,
+            logits: None,
         }
     }
 

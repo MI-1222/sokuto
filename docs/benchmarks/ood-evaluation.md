@@ -170,6 +170,14 @@ Rust ランタイム統合テストスイート ([`crates/sokuto-runtime/tests/o
 Rust ランタイムの統合テストを実行し、テスト結果およびログを確認するコマンド
 
 ```bash
-# OOD 評価テストスイートの実行 (Tier 1 および Tier 2 の実測検証)
+# Tier 2 の実測検証 (通常のテスト)
 cargo test -p sokuto-runtime --test ood_eval -- --nocapture
+
+# Tier 1 を含める実測検証 (Tier 1 は品質ゲートのため、通常は実行しない)
+cargo test -p sokuto-runtime --test ood_eval -- --include-ignored --nocapture
 ```
+
+> [!NOTE]
+> Tier 1 の品質ゲートは、現在の配布モデルでは失敗します。
+> 閾値 $\tau=2.5$ の ID 誤棄却率が 15.4% で、テストの基準 (15.0% 以下) を超えるためです。
+> また、配布バンドルの `calibration.json` は OOD の閾値を持たないため、既定値 ($-1.0$) による判定の ID 誤棄却率も基準 (25.0% 以下) を超えます。

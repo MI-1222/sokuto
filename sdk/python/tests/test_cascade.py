@@ -221,6 +221,105 @@ def test_gating_singularities() -> None:
     assert fe_single == pytest.approx(-3.5)
 
 
+@pytest.mark.parametrize(
+    ("probabilities", "expected_index"),
+    [
+        pytest.param([0.05, 0.10, 0.70, 0.10, 0.05], "2", id="auto_execute"),
+        pytest.param([0.48, 0.02, 0.00, 0.02, 0.48], "2", id="bimodal"),
+        pytest.param([0.05, 0.9, 0.05], "1", id="three_levels"),
+    ],
+)
+def test_gating_score_top_candidate_is_level_index(
+    probabilities: list[float], expected_index: str
+) -> None:
+    """Score の上位候補が、サーバーと同じ段階の添字で返ることを検証する。"""
+    decision = evaluate_gating(probabilities=probabilities, question_type="score")
+    assert [name for name, _ in decision.top_candidates] == [expected_index]
+
+
+def test_gating_score_dispersion_top_candidate_is_level_index() -> None:
+    """分散過大でエスカレーションする場合も、上位候補が段階の添字であることを検証する。"""
+    decision = evaluate_gating(
+        probabilities=[0.2, 0.2, 0.2, 0.2, 0.2],
+        question_type="score",
+        config=GatingConfig(score_var_threshold=0.1, bimodality_threshold=1.0),
+    )
+    assert "分散過大" in decision.reason
+    assert [name for name, _ in decision.top_candidates] == ["2"]
+
+
+def _triage_candidate_lines(
+    criteria: Any, top_candidates: list[tuple[str, float]] | None = None
+) -> list[str]:
+    """合成した文面から、候補を列挙する行を取り出す。"""
+    gating = GatingDecision(
+        route=DecisionRoute.CONFIRM_OR_ESCALATE,
+        escalate=True,
+        confidence=0.5,
+        reason="確認",
+        top_candidates=top_candidates or [],
+    )
+    prompt = synthesize_triage_prompt(
+        state="文脈", instruction="指示", gating=gating, criteria=criteria
+    )
+    return [line for line in prompt.user_prompt.splitlines() if line.startswith("- ")]
+
+
+def test_triage_lists_score_levels_by_index() -> None:
+    """配列の段階は添字で列挙し、空の段階は添字で補い、重複と非文字列の要素も残すことを検証する。"""
+    criteria = ["低", None, "", "  ", {"b": 1, "a": "高"}, [1, "x"], {}, [], "低"]
+    assert _triage_candidate_lines(criteria) == [
+        "- 選択肢: `0` (低)",
+        "- 選択肢: `1` (1)",
+        "- 選択肢: `2` (2)",
+        "- 選択肢: `3` (3)",
+        '- 選択肢: `4` ({"a":"高","b":1})',
+        '- 選択肢: `5` ([1,"x"])',
+        "- 選択肢: `6` ({})",
+        "- 選択肢: `7` ([])",
+        "- 選択肢: `8` (低)",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("top_candidates", "expected"),
+    [
+        pytest.param([("1", 0.9)], ["- 候補: `1` (中)"], id="single"),
+        pytest.param(
+            [("2", 0.5), ("0", 0.4)],
+            ["- 候補 A: `2` (高)", "- 候補 B: `0` (低)"],
+            id="pair",
+        ),
+    ],
+)
+def test_triage_describes_score_top_candidates_by_index(
+    top_candidates: list[tuple[str, float]], expected: list[str]
+) -> None:
+    """添字の上位候補に、対応する段階の説明文が付くことを検証する。"""
+    assert _triage_candidate_lines(["低", "中", "高"], top_candidates) == expected
+
+
+@pytest.mark.parametrize("criteria", ["低高", b"ab", {"低", "高"}], ids=["str", "bytes", "set"])
+def test_triage_ignores_criteria_that_are_not_mapping_or_array(criteria: Any) -> None:
+    """辞書でも配列でもない `criteria` は、分解して段階にせず、候補を列挙しないことを検証する。"""
+    assert _triage_candidate_lines(criteria) == []
+
+
+def test_triage_choice_descriptions_accept_non_string_values() -> None:
+    """Choice の説明文の null、空文字、オブジェクトを、候補の一覧に表せることを検証する。"""
+    criteria = {"a": None, "b": "", "c": {"k": "値"}, "d": "説明"}
+    assert _triage_candidate_lines(criteria) == [
+        "- 選択肢: `a`",
+        "- 選択肢: `b`",
+        '- 選択肢: `c` ({"k":"値"})',
+        "- 選択肢: `d` (説明)",
+    ]
+    assert _triage_candidate_lines(criteria, [("a", 0.5), ("c", 0.4)]) == [
+        "- 候補 A: `a`",
+        '- 候補 B: `c` ({"k":"値"})',
+    ]
+
+
 def test_synthesize_triage_prompt_anchoring_protection() -> None:
     """対比型 Triage プロンプトが単一候補を漏洩せず、Top-1 vs Top-2 の対立構造になっていることを検証する。"""
     gating = GatingDecision(
@@ -283,42 +382,6 @@ def test_synthesize_triage_prompt_ood_warning() -> None:
     assert "【未知ドメイン警告】" in prompt.user_prompt
     assert "none_of_the_above" in prompt.user_prompt
     assert "none_of_the_above" in prompt.structured_schema["properties"]["decision"]["enum"]
-
-
-def test_circuit_breaker_transitions() -> None:
-    """サーキットブレーカーの CLOSED -> OPEN -> HALF_OPEN -> CLOSED 遷移を検証する。"""
-    cb = CircuitBreaker(failure_threshold=3, recovery_timeout=0.05, success_threshold=2)
-
-    assert cb.state == CircuitState.CLOSED
-    assert cb.can_execute() is True
-
-    # 失敗を蓄積
-    cb.record_failure()
-    cb.record_failure()
-    assert cb.state == CircuitState.CLOSED
-
-    # 3回目の失敗で OPEN
-    cb.record_failure()
-    assert cb.state == CircuitState.OPEN
-    assert cb.can_execute() is False
-
-    # クールダウン待機
-    import time
-
-    time.sleep(0.06)
-
-    # クールダウン後に自動で HALF_OPEN
-    assert cb.state == CircuitState.HALF_OPEN
-    assert cb.can_execute() is True
-
-    # HALF_OPEN で 1 回成功
-    cb.record_success()
-    assert cb.state == CircuitState.HALF_OPEN
-
-    # 2回目の成功で CLOSED に復帰
-    cb.record_success()
-    assert cb.state == CircuitState.CLOSED
-    assert cb.can_execute() is True
 
 
 @pytest.mark.anyio

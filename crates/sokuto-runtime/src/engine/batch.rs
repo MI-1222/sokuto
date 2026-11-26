@@ -80,6 +80,10 @@ pub struct BatchInferenceOptions<'a> {
     pub coarse_scorer: Option<&'a dyn CoarseScorer>,
     /// 事前エンコード済み State トークン ID 列 (任意、指定時は State の再トークナイズを省略)。
     pub pretokenized_state: Option<&'a [u32]>,
+    /// 各回答に温度適用前の生ロジットを格納するか (既定は格納しない)。
+    ///
+    /// 粗密絞り込みで縮小された `Choice` 質問の回答には、縮小後の候補に対するロジットになるため格納しない。
+    pub include_logits: bool,
 }
 
 impl<'a> BatchInferenceOptions<'a> {
@@ -123,6 +127,12 @@ impl<'a> BatchInferenceOptions<'a> {
     /// `ids` は `state` 引数と同一テキストを `JevTokenizer::encode_state` でエンコードした結果であること。
     pub fn with_pretokenized_state(mut self, ids: &'a [u32]) -> Self {
         self.pretokenized_state = Some(ids);
+        self
+    }
+
+    /// 各回答へ温度適用前の生ロジットを格納するかを指定する。
+    pub fn with_include_logits(mut self, include_logits: bool) -> Self {
+        self.include_logits = include_logits;
         self
     }
 }
@@ -232,6 +242,7 @@ impl InferenceEngine {
             coarse_config,
             coarse_scorer,
             pretokenized_state,
+            include_logits,
         } = options;
 
         if let Some(coarse_cfg) = coarse_config {
@@ -279,6 +290,7 @@ impl InferenceEngine {
             state,
             calib_config,
             gating_config,
+            include_logits,
         };
 
         let owned_state_ids;
@@ -893,6 +905,8 @@ struct BatchEvalContext<'a> {
     state: &'a str,
     calib_config: &'a CalibrationConfig,
     gating_config: Option<&'a GatingConfig>,
+    /// 各回答に温度適用前の生ロジットを格納するか。
+    include_logits: bool,
 }
 
 /// 粗密探索の前処理結果として、縮小済み質問マップと元候補キー配列マップを保持する。
@@ -1094,7 +1108,7 @@ fn resolve_and_gate_answer(
     valid_logits: &[f64],
     probs_buf: &mut [f64],
 ) -> Result<Answer> {
-    evaluate_and_gate_answer_with_buf(
+    let answer = evaluate_and_gate_answer_with_buf(
         question,
         valid_logits,
         probs_buf,
@@ -1102,7 +1116,12 @@ fn resolve_and_gate_answer(
         Some(q_key),
         ctx.gating_config,
         ctx.calib_config,
-    )
+    )?;
+    Ok(if ctx.include_logits {
+        answer.with_logits(valid_logits.to_vec())
+    } else {
+        answer
+    })
 }
 
 /// `IndexMap` を指定されたチャンクサイズで分割し、挿入順を保った部分マップのイテレータを返す。
@@ -1183,6 +1202,7 @@ mod tests {
             state: "テスト用入力テキスト",
             calib_config: &calib_config,
             gating_config: Some(&gating_config),
+            include_logits: false,
         };
 
         // 僅差の Choice ロジットは ConfirmOrEscalate と EscalationContext を付与する
@@ -1212,6 +1232,30 @@ mod tests {
     }
 
     #[test]
+    fn test_resolve_and_gate_answer_toggles_raw_logits() {
+        let calib_config = CalibrationConfig::default();
+        let mut criteria = IndexMap::new();
+        criteria.insert("a".to_string(), "候補A".to_string());
+        criteria.insert("b".to_string(), "候補B".to_string());
+        let question = Question::new_choice("選択せよ", criteria);
+        let logits = [0.75, -0.25];
+
+        for include_logits in [false, true] {
+            let ctx = BatchEvalContext {
+                state: "テスト用入力テキスト",
+                calib_config: &calib_config,
+                gating_config: None,
+                include_logits,
+            };
+            let mut probs_buf = [0.0f64; 2];
+            let answer =
+                resolve_and_gate_answer(&ctx, "q", &question, &logits, &mut probs_buf).unwrap();
+            let expected = include_logits.then(|| logits.to_vec());
+            assert_eq!(answer.logits, expected, "include_logits={include_logits}");
+        }
+    }
+
+    #[test]
     fn test_resolve_batch_answers_slices_padded_logits() {
         let calib_config = CalibrationConfig::default();
         let gating_config = GatingConfig {
@@ -1222,6 +1266,7 @@ mod tests {
             state: "バッチ文脈",
             calib_config: &calib_config,
             gating_config: Some(&gating_config),
+            include_logits: false,
         };
 
         let mut criteria = IndexMap::new();
@@ -1384,6 +1429,7 @@ mod tests {
             state: "テスト用入力テキスト",
             calib_config: &calib_config,
             gating_config: Some(&gating_config),
+            include_logits: false,
         };
 
         let mut criteria = IndexMap::new();
@@ -1415,6 +1461,7 @@ mod tests {
             state: "粗密バッチ文脈",
             calib_config: &calib_config,
             gating_config: Some(&gating_config),
+            include_logits: false,
         };
 
         let mut full_criteria = IndexMap::new();

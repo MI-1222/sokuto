@@ -170,6 +170,7 @@ class SokutoClient:
         gating: dict[str, Any] | None = None,
         enable_state_offloading: bool = False,
         state_hash: str | None = None,
+        include_logits: bool | None = None,
     ) -> dict[str, Any]:
         """単一 State に対する複数質問を一括送信し、判定結果マップを取得する。
 
@@ -181,6 +182,9 @@ class SokutoClient:
             gating (dict[str, Any] | None): ゲーティング設定。
             enable_state_offloading (bool): State 本文の省略最適化。
             state_hash (str | None): キャッシュキー。
+            include_logits (bool | None): 各回答に、温度適用前の生ロジット (`logits`) を含めるかどうか。
+                較正や評価のための項目で、指定した場合に限り送信する。
+                候補の絞り込みを経た回答と、State キャッシュを使う構成の回答には含まれない。
 
         Returns:
             dict[str, Any]: StateBatchResponse 準拠の辞書。
@@ -203,6 +207,8 @@ class SokutoClient:
             payload["gating"] = gating
         if effective_hash is not None:
             payload["state_hash"] = effective_hash
+        if include_logits is not None:
+            payload["include_logits"] = include_logits
 
         req_bytes = orjson.dumps(payload)
 
@@ -499,6 +505,7 @@ class AsyncSokutoClient:
         gating: dict[str, Any] | None = None,
         enable_state_offloading: bool = False,
         state_hash: str | None = None,
+        include_logits: bool | None = None,
     ) -> dict[str, Any]:
         """単一 State に対する複数質問を非同期一括送信し、判定結果マップを取得する。
 
@@ -510,6 +517,9 @@ class AsyncSokutoClient:
             gating (dict[str, Any] | None): ゲーティング設定。
             enable_state_offloading (bool): State 本文の省略最適化。
             state_hash (str | None): キャッシュキー。
+            include_logits (bool | None): 各回答に、温度適用前の生ロジット (`logits`) を含めるかどうか。
+                較正や評価のための項目で、指定した場合に限り送信する。
+                候補の絞り込みを経た回答と、State キャッシュを使う構成の回答には含まれない。
 
         Returns:
             dict[str, Any]: StateBatchResponse 準拠の辞書。
@@ -532,6 +542,8 @@ class AsyncSokutoClient:
             payload["gating"] = gating
         if effective_hash is not None:
             payload["state_hash"] = effective_hash
+        if include_logits is not None:
+            payload["include_logits"] = include_logits
 
         req_bytes = orjson.dumps(payload)
 

@@ -5,7 +5,8 @@
 
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::builder::Resettable;
+use clap::{CommandFactory, Parser};
 use sokuto_cli::{BenchmarkScenario, Cli, Commands, ExecutionProviderArg};
 
 #[test]
@@ -49,8 +50,92 @@ fn test_parse_serve_defaults() {
             assert_eq!(args.session.intra_threads, None);
             assert_eq!(args.session.inter_threads, None);
             assert!(!args.session.no_mem_arena);
+            assert_eq!(args.reference_time, None);
+            assert!(!args.no_attach_reference_time);
         }
         _ => panic!("Serve コマンドがパースされること。"),
+    }
+}
+
+#[test]
+fn test_parse_serve_reference_time_options() {
+    let args = [
+        "sokuto",
+        "serve",
+        "--reference-time",
+        "2026-01-01T00:00:00Z",
+        "--no-attach-reference-time",
+    ];
+    let cli = Cli::try_parse_from(args).expect("引数パースに成功すること。");
+
+    match cli.command {
+        Commands::Serve(args) => {
+            assert_eq!(args.reference_time.as_deref(), Some("2026-01-01T00:00:00Z"));
+            assert!(args.no_attach_reference_time);
+        }
+        _ => panic!("Serve コマンドのパースに失敗。"),
+    }
+}
+
+/// 基準時刻の 2 つの引数は、`sokuto-server` と同じ名前の環境変数を参照する。
+#[test]
+fn test_serve_reference_time_args_read_env() {
+    let command = Cli::command();
+    let serve = command
+        .find_subcommand("serve")
+        .expect("serve サブコマンドがあること。");
+
+    for (id, env) in [
+        ("reference_time", "SOKUTO_REFERENCE_TIME"),
+        (
+            "no_attach_reference_time",
+            "SOKUTO_NO_ATTACH_REFERENCE_TIME",
+        ),
+    ] {
+        let arg = serve
+            .get_arguments()
+            .find(|arg| arg.get_id() == id)
+            .unwrap_or_else(|| panic!("引数 `{id}` があること。"));
+        assert_eq!(
+            arg.get_env().and_then(|name| name.to_str()),
+            Some(env),
+            "引数 `{id}` の環境変数が不一致。"
+        );
+    }
+}
+
+/// 付加を止める指定の値は、`sokuto-server` の環境変数の解釈と同じ結果になる。
+///
+/// プロセスの環境変数を変えないよう、環境変数の参照を外した引数の既定値として値を渡す。
+#[test]
+fn test_serve_no_attach_reference_time_values_follow_server_rule() {
+    for (raw, expected) in [
+        ("1", true),
+        ("true", true),
+        ("YES", true),
+        ("on", true),
+        ("0", false),
+        ("false", false),
+        ("no", false),
+        ("OFF", false),
+        // 真偽値として解釈できない値は、既定 (付加する) になる。
+        ("", false),
+        ("maybe", false),
+        ("y", false),
+    ] {
+        let command = Cli::command().mut_subcommand("serve", |serve| {
+            serve.mut_arg("no_attach_reference_time", |arg| {
+                arg.env(Resettable::Reset).default_value(raw)
+            })
+        });
+        let matches = command
+            .try_get_matches_from(["sokuto", "serve"])
+            .unwrap_or_else(|err| panic!("値 `{raw}` の解釈に失敗: {err}"));
+        let no_attach = matches
+            .subcommand_matches("serve")
+            .expect("serve サブコマンドの解析結果があること。")
+            .get_flag("no_attach_reference_time");
+        assert_eq!(no_attach, expected, "値 `{raw}` の解釈が不一致。");
     }
 }
 

@@ -3,13 +3,14 @@
 //! TypeSafe AI の Jev を参考にした形式の HTTP API サーバーを初期化し、
 //! 指定されたモデルと Execution Provider でエンドポイントを提供する。
 
+use std::convert::Infallible;
 use std::path::PathBuf;
 
 use crate::commands::session_config::SessionArgs;
 use crate::error::CliError;
 use sokuto_server::bootstrap::{
-    ServerBootstrapConfig, StateCacheConfig, resolve_model_description, resolve_model_name,
-    resolve_model_release_date, serve,
+    ServerBootstrapConfig, StateCacheConfig, parse_reference_time, resolve_attach_reference_time,
+    resolve_model_description, resolve_model_name, resolve_model_release_date, serve,
 };
 use sokuto_server::cors::CorsConfig;
 use sokuto_server::env::parse_env_bool;
@@ -63,9 +64,35 @@ pub struct ServeArgs {
     )]
     pub cors_allowed_origins: Vec<String>,
 
+    /// 前処理の基準時刻を固定する(RFC 3339 形式。例: `2026-01-01T00:00:00Z`)。
+    ///
+    /// 相対日時の注記と State 末尾の基準時刻の両方に使う。日付は UTC で計算する。
+    /// 未指定または空白のみの場合は、リクエストごとの現在日時を使う。
+    #[arg(long, env = "SOKUTO_REFERENCE_TIME")]
+    pub reference_time: Option<String>,
+
+    /// State 末尾への基準時刻(`[Reference Time: ...]`)の付加を止める。
+    ///
+    /// 相対日時の注記は引き続き行う。
+    /// 環境変数は `1`, `true`, `yes`, `on` で有効になり、解釈できない値は無効とする。
+    #[arg(
+        long,
+        env = "SOKUTO_NO_ATTACH_REFERENCE_TIME",
+        action = clap::ArgAction::SetTrue,
+        value_parser = parse_no_attach_reference_time
+    )]
+    pub no_attach_reference_time: bool,
+
     /// ONNX Runtime セッション構成引数。
     #[command(flatten)]
     pub session: SessionArgs,
+}
+
+/// `--no-attach-reference-time` の値を、`sokuto-server` の環境変数と同じ規則で解釈する。
+///
+/// フラグを指定した場合は `true` が、環境変数を指定した場合はその値が渡される。
+fn parse_no_attach_reference_time(raw: &str) -> Result<bool, Infallible> {
+    Ok(!resolve_attach_reference_time(Some(raw)))
 }
 
 /// 起動オプションからサーバー起動設定を構築する。
@@ -76,7 +103,7 @@ pub struct ServeArgs {
 /// - `args`: サーバー起動構成パラメータ。
 ///
 /// # エラー
-/// - CORS 許可オリジンの形式が不正な場合に [`CliError::Config`] を返す。
+/// - CORS 許可オリジンの形式が不正な場合、または基準時刻を日時として解釈できない場合に [`CliError::Config`] を返す。
 fn build_bootstrap_config(args: &ServeArgs) -> Result<ServerBootstrapConfig, CliError> {
     let cors_config = CorsConfig::new(&args.cors_allowed_origins)
         .map_err(|err| CliError::Config(err.to_string()))?;
@@ -95,6 +122,8 @@ fn build_bootstrap_config(args: &ServeArgs) -> Result<ServerBootstrapConfig, Cli
     )
     .unwrap_or(false);
     config.state_cache = StateCacheConfig::from_env();
+    config.reference_time = parse_reference_time(args.reference_time.as_deref())?;
+    config.attach_reference_time = !args.no_attach_reference_time;
     Ok(config)
 }
 
@@ -133,6 +162,8 @@ mod tests {
             model_description: DEFAULT_MODEL_DESCRIPTION.to_string(),
             model_release_date: None,
             cors_allowed_origins: Vec::new(),
+            reference_time: None,
+            no_attach_reference_time: false,
             session: SessionArgs {
                 pool_size: 1,
                 provider: None,
@@ -175,6 +206,8 @@ mod tests {
             model_description: " 社内向けの判定モデル。 ".to_string(),
             model_release_date: Some(" 2026-09-15 ".to_string()),
             cors_allowed_origins: Vec::new(),
+            reference_time: None,
+            no_attach_reference_time: false,
             session: SessionArgs {
                 pool_size: 1,
                 provider: None,
@@ -205,6 +238,8 @@ mod tests {
             model_description: " 社内向けの判定モデル。 ".to_string(),
             model_release_date: Some(" 2026-09-15 ".to_string()),
             cors_allowed_origins: Vec::new(),
+            reference_time: None,
+            no_attach_reference_time: false,
             session: SessionArgs {
                 pool_size: 1,
                 provider: None,
@@ -225,5 +260,51 @@ mod tests {
         let config = build_bootstrap_config(&fallback).unwrap();
         assert_eq!(config.model_description, DEFAULT_MODEL_DESCRIPTION);
         assert_eq!(config.model_release_date, None);
+    }
+
+    #[test]
+    fn test_build_bootstrap_config_applies_reference_time_settings() {
+        let args = ServeArgs {
+            host: "127.0.0.1".to_string(),
+            port: 3000,
+            model_dir: PathBuf::from("models/custom"),
+            model_name: DEFAULT_MODEL_NAME.to_string(),
+            model_description: DEFAULT_MODEL_DESCRIPTION.to_string(),
+            model_release_date: None,
+            cors_allowed_origins: Vec::new(),
+            reference_time: None,
+            no_attach_reference_time: false,
+            session: SessionArgs {
+                pool_size: 1,
+                provider: None,
+                intra_threads: None,
+                inter_threads: None,
+                no_mem_arena: false,
+            },
+        };
+        let config = build_bootstrap_config(&args).unwrap();
+        assert_eq!(config.reference_time, None);
+        assert!(config.attach_reference_time);
+
+        let specified = ServeArgs {
+            reference_time: Some("2026-01-01T09:00:00+09:00".to_string()),
+            no_attach_reference_time: true,
+            ..args
+        };
+        let config = build_bootstrap_config(&specified).unwrap();
+        assert_eq!(
+            config.reference_time.map(|time| time.to_rfc3339()),
+            Some("2026-01-01T00:00:00+00:00".to_string())
+        );
+        assert!(!config.attach_reference_time);
+
+        let invalid = ServeArgs {
+            reference_time: Some("2026-01-01".to_string()),
+            ..specified
+        };
+        assert!(matches!(
+            build_bootstrap_config(&invalid),
+            Err(CliError::Config(_))
+        ));
     }
 }

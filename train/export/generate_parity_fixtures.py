@@ -1,10 +1,18 @@
 """Python 参照実装による E2E パリティテスト用ゴールデンフィクスチャ生成スクリプト。
 
-models/default/ 配下の ONNX モデル、トークナイザー、および calibration.json を用いて、
+指定したモデルディレクトリの ONNX モデル、トークナイザー、および calibration.json を用いて、
 代表的な質問プリミティブ (Choice, Score, Noul)、実務再現シナリオ (EC障害、決済、不正検知)、
 および境界値ケースに対する決定論的な推論・較正・Gating 判定結果を JSON 形式で出力する。
+
+フィクスチャは生成に使ったモデルの出力であり、照合する
+`crates/sokuto-server/tests/e2e_parity.rs` の前提モデルと一致させる。
+
+使い方 (`train/` で実行する)::
+
+    uv run python -m export.generate_parity_fixtures [--model-dir <モデル>] [--output <出力先>]
 """
 
+import argparse
 import json
 import math
 import sys
@@ -24,6 +32,22 @@ from contract import (
     compute_normalized_entropy,
     compute_top_margin,
 )
+
+WORKSPACE_DIR = Path(__file__).resolve().parent.parent.parent
+"""ワークスペースのルートディレクトリ。"""
+
+DEFAULT_MODEL_DIR = WORKSPACE_DIR / "models" / "modernbert-130m-fp32"
+"""パリティ検証の前提モデル。`e2e_parity.rs` の参照先と一致させる。"""
+
+DEFAULT_OUTPUT_PATH = (
+    WORKSPACE_DIR
+    / "crates"
+    / "sokuto-server"
+    / "tests"
+    / "fixtures"
+    / "e2e_parity_fixtures.json"
+)
+"""フィクスチャの出力先の既定値。"""
 
 
 def softmax(logits: list[float] | np.ndarray, temperature: float = 1.0) -> list[float]:
@@ -96,7 +120,8 @@ def decide_route(
 
     Args:
         confidence (float): 実効確信度。
-        margin (float | None): 上位2候補の確率マージン (Choice 型のみ)。
+        margin (float | None): 上位2候補の確率マージン。マージン検査は Choice 型だけに適用するため、
+            それ以外の型は None を渡す。
         high_threshold (float): 高確信度下限閾値。
         low_threshold (float): 中確信度下限閾値。
         top_margin_threshold (float): 上位2候補マージン閾値。
@@ -316,7 +341,7 @@ def run_inference_for_question(
         confidence = compute_score_variance_confidence(probs)
         h_norm = compute_normalized_entropy(probs)
         margin = compute_top_margin(probs)
-        route, reason = decide_route(confidence, margin, high_th, low_th, margin_th)
+        route, reason = decide_route(confidence, None, high_th, low_th, margin_th)
 
         # ラベル重複検査
         criteria_list = criteria_data if isinstance(criteria_data, list) else []
@@ -368,14 +393,18 @@ def run_inference_for_question(
     raise ValueError(f"未知の質問タイプです: {question_type}。")
 
 
-def generate_all_fixtures() -> dict[str, Any]:
+def generate_all_fixtures(model_dir: Path) -> dict[str, Any]:
     """全パリティ検証用ケースを構築し、Python 側の推論結果を集約する。
+
+    Args:
+        model_dir (Path): 期待値の生成に使うモデルディレクトリ。
 
     Returns:
         dict[str, Any]: フィクスチャ全体の辞書構造。
+
+    Raises:
+        FileNotFoundError: モデルまたはトークナイザーが無い場合。
     """
-    workspace_dir = Path(__file__).resolve().parent.parent.parent
-    model_dir = workspace_dir / "models" / "default"
     onnx_path = model_dir / "model.onnx"
     tok_path = model_dir / "tokenizer.json"
     calib_path = model_dir / "calibration.json"
@@ -658,7 +687,7 @@ def generate_all_fixtures() -> dict[str, Any]:
     return {
         "version": "1.0",
         "description": "Python Reference vs Rust sokuto-server E2E Parity Fixtures",
-        "generated_with": "sbintuitions/modernbert-ja-130m + models/default/model.onnx",
+        "generated_with": f"models/{model_dir.name}/model.onnx",
         "num_cases": len(fixture_cases),
         "cases": fixture_cases,
     }
@@ -666,19 +695,32 @@ def generate_all_fixtures() -> dict[str, Any]:
 
 def main() -> None:
     """メイン実行関数。"""
-    workspace_dir = Path(__file__).resolve().parent.parent.parent
-    fixtures_dir = workspace_dir / "crates" / "sokuto-server" / "tests" / "fixtures"
-    fixtures_dir.mkdir(parents=True, exist_ok=True)
-    out_file = fixtures_dir / "e2e_parity_fixtures.json"
+    parser = argparse.ArgumentParser(
+        description="E2E パリティのフィクスチャを生成する。"
+    )
+    parser.add_argument(
+        "--model-dir",
+        type=Path,
+        default=DEFAULT_MODEL_DIR,
+        help="期待値の生成に使うモデルディレクトリ。",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_OUTPUT_PATH,
+        help="フィクスチャの出力先。",
+    )
+    args = parser.parse_args()
 
     print("[INFO] ゴールデンフィクスチャの生成を開始します...")
-    fixtures = generate_all_fixtures()
+    fixtures = generate_all_fixtures(args.model_dir.resolve())
 
-    with open(out_file, "w", encoding="utf-8") as f:
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with open(args.output, "w", encoding="utf-8") as f:
         json.dump(fixtures, f, ensure_ascii=False, indent=2)
 
     print(
-        f"[SUCCESS] {len(fixtures['cases'])} 件のフィクスチャを保存しました: {out_file}"
+        f"[SUCCESS] {len(fixtures['cases'])} 件のフィクスチャを保存しました: {args.output}"
     )
 
 

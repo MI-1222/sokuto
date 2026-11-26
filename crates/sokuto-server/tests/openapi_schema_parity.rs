@@ -420,6 +420,98 @@ fn test_criteria_untagged_schema_compatibility() {
     assert!(json_list.is_array());
 }
 
+/// `$ref` を 1 段ずつたどり、参照先のスキーマを返す。参照でなければそのまま返す。
+fn resolve_schema<'a>(
+    spec_json: &'a serde_json::Value,
+    mut schema: &'a serde_json::Value,
+) -> &'a serde_json::Value {
+    while let Some(reference) = schema["$ref"].as_str() {
+        let pointer = reference
+            .strip_prefix('#')
+            .expect("参照は文書内を指すこと。");
+        schema = spec_json
+            .pointer(pointer)
+            .unwrap_or_else(|| panic!("参照先 '{reference}' が仕様書に存在すること。"));
+    }
+    schema
+}
+
+/// `Criteria` の Choice の値と Score の要素が、読み込みで受け付ける型と一致することを確かめる。
+#[test]
+fn test_criteria_element_schema_matches_accepted_types() {
+    let spec = generate_openapi_spec();
+    let spec_json = serde_json::to_value(&spec).expect("JSON シリアライズに成功すること。");
+
+    let one_of = spec_json["components"]["schemas"]["Criteria"]["oneOf"]
+        .as_array()
+        .expect("Criteria は oneOf 配列として定義されていること。");
+    let map_values = &one_of
+        .iter()
+        .find(|s| s["type"] == "object")
+        .expect("Map 形式の定義が存在すること。")["additionalProperties"];
+    let list_items = &one_of
+        .iter()
+        .find(|s| s["type"] == "array")
+        .expect("List 形式の定義が存在すること。")["items"];
+
+    for (name, element) in [("Choice の値", map_values), ("Score の要素", list_items)] {
+        let variants = resolve_schema(&spec_json, element)["oneOf"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}が oneOf で定義されていること: {element}"));
+        let mut types: Vec<&str> = variants
+            .iter()
+            .map(|variant| {
+                variant["type"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}の各型に type があること: {variant}"))
+            })
+            .collect();
+        types.sort_unstable();
+        assert_eq!(
+            types,
+            ["array", "null", "object", "string"],
+            "{name}の型が一致すること。"
+        );
+
+        // 配列の要素には、型の制約が無いこと。
+        let array = variants
+            .iter()
+            .find(|variant| variant["type"] == "array")
+            .expect("array の定義が存在すること。");
+        assert!(
+            array["items"].get("type").is_none(),
+            "{name}の配列の要素は型を制限しないこと: {array}"
+        );
+    }
+
+    // 仕様書に載せた型は読み込め、載せていない型は拒否すること。
+    let accepted = [
+        serde_json::json!("低"),
+        serde_json::json!({"level": 1}),
+        serde_json::json!([1, "低"]),
+        serde_json::json!(null),
+    ];
+    let rejected = [
+        serde_json::json!(1),
+        serde_json::json!(1.5),
+        serde_json::json!(true),
+    ];
+    for (values, expected) in [(&accepted[..], true), (&rejected[..], false)] {
+        for value in values {
+            for criteria in [
+                serde_json::json!({"a": value}),
+                serde_json::json!([value, "高"]),
+            ] {
+                assert_eq!(
+                    serde_json::from_value::<Criteria>(criteria.clone()).is_ok(),
+                    expected,
+                    "読み込みの可否が仕様書と一致すること: {criteria}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn test_gating_metadata_schema_and_serialization_parity() {
     let spec = generate_openapi_spec();

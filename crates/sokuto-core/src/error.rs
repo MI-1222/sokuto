@@ -79,9 +79,11 @@ pub enum CoreError {
         question_type: QuestionType,
     },
 
-    /// 評価基準(Criteria)に空文字または空白のみのラベル・説明文が含まれる場合のエラー。
+    /// Choice 型の候補識別子が空文字または空白のみの場合のエラー。
+    ///
+    /// 候補の説明文と、Score 型の段階では返さない。
     #[error(
-        "{prefix}Criteria のラベルまたは説明文が空です。空白以外の文字列を指定してください。",
+        "{prefix}Criteria の候補識別子が空です。空白以外の文字列を指定してください。",
         prefix = question_prefix(question_id)
     )]
     EmptyCriteriaLabel {
@@ -89,15 +91,17 @@ pub enum CoreError {
         question_id: Option<String>,
     },
 
-    /// 評価基準(Criteria)に重複するラベルまたは説明文が含まれる場合のエラー。
+    /// Choice 型の候補識別子が、前後の空白を除くと重複する場合のエラー。
+    ///
+    /// 候補の説明文と、Score 型の段階では返さない。
     #[error(
-        "{prefix}Criteria に重複するラベルまたは説明文 '{label}' が指定されました。",
+        "{prefix}Criteria に重複する候補識別子 '{label}' が指定されました。",
         prefix = question_prefix(question_id)
     )]
     DuplicateCriteriaLabel {
         /// 対象の質問識別子(任意)。
         question_id: Option<String>,
-        /// 重複が検出されたラベルまたは説明文。
+        /// 重複が検出された候補識別子。
         label: String,
     },
 
@@ -256,12 +260,12 @@ mod tests {
         let empty_err = CoreError::EmptyCriteriaLabel { question_id: None };
         assert_eq!(
             empty_err.to_string(),
-            "Criteria のラベルまたは説明文が空です。空白以外の文字列を指定してください。"
+            "Criteria の候補識別子が空です。空白以外の文字列を指定してください。"
         );
         let empty_with_id = empty_err.with_question_id("intent");
         assert_eq!(
             empty_with_id.to_string(),
-            "質問 'intent': Criteria のラベルまたは説明文が空です。空白以外の文字列を指定してください。"
+            "質問 'intent': Criteria の候補識別子が空です。空白以外の文字列を指定してください。"
         );
 
         let dup_err = CoreError::DuplicateCriteriaLabel {
@@ -270,12 +274,12 @@ mod tests {
         };
         assert_eq!(
             dup_err.to_string(),
-            "Criteria に重複するラベルまたは説明文 '満足' が指定されました。"
+            "Criteria に重複する候補識別子 '満足' が指定されました。"
         );
         let dup_with_id = dup_err.with_question_id("satisfaction");
         assert_eq!(
             dup_with_id.to_string(),
-            "質問 'satisfaction': Criteria に重複するラベルまたは説明文 '満足' が指定されました。"
+            "質問 'satisfaction': Criteria に重複する候補識別子 '満足' が指定されました。"
         );
     }
 }

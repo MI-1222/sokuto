@@ -10,6 +10,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use sokuto_runtime::dag::schema::{DagDefinition, DagNodeType};
 
+use super::common::warn_duplicate_score_levels;
 use crate::error::{ErrorResponse, ServerError};
 use crate::extract::ApiJson;
 use crate::metrics::{record_dag_execution, record_dag_node_execution};
@@ -51,6 +52,14 @@ pub async fn dag_handler(
     let mut dag_def: DagDefinition = req.dag.into();
     let requested_timeout = req.timeout_ms.unwrap_or(dag_def.timeout_ms);
     dag_def.timeout_ms = requested_timeout.min(MAX_DAG_TIMEOUT_MS);
+
+    // ガードレールが書き換える前の、クライアントが指定した段階の説明文を調べる。
+    warn_duplicate_score_levels(
+        dag_def
+            .nodes
+            .iter()
+            .filter_map(|(node_id, node)| Some((node_id, node.question()?))),
+    );
 
     // 2. ガードレールパイプラインの適用 (OOM 防壁、禁止語 Fast-Fail、特殊トークン無害化、State 線形化)
     //    前処理はノードの質問を書き換えるため、Score 型のラベル復元に必要な元の質問を先に退避する。

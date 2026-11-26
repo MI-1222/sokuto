@@ -13,6 +13,7 @@ import { synthesizeTriagePrompt } from "./triage.js";
 import type {
   CascadeResult,
   CascadeSource,
+  Criteria,
   GatingConfig,
   GatingDecision,
   SokutoRequest,
@@ -68,7 +69,7 @@ export class SokutoCascadeClient {
    */
   async predictQuestion<T = unknown>(params: {
     instruction: string;
-    criteria?: Record<string, string> | string[] | null;
+    criteria?: Criteria | null;
     state: unknown;
     questionType?: "choice" | "score" | "noul" | string;
     questionId?: string;
@@ -325,7 +326,7 @@ export class SokutoCascadeClient {
 
   private async escalateToSystem2<T>(params: {
     instruction: string;
-    criteria?: Record<string, string> | string[] | null;
+    criteria?: Criteria | null;
     state: unknown;
     gating: GatingDecision;
     startTime: number;

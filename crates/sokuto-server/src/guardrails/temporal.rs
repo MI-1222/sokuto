@@ -1,8 +1,9 @@
 //! # 相対日時正規化・時間的接地モジュール (Temporal Grounding)
 //!
 //! 小規模言語モデルの弱点 (Jaggedness) である相対日時の解釈誤差を低減するため、
-//! 「今日」「3日前」「先週」などの相対日時表現を、基準タイムスタンプに基づき
+//! 「今日」「明日」「3日前」などの日単位の相対日時表現を、基準タイムスタンプに基づき
 //! 決定論的に絶対日付注記付きの表現へとインライン正規化する。
+//! 「先週」「来月」「昨年」などの週・月・年の単位の表現は、注記の対象外である。
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -27,7 +28,14 @@ pub struct TemporalConfig {
     /// 相対日時表現のインライン絶対化を有効にするか。
     pub enable_inline_normalization: bool,
     /// State 末尾に基準時刻メタデータ (`[Reference Time: ...]`) を付加するか。
+    ///
+    /// 偽にしても、日付の絶対化は `enable_inline_normalization` に従って行う。
     pub attach_reference_time: bool,
+    /// 固定する基準日時。`None` の場合は、前処理を行う時点の現在日時を使う。
+    ///
+    /// 日付の絶対化と基準時刻メタデータの両方で同一の値を参照する。
+    /// パイプラインの呼び出しで基準日時を直接指定した場合は、指定した値を優先する。
+    pub reference_time: Option<DateTime<Utc>>,
     /// 基準日時のタイムゾーンオフセット (例: JST は +09:00、UTC は +00:00)。
     ///
     /// 日付の絶対化と基準時刻メタデータの両方で同一の値を参照する。
@@ -39,6 +47,7 @@ impl Default for TemporalConfig {
         Self {
             enable_inline_normalization: true,
             attach_reference_time: true,
+            reference_time: None,
             timezone_offset: FixedOffset::east_opt(0).expect("UTC オフセットは常に有効。"),
         }
     }

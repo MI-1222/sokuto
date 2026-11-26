@@ -346,10 +346,8 @@ async fn test_gating_partial_patch_application_and_rejection() {
         "questions": questions,
         "gating": {
             "enabled": true,
-            "thresholds": {
-                "high_threshold": 0.20,
-                "low_threshold": 0.80
-            }
+            "high_threshold": 0.20,
+            "low_threshold": 0.80
         }
     });
 
@@ -364,6 +362,13 @@ async fn test_gating_partial_patch_application_and_rejection() {
 
     let resp_err = app.oneshot(req_err).await.unwrap();
     assert_eq!(resp_err.status(), StatusCode::BAD_REQUEST);
+    let body_bytes = resp_err.into_body().collect().await.unwrap().to_bytes();
+    let json_val: Value = serde_json::from_slice(&body_bytes).unwrap();
+    let message = json_val["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("low_threshold"),
+        "逆転した閾値を理由に拒否されること。message: {message}"
+    );
 }
 
 /// 空 State オフロード判定時にガードレールで勝手なタイムスタンプ追記が行われず、

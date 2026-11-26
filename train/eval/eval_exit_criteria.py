@@ -25,6 +25,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from unittest.mock import AsyncMock
+from urllib.parse import urlparse
 
 # ワークスペースルートおよび関連パッケージを sys.path に追加する。
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -33,8 +34,9 @@ sys.path.insert(0, str(WORKSPACE_ROOT / "sdk" / "python"))
 
 from pydantic import BaseModel, Field
 
-from eval.bench_counterfactual import CounterfactualEvaluator
+from eval.bench_counterfactual import CounterfactualEvaluator, SokutoDagExecutor
 from eval.bench_multiclass import MulticlassEvaluator
+from schema.client import SokutoClient
 
 
 @dataclass
@@ -46,8 +48,10 @@ class CriterionResult:
         target_metric: 対象メトリクス名。
         threshold_display: 目標閾値の文字列表現。
         measured_display: 実測値の文字列表現。
-        passed: 合格フラグ。
+        passed: 合格フラグ。判定対象外の場合は True とし、サブシステムの合否に影響させない。
         details: 詳細メトリクス辞書。
+        not_applicable: 実測ではない値のため判定できない場合に True。
+            合格・不合格のどちらの件数にも数えない。
     """
 
     name: str
@@ -56,6 +60,21 @@ class CriterionResult:
     measured_display: str
     passed: bool
     details: dict[str, Any]
+    not_applicable: bool = False
+
+
+def criterion_status_label(criterion: CriterionResult) -> str:
+    """基準の判定結果を、表示用のラベルに変換する。
+
+    Args:
+        criterion: 評価基準の結果。
+
+    Returns:
+        str: 判定対象外なら `➖ 判定対象外`、合格なら `✅ PASS`、不合格なら `❌ FAIL`。
+    """
+    if criterion.not_applicable:
+        return "➖ 判定対象外"
+    return "✅ PASS" if criterion.passed else "❌ FAIL"
 
 
 @dataclass
@@ -166,12 +185,51 @@ def parse_args() -> argparse.Namespace:
         help="実モデル (ONNX/Runtime) 推論モード (モデルファイル必須のリリース検証用)。",
     )
     parser.add_argument(
+        "--server-url",
+        type=str,
+        default=None,
+        help=(
+            "反事実対照テストの実測に使う sokuto-server の URL (例: http://localhost:8080)。"
+            "`--no-simulated` で `--subsystem` が `all` か `dag` のときに必須。"
+        ),
+    )
+    parser.add_argument(
         "--model-path",
         type=str,
         default=None,
         help="実モデル推論評価時のモデルチェックポイントまたは ONNX ファイルパス。",
     )
     return parser.parse_args()
+
+
+def build_dag_executor(
+    simulated: bool, server_url: str | None
+) -> SokutoDagExecutor | None:
+    """反事実対照テストの実測に使う DAG 実行器を作る。
+
+    Args:
+        simulated: シミュレーション推論フラグ。True のときは実行器を作らない。
+        server_url: sokuto-server の URL (スキームが http か https で、ホストを含むもの)。
+
+    Returns:
+        SokutoDagExecutor | None: 実測のときは実行器。シミュレーションのときは None。
+
+    Raises:
+        ValueError: 実測なのに `server_url` が無い、または形式が不正な場合。
+    """
+    if simulated:
+        return None
+    url = (server_url or "").strip()
+    if not url:
+        raise ValueError(
+            "実測 (`--no-simulated`) には `--server-url` の指定が必要です。"
+        )
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(
+            f"`--server-url` は http://ホスト または https://ホスト の形式で指定してください: {url}"
+        )
+    return SokutoDagExecutor(SokutoClient(base_url=url))
 
 
 def run_rust_dag_benchmark() -> tuple[bool, str]:
@@ -211,13 +269,14 @@ def evaluate_dag_control(
     contrast_dir: Path,
     simulated: bool,
     skip_rust: bool,
+    dag_executor: Any = None,
 ) -> SubsystemEvaluationReport:
     """複合推論制御 (Banking77-ja & 反事実対照 & Rust DAG) の定量評価を実行する。
 
     Exit Criteria:
     - 多クラス分類精度 >= 85.0%
     - 複合推論 CPU 遅延 p50 <= 40.0ms
-    - 前提可変ルール誤適用率 < 2.0%
+    - 前提可変ルール誤適用率の片側 95% 上限 < 2.0%
     - 階層結合後 ECE <= 6.0%
     - Rust DAG スケジューラ遅延 < 0.03ms
 
@@ -226,10 +285,19 @@ def evaluate_dag_control(
         contrast_dir: Contrast Sets ディレクトリパス。
         simulated: シミュレーション推論フラグ。
         skip_rust: Rust テストスキップフラグ。
+        dag_executor: 反事実対照テストの実測に使う DAG 実行器。
+            `simulated=False` のときは必須で、`simulated=True` のときは使われない。
+
+    Raises:
+        ValueError: `simulated=False` で `dag_executor` が無い場合。
 
     Returns:
         SubsystemEvaluationReport: 複合推論制御評価レポート。
     """
+    if not simulated and dag_executor is None:
+        raise ValueError(
+            "実測 (`simulated=False`) には `dag_executor` の指定が必要です。"
+        )
     print("\n▶ [1/5] 複合推論制御 (DAG Routing & Contrast Sets) 評価中...")
 
     # 1. 多クラス意図分類ベンチマーク
@@ -245,6 +313,7 @@ def evaluate_dag_control(
     cf_result = cf_evaluator.evaluate_directory(
         contrast_dir=contrast_dir,
         simulated=simulated,
+        dag_executor=dag_executor,
     )
 
     # 3. Rust ランタイム側のオーバーヘッド検証
@@ -271,13 +340,26 @@ def evaluate_dag_control(
         details={"latency_ms": hier_res.p50_latency_ms},
     )
 
+    # シミュレーションの結果は乱数であり、判定しない。実測は DAG 実行器を渡したときだけ成立する。
+    is_measured = not simulated
     c3 = CriterionResult(
         name="動的ルール誤適用率 (Contrast Sets)",
-        target_metric="誤適用率",
+        target_metric="誤適用率の片側 95% 上限",
         threshold_display="< 2.00 %",
-        measured_display=f"{cf_result.overall_dag_misapplication_rate * 100.0:.2f} %",
-        passed=cf_result.overall_dag_misapplication_rate < 0.020,
-        details={"misapplication_rate": cf_result.overall_dag_misapplication_rate},
+        measured_display=(
+            f"{cf_result.dag_misapplication_upper_95 * 100.0:.2f} % "
+            f"(点推定 {cf_result.overall_dag_misapplication_rate * 100.0:.2f} %, "
+            f"N={cf_result.overall_total_pairs})"
+            if is_measured
+            else "判定対象外 (実測が必要。シミュレーションの値のため)"
+        ),
+        passed=(not cf_result.is_minimum_line_only) if is_measured else True,
+        details={
+            "misapplication_rate": cf_result.overall_dag_misapplication_rate,
+            "upper_95": cf_result.dag_misapplication_upper_95,
+            "total_pairs": cf_result.overall_total_pairs,
+        },
+        not_applicable=not is_measured,
     )
 
     c4 = CriterionResult(
@@ -305,9 +387,7 @@ def evaluate_dag_control(
     print(
         f"  - CPU 遅延 p50: {c2.measured_display} ({'PASS' if c2.passed else 'FAIL'})"
     )
-    print(
-        f"  - ルール誤適用率: {c3.measured_display} ({'PASS' if c3.passed else 'FAIL'})"
-    )
+    print(f"  - ルール誤適用率: {c3.measured_display} ({criterion_status_label(c3)})")
     print(f"  - 階層 ECE: {c4.measured_display} ({'PASS' if c4.passed else 'FAIL'})")
     print(
         f"  - Rust DAG 保証: {c5.measured_display} ({'PASS' if c5.passed else 'FAIL'})"
@@ -792,19 +872,38 @@ def generate_reports(
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     all_subsystems_passed = all(r.passed for r in subsystem_reports)
-    total_criteria = sum(len(r.criteria) for r in subsystem_reports)
-    passed_criteria = sum(
-        sum(1 for c in r.criteria if c.passed) for r in subsystem_reports
+    # 判定対象外の基準は、合格率の分母にも分子にも数えない。
+    # 判定した基準が 1 件も無い場合は、合格にせず未判定とする。
+    total_criteria = sum(
+        sum(1 for c in r.criteria if not c.not_applicable) for r in subsystem_reports
     )
+    passed_criteria = sum(
+        sum(1 for c in r.criteria if c.passed and not c.not_applicable)
+        for r in subsystem_reports
+    )
+
+    if total_criteria == 0:
+        overall_status = "NOT_EVALUATED"
+        overall_status_label = "➖ 判定なし (NOT_EVALUATED)"
+    elif all_subsystems_passed:
+        overall_status = "APPROVED"
+        overall_status_label = "✅ 合格 (APPROVED)"
+    else:
+        overall_status = "REJECTED"
+        overall_status_label = "❌ 不合格 (REJECTED)"
 
     # 1. JSON レポート生成
     report_data = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "overall_status": "APPROVED" if all_subsystems_passed else "REJECTED",
+        "overall_status": overall_status,
         "summary": {
             "total_criteria": total_criteria,
             "passed_criteria": passed_criteria,
             "failed_criteria": total_criteria - passed_criteria,
+            "not_applicable_criteria": sum(
+                sum(1 for c in r.criteria if c.not_applicable)
+                for r in subsystem_reports
+            ),
             "pass_rate": passed_criteria / total_criteria
             if total_criteria > 0
             else 0.0,
@@ -825,12 +924,16 @@ def generate_reports(
     )
 
     # 2. Markdown レポート生成
+    not_applicable_criteria = report_data["summary"]["not_applicable_criteria"]
+    pass_rate_percent = (
+        passed_criteria / total_criteria * 100.0 if total_criteria > 0 else 0.0
+    )
     md_lines: list[str] = [
         "# Exit Criteria 総合評価レポート",
         "",
         f"- **評価日時**: `{report_data['timestamp']}`",
-        f"- **総合合否判定**: **{'✅ 合格 (APPROVED)' if all_subsystems_passed else '❌ 不合格 (REJECTED)'}**",
-        f"- **基準達成率**: `{passed_criteria} / {total_criteria}` ({passed_criteria / total_criteria * 100.0:.1f}%)",
+        f"- **総合合否判定**: **{overall_status_label}**",
+        f"- **基準達成率**: `{passed_criteria} / {total_criteria}` ({pass_rate_percent:.1f}%、判定対象外 {not_applicable_criteria} 件を除く)",
         "",
         "## サブシステム別 定量 Exit Criteria 合否判定一覧",
         "",
@@ -840,7 +943,7 @@ def generate_reports(
 
     for sr in subsystem_reports:
         for c in sr.criteria:
-            status_icon = "✅ PASS" if c.passed else "❌ FAIL"
+            status_icon = criterion_status_label(c)
             md_lines.append(
                 f"| **{sr.subsystem}** | {c.name} | `{c.threshold_display}` | **`{c.measured_display}`** | {status_icon} |"
             )
@@ -852,7 +955,14 @@ def generate_reports(
             "",
             (
                 "全サブシステム (複合推論制御、ガードレール性能、スキーマ変換オーバーヘッド、"
-                "カスケード運用効率&精度、自己進化健全性) の定量 Exit Criteria をすべて達成したことを客観的に実証しました。"
+                "カスケード運用効率&精度、自己進化健全性) の定量 Exit Criteria のうち、判定した基準をすべて達成しました。"
+                + (
+                    f"判定対象外の {not_applicable_criteria} 件は、実測が必要なため未判定です。"
+                    if not_applicable_criteria > 0
+                    else ""
+                )
+                if all_subsystems_passed and total_criteria > 0
+                else "判定した基準が 1 件も無いため、合否は未判定です。"
                 if all_subsystems_passed
                 else "一部の Exit Criteria が目標基準を満たしていません。詳細ログを確認してください。"
             ),
@@ -894,12 +1004,21 @@ def main() -> None:
 
     target = args.subsystem
     if target in ("all", "dag"):
-        rep_dag = evaluate_dag_control(
-            banking77_path=b77_path,
-            contrast_dir=contrast_dir,
-            simulated=args.simulated,
-            skip_rust=args.skip_rust,
-        )
+        try:
+            dag_executor = build_dag_executor(args.simulated, args.server_url)
+        except ValueError as e:
+            sys.exit(f"❌ {e}")
+        try:
+            rep_dag = evaluate_dag_control(
+                banking77_path=b77_path,
+                contrast_dir=contrast_dir,
+                simulated=args.simulated,
+                skip_rust=args.skip_rust,
+                dag_executor=dag_executor,
+            )
+        finally:
+            if dag_executor is not None:
+                dag_executor.client.close()
         subsystem_reports.append(rep_dag)
 
     if target in ("all", "guardrail"):
@@ -929,7 +1048,7 @@ def main() -> None:
     for sr in subsystem_reports:
         print(f"\n【{sr.subsystem}】: {'✅ ALL PASS' if sr.passed else '❌ FAIL'}")
         for c in sr.criteria:
-            badge = "✅ PASS" if c.passed else "❌ FAIL"
+            badge = criterion_status_label(c)
             print(
                 f"  - {c.name}: {c.measured_display} (基準: {c.threshold_display}) [{badge}]"
             )

@@ -6,7 +6,8 @@
 use sokuto_core::contract::model_spec::{
     MAX_NUM_OPTIONS, MAX_SCORE_LEVELS, MIN_NUM_OPTIONS, MIN_SCORE_LEVELS, TOKEN_OPTION_MARKER,
 };
-use sokuto_core::schema::{Criteria, Question, QuestionType, choice_description};
+use sokuto_core::identifier::resolve_choice_criteria;
+use sokuto_core::schema::{Criteria, Question, QuestionType};
 
 use crate::error::{Result, RuntimeError};
 
@@ -27,7 +28,7 @@ pub struct FormattedPrompt {
 /// 質問仕様からフォーマット済みプロンプトパーツを生成する。
 ///
 /// # 挙動仕様
-/// - **Choice 型**: `Criteria::Map` の要素順序を保持し、各記述の先頭に `[OP]` を付与して半角スペースで結合する。説明文が空の候補は、候補識別子を記述として用いる。
+/// - **Choice 型**: `Criteria::Map` の要素順序を保持し、各記述の先頭に `[OP]` を付与して半角スペースで結合する。説明文が空の候補は、候補識別子を記述として用いる。ASCII の記号的でない識別子は語に区切る (規則と衝突の扱いは `sokuto_core::identifier`)。候補キーは元の識別子のまま保持する。
 /// - **Score 型**: `Criteria::List` の段階順序を保持し、各段階の先頭に `[OP]` を付与して半角スペースで結合する。候補キーは `"0"`, `"1"`, ... とする。
 /// - **Noul 型**: 暗黙の真偽2候補 `"[OP] 真 (True) [OP] 偽 (False)"` を展開し、候補キーは `["true", "false"]` とする。
 ///
@@ -61,12 +62,9 @@ pub fn format_prompt(question: &Question) -> Result<FormattedPrompt> {
             let mut option_keys = Vec::with_capacity(count);
             let mut criteria_parts = Vec::with_capacity(count);
 
-            for (key, desc) in map {
+            for (key, input) in map.keys().zip(resolve_choice_criteria(map)) {
                 option_keys.push(key.clone());
-                criteria_parts.push(format!(
-                    "{TOKEN_OPTION_MARKER} {}",
-                    choice_description(key, desc)
-                ));
+                criteria_parts.push(format!("{TOKEN_OPTION_MARKER} {input}"));
             }
 
             let criteria_text = criteria_parts.join(" ");
@@ -181,6 +179,51 @@ mod tests {
             formatted
                 .suffix
                 .contains("Criteria: [OP] カードの有効化 [OP] status [OP] other")
+        );
+    }
+
+    #[test]
+    fn test_format_prompt_choice_splits_identifier_for_empty_description() {
+        let criteria = IndexMap::from([
+            ("activate_my_card".to_string(), String::new()),
+            ("lostOrStolen".to_string(), "  ".to_string()),
+            ("card_fee".to_string(), "手数料の確認".to_string()),
+            ("解約".to_string(), String::new()),
+            ("A".to_string(), String::new()),
+        ]);
+
+        let question = Question::new_choice("意図を分類せよ。", criteria);
+        let formatted = format_prompt(&question).unwrap();
+
+        assert_eq!(
+            formatted.suffix,
+            "\nInstructions: 意図を分類せよ。\nCriteria: [OP] activate my card [OP] lost or stolen [OP] 手数料の確認 [OP] 解約 [OP] A"
+        );
+        // 応答のキーになる候補識別子は、区切らない。
+        assert_eq!(
+            formatted.option_keys,
+            vec!["activate_my_card", "lostOrStolen", "card_fee", "解約", "A"]
+        );
+    }
+
+    #[test]
+    fn test_format_prompt_choice_keeps_identifiers_on_collision() {
+        let criteria = IndexMap::from([
+            ("card_lost".to_string(), String::new()),
+            ("cardLost".to_string(), String::new()),
+            ("top_up".to_string(), String::new()),
+        ]);
+
+        let question = Question::new_choice("意図を分類せよ。", criteria);
+        let formatted = format_prompt(&question).unwrap();
+
+        assert_eq!(
+            formatted.suffix,
+            "\nInstructions: 意図を分類せよ。\nCriteria: [OP] card_lost [OP] cardLost [OP] top up"
+        );
+        assert_eq!(
+            formatted.option_keys,
+            vec!["card_lost", "cardLost", "top_up"]
         );
     }
 

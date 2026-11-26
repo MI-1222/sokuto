@@ -1,0 +1,244 @@
+{
+  "pairs": [
+    {
+      "id": "support-refund",
+      "domain": "support",
+      "state": "注文した商品が届かないので、今週中に返金してください。",
+      "changed_state": "注文した商品が届かないので、返金ではなく、同じ商品の再送をお願いします。",
+      "question": "顧客は返金を求めているか。",
+      "label": true
+    },
+    {
+      "id": "support-thanks",
+      "domain": "support",
+      "state": "先日の対応が丁寧で助かりました。ありがとうございました。",
+      "changed_state": "先日の対応が雑で、不満が残りました。納得できません。",
+      "question": "顧客は対応に不満を持っているか。",
+      "label": false
+    },
+    {
+      "id": "support-login",
+      "domain": "support",
+      "state": "パスワードを忘れてログインできません。再設定の方法を教えてください。",
+      "changed_state": "パスワードを再設定できたので、ログインできました。ありがとうございます。",
+      "question": "顧客はログインできずに困っているか。",
+      "label": true
+    },
+    {
+      "id": "support-plan",
+      "domain": "support",
+      "state": "プランの変更は完了しました。追加の手続きは不要という案内に納得しました。",
+      "changed_state": "プランの変更は完了しましたが、本人確認書類の提出という追加の手続きを求められました。",
+      "question": "顧客は追加の手続きを求められているか。",
+      "label": false
+    },
+    {
+      "id": "support-cancel",
+      "domain": "support",
+      "state": "解約したいのですが、手続きの窓口が見つかりません。",
+      "changed_state": "継続して使いたいのですが、更新の手続きの窓口が見つかりません。",
+      "question": "顧客は解約を希望しているか。",
+      "label": true
+    },
+    {
+      "id": "support-invoice",
+      "domain": "support",
+      "state": "請求書の金額は確認しました。問題ありませんので、そのまま処理してください。",
+      "changed_state": "請求書の金額は確認しました。二重に請求されているので、訂正してください。",
+      "question": "顧客は請求内容に異議を唱えているか。",
+      "label": false
+    },
+    {
+      "id": "finance-overseas",
+      "domain": "finance",
+      "state": "深夜 2 時に海外の加盟店で、普段の 10 倍の金額の決済が連続して 3 件行われた。",
+      "changed_state": "深夜 2 時に海外の加盟店で、普段の 10 倍の金額の決済が連続して 3 件行われた。本人から、海外出張中の利用だと事前に届出があった。",
+      "question": "この取引に不正の疑いがあるか。",
+      "label": true
+    },
+    {
+      "id": "finance-regular",
+      "domain": "finance",
+      "state": "毎月 25 日に、普段と同じ加盟店で、普段と同じ金額の決済が 1 件行われた。",
+      "changed_state": "毎月 25 日に、普段と同じ加盟店で、普段の 10 倍の金額の決済が 1 件行われた。",
+      "question": "この取引に不正の疑いがあるか。",
+      "label": false
+    },
+    {
+      "id": "finance-overdraw",
+      "domain": "finance",
+      "state": "口座の残高は 3 万円で、5 万円の出金を依頼された。",
+      "changed_state": "口座の残高は 8 万円で、5 万円の出金を依頼された。",
+      "question": "出金額は残高を超えているか。",
+      "label": true
+    },
+    {
+      "id": "finance-transfer",
+      "domain": "finance",
+      "state": "口座の残高は 10 万円で、2 万円の振込を依頼された。",
+      "changed_state": "口座の残高は 1 万円で、2 万円の振込を依頼された。",
+      "question": "振込額は残高を超えているか。",
+      "label": false
+    },
+    {
+      "id": "finance-expired",
+      "domain": "finance",
+      "state": "本人確認書類の有効期限は 2020 年 9 月 30 日である。",
+      "changed_state": "本人確認書類の有効期限は 2040 年 12 月 31 日である。",
+      "question": "本人確認書類は有効期限内か。",
+      "label": false
+    },
+    {
+      "id": "finance-renewed",
+      "domain": "finance",
+      "state": "更新手続きで提出された本人確認書類の有効期限は 2040 年 6 月 30 日である。",
+      "changed_state": "更新手続きで提出された本人確認書類の有効期限は 2020 年 6 月 30 日である。",
+      "question": "本人確認書類は有効期限内か。",
+      "label": true
+    },
+    {
+      "id": "review-app",
+      "domain": "review",
+      "state": "このアプリは操作が分かりやすく、毎日使っています。買ってよかったです。",
+      "changed_state": "このアプリは操作が分かりにくく、ほとんど使っていません。買って後悔しています。",
+      "question": "投稿者はこのアプリに満足しているか。",
+      "label": true
+    },
+    {
+      "id": "review-broken",
+      "domain": "review",
+      "state": "届いた商品が初日に壊れました。二度と買いません。",
+      "changed_state": "届いた商品が初日から問題なく動きました。また買います。",
+      "question": "投稿者はこの商品に満足しているか。",
+      "label": false
+    },
+    {
+      "id": "review-battery",
+      "domain": "review",
+      "state": "電池が半日しか持ちません。外出先で何度も困っています。",
+      "changed_state": "電池が 3 日以上持ちます。外出先でも困りません。",
+      "question": "投稿者は電池の持ちに不満を感じているか。",
+      "label": true
+    },
+    {
+      "id": "review-delivery",
+      "domain": "review",
+      "state": "配送は予定どおりの日に届き、梱包も丁寧でした。",
+      "changed_state": "配送は予定より 2 週間遅れ、箱もつぶれていました。",
+      "question": "配送に問題があったか。",
+      "label": false
+    },
+    {
+      "id": "review-recommend",
+      "domain": "review",
+      "state": "友人にも勧めたいほど、この商品が気に入っています。",
+      "changed_state": "友人には勧められません。この商品は気に入りませんでした。",
+      "question": "投稿者はこの商品を他の人に勧めたいと考えているか。",
+      "label": true
+    },
+    {
+      "id": "review-manual",
+      "domain": "review",
+      "state": "説明書が分かりにくく、設定に 2 時間かかりました。",
+      "changed_state": "説明書のとおりに進めて、5 分で設定が終わりました。",
+      "question": "投稿者は設定が簡単だと感じているか。",
+      "label": false
+    },
+    {
+      "id": "incident-outage",
+      "domain": "incident",
+      "state": "注文機能が全面的に止まっており、どの利用者も注文できない状態である。",
+      "changed_state": "注文機能は一部の利用者でのみエラーが出ており、多くの利用者は注文できる状態である。",
+      "question": "注文機能は全面的に止まっているか。",
+      "label": true
+    },
+    {
+      "id": "incident-images",
+      "domain": "incident",
+      "state": "商品画像の表示が遅くなっているが、注文機能は正常に動いている。",
+      "changed_state": "商品画像の表示が遅くなっており、注文の確定ボタンも反応しない。",
+      "question": "注文機能に影響が出ているか。",
+      "label": false
+    },
+    {
+      "id": "incident-recovered",
+      "domain": "incident",
+      "state": "対応が完了し、午前 10 時に障害は復旧した。",
+      "changed_state": "対応を続けているが、障害は復旧していない。",
+      "question": "障害は復旧しているか。",
+      "label": true
+    },
+    {
+      "id": "incident-cause",
+      "domain": "incident",
+      "state": "障害が発生しており、原因はまだ分かっていない。調査中である。",
+      "changed_state": "障害が発生しており、原因はデータベースの設定ミスと特定された。",
+      "question": "障害の原因は特定されているか。",
+      "label": false
+    },
+    {
+      "id": "incident-maintenance",
+      "domain": "incident",
+      "state": "来週の日曜日 2 時から 4 時まで、メンテナンスのためサービスを停止する予定です。",
+      "changed_state": "来週の日曜日 2 時から 4 時にメンテナンスを行いますが、サービスは停止しません。",
+      "question": "サービスの停止が予告されているか。",
+      "label": true
+    },
+    {
+      "id": "incident-warning",
+      "domain": "incident",
+      "state": "社内の監視で警告が出たが、利用者には影響が出ていない。",
+      "changed_state": "社内の監視で警告が出ており、利用者の一部がログインできなくなっている。",
+      "question": "利用者に影響が出ているか。",
+      "label": false
+    },
+    {
+      "id": "contract-trial",
+      "domain": "contract",
+      "state": "利用開始から 14 日以内の解約は無料です。",
+      "changed_state": "利用開始から 14 日以内の解約には、解約料が 3,000 円かかります。",
+      "question": "利用開始から 10 日で解約すると、解約料が発生するか。",
+      "label": false
+    },
+    {
+      "id": "contract-annual",
+      "domain": "contract",
+      "state": "支払い済みの年会費は、理由を問わず返金しません。",
+      "changed_state": "支払い済みの年会費は、解約の申し出があれば日割りで返金します。",
+      "question": "年会費は支払い後に返金されるか。",
+      "label": false
+    },
+    {
+      "id": "contract-address",
+      "domain": "contract",
+      "state": "会員は、住所を変更したときは、速やかに当社へ届け出なければならない。",
+      "changed_state": "会員は、住所を変更しても、当社へ届け出る必要はない。",
+      "question": "会員には住所変更の届出義務があるか。",
+      "label": true
+    },
+    {
+      "id": "contract-privacy",
+      "domain": "contract",
+      "state": "当社は、本人の同意なく、個人情報を第三者に提供しない。",
+      "changed_state": "当社は、法令に基づく場合は、本人の同意なく個人情報を第三者に提供することがある。",
+      "question": "本人の同意なしに、第三者へ個人情報を提供できるか。",
+      "label": false
+    },
+    {
+      "id": "contract-renewal",
+      "domain": "contract",
+      "state": "契約期間の満了の 1 か月前までに申し出がない場合、契約は 1 年間自動的に更新される。",
+      "changed_state": "契約期間が満了すると契約は終了し、更新には改めて申込みが必要である。",
+      "question": "申し出がなければ、契約は自動的に更新されるか。",
+      "label": true
+    },
+    {
+      "id": "contract-suspend",
+      "domain": "contract",
+      "state": "当社は、会員が禁止行為を行ったときは、予告なく利用を停止できる。",
+      "changed_state": "当社は、会員が禁止行為を行ったときは、7 日前までに通知したうえで利用を停止する。",
+      "question": "当社は禁止行為に対し、予告なく利用を停止できるか。",
+      "label": true
+    }
+  ]
+}

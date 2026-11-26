@@ -8,7 +8,7 @@ use std::fmt;
 
 use indexmap::IndexMap;
 use serde::de::Deserializer;
-use serde::ser::{SerializeMap, SerializeStruct, Serializer};
+use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::contract::model_spec::{
@@ -55,10 +55,53 @@ pub enum Criteria {
     /// オブジェクトと配列は、キーを辞書順に整列した JSON 文字列に直して保持する。
     /// `null` は空文字として保持し、説明が無い候補は識別子だけで解釈される。
     #[serde(deserialize_with = "deserialize_choice_map")]
-    #[cfg_attr(feature = "openapi", schema(value_type = std::collections::HashMap<String, Object>))]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(value_type = std::collections::HashMap<String, CriteriaElement>)
+    )]
     Map(IndexMap<String, String>),
     /// Score 型向け: 順序付けられた評価段階基準の配列(2〜10段階)。
-    List(Vec<String>),
+    ///
+    /// 要素には、文字列、オブジェクト、配列、`null` を指定できる。
+    /// オブジェクトと配列は、キーを辞書順に整列した JSON 文字列に直して保持する。
+    /// `null`、空文字、空白のみの要素は、0 から始まる段階の添字(`"0"`, `"1"`, ...)を
+    /// 説明文として補って保持する。
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<CriteriaElement>))]
+    List(#[serde(deserialize_with = "deserialize_score_list")] Vec<String>),
+}
+
+/// OpenAPI 仕様書で、`Criteria` の候補の説明文と評価段階に指定できる型を表す。
+///
+/// 読み込みで受け付ける型は、`text_from_value` と一致させる。
+#[cfg(feature = "openapi")]
+struct CriteriaElement;
+
+#[cfg(feature = "openapi")]
+impl utoipa::PartialSchema for CriteriaElement {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{
+            ArrayBuilder, ObjectBuilder, OneOfBuilder, SchemaType, Type,
+        };
+
+        let typed = |schema_type: Type| ObjectBuilder::new().schema_type(schema_type);
+        let any = ObjectBuilder::new().schema_type(SchemaType::AnyValue);
+        OneOfBuilder::new()
+            .item(typed(Type::String))
+            .item(typed(Type::Object))
+            .item(ArrayBuilder::new().items(any))
+            .item(typed(Type::Null))
+            .description(Some(
+                "候補の説明文、または評価段階。数値と真偽値は指定できない。",
+            ))
+            .into()
+    }
+}
+
+#[cfg(feature = "openapi")]
+impl utoipa::ToSchema for CriteriaElement {
+    fn name() -> std::borrow::Cow<'static, str> {
+        "CriteriaElement".into()
+    }
 }
 
 /// 自然言語の入力として受け付ける JSON 値を、プロンプトに埋め込む文字列へ直す。
@@ -113,15 +156,74 @@ where
         .collect()
 }
 
-/// Choice 型の候補を、モデルへ渡す説明として解決する。
+/// Score 型の段階配列を読み込む。
+///
+/// オブジェクトと配列は JSON 文字列に直し、`null`、空文字、空白のみの要素は、
+/// 0 から始まる段階の添字の文字列に置き換える。
+/// それ以外の文字列は変えない。数値と真偽値の要素は受け付けない。
+fn deserialize_score_list<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let levels = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    levels
+        .into_iter()
+        .enumerate()
+        .map(|(index, level)| {
+            let text = text_from_value(level).map_err(serde::de::Error::custom)?;
+            Ok(if text.trim().is_empty() {
+                index.to_string()
+            } else {
+                text
+            })
+        })
+        .collect()
+}
+
+/// Choice 型の候補を、人や大型の言語モデルに提示する説明として解決する。
 ///
 /// 説明文が空文字または空白のみの場合は、候補識別子をそのまま説明として返す。
+/// 推論モデルの入力は識別子を語に区切るため、
+/// [`resolve_choice_criteria`](crate::identifier::resolve_choice_criteria) で解決する。
 pub fn choice_description<'a>(key: &'a str, description: &'a str) -> &'a str {
     if description.trim().is_empty() {
         key
     } else {
         description
     }
+}
+
+/// 段階の説明文が、`levels` の中で重複しているかを判定する。
+///
+/// 前後の空白を除いて一致する要素が 2 件以上ある場合に重複とする。
+///
+/// # 引数
+/// - `levels`: 判定対象を含む、全段階の説明文。
+/// - `label`: 判定する説明文。
+pub fn is_duplicated_level<'a>(levels: impl IntoIterator<Item = &'a str>, label: &str) -> bool {
+    let label = label.trim();
+    levels
+        .into_iter()
+        .filter(|level| level.trim() == label)
+        .nth(1)
+        .is_some()
+}
+
+/// 説明文だけでは段階を区別できない場合に、候補名へ添える注記を返す。
+///
+/// # 引数
+/// - `levels`: 対象を含む、全段階の説明文。
+/// - `label`: 対象の段階の説明文。
+/// - `index`: 対象の段階の添字 (0 起点)。
+///
+/// # 戻り値
+/// 説明文が重複する場合は `(段階 <添字>)`、重複しない場合は `None`。
+pub fn duplicated_level_note<'a>(
+    levels: impl IntoIterator<Item = &'a str>,
+    label: &str,
+    index: &str,
+) -> Option<String> {
+    is_duplicated_level(levels, label).then(|| format!("(段階 {index})"))
 }
 
 impl Criteria {
@@ -235,8 +337,12 @@ impl Criteria {
         Ok(map)
     }
 
-    /// List 形式の参照を取得し、Score 型の段階数境界 (`MIN_SCORE_LEVELS..=MAX_SCORE_LEVELS`)、
-    /// 空文字・空白のみラベルの禁止、および重複検査を検証する。
+    /// List 形式の参照を取得し、Score 型の段階数境界 (`MIN_SCORE_LEVELS..=MAX_SCORE_LEVELS`) を
+    /// 検証する。
+    ///
+    /// 段階の説明文は検査しない。段階は添字で区別するため、説明文どうしが重複していてもよい。
+    /// JSON から読み込んだ空の要素は添字に置き換わる。コードで直接組み立てた配列の空の要素は、
+    /// そのまま受け付ける。
     ///
     /// # 引数
     /// - `question_id`: 質問識別子(任意)。エラー発生時に診断メッセージへ反映される。
@@ -244,8 +350,6 @@ impl Criteria {
     /// # エラー
     /// - `Criteria::Map` の場合は [`CoreError::InvalidCriteriaType`] を返却する。
     /// - 段階数が仕様範囲外の場合は [`CoreError::InvalidScoreLevelCount`] を返却する。
-    /// - ラベルが空文字・空白のみの場合は [`CoreError::EmptyCriteriaLabel`] を返却する。
-    /// - ラベルに重複が存在する場合は [`CoreError::DuplicateCriteriaLabel`] を返却する。
     pub fn validate_score_list(&self, question_id: Option<&str>) -> Result<&[String]> {
         let list = self.as_list_or_err(QuestionType::Score, question_id)?;
         let count = list.len();
@@ -254,20 +358,6 @@ impl Criteria {
                 question_id: question_id.map(str::to_string),
                 count,
             });
-        }
-        for (i, label) in list.iter().enumerate() {
-            let trimmed = label.trim();
-            if trimmed.is_empty() {
-                return Err(CoreError::EmptyCriteriaLabel {
-                    question_id: question_id.map(str::to_string),
-                });
-            }
-            if list[i + 1..].iter().any(|other| trimmed == other.trim()) {
-                return Err(CoreError::DuplicateCriteriaLabel {
-                    question_id: question_id.map(str::to_string),
-                    label: label.clone(),
-                });
-            }
         }
         Ok(list)
     }
@@ -463,6 +553,14 @@ pub struct SystemOneRequest {
     /// `State` 中間特徴量キャッシュのキー識別子 (`xxHash3` 16進文字列、任意)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_hash: Option<String>,
+
+    /// 各回答に、温度適用前の生ロジット (`logits`) を含めるかどうか (任意、既定は含めない)。
+    ///
+    /// # 備考
+    /// 較正や評価のために、モデルの生の出力を取り出す用途である。
+    /// 候補の粗密絞り込み (階層ルーティング) を経た回答と、`State` キャッシュを使う構成の回答には含まれない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_logits: Option<bool>,
 }
 
 impl SystemOneRequest {
@@ -475,6 +573,7 @@ impl SystemOneRequest {
             gating: None,
             auto_hierarchical: None,
             state_hash: None,
+            include_logits: None,
         }
     }
 
@@ -499,6 +598,12 @@ impl SystemOneRequest {
     /// `State` キャッシュキーを指定してリクエストを作成する。
     pub fn with_state_hash(mut self, state_hash: impl Into<String>) -> Self {
         self.state_hash = Some(state_hash.into());
+        self
+    }
+
+    /// 生ロジットを回答に含めるかどうかを指定してリクエストを作成する。
+    pub fn with_include_logits(mut self, include_logits: bool) -> Self {
+        self.include_logits = Some(include_logits);
         self
     }
 
@@ -533,11 +638,13 @@ pub enum AnswerPayload {
         /// 分布の尖り度に基づく正規化確信度(0.0 <= C <= 1.0)。
         confidence: f64,
     },
-    /// Score 型: 加重平均スコア値、各評価段階の確率分布マップ、および正規化確信度。
+    /// Score 型: 加重平均スコア値、評価段階の説明文と確率分布、および正規化確信度。
     Score {
         /// 加重平均スコア値。
         value: f64,
-        /// 各評価段階の確率分布マップ。
+        /// 評価段階の添字 (`"0"`, `"1"`, ...) から段階の説明文への対応。段階の順に並ぶ。
+        legend: IndexMap<String, String>,
+        /// 各評価段階の確率分布マップ。キーは `legend` と同じ評価段階の添字。
         probabilities: IndexMap<String, f64>,
         /// 分布の尖り度に基づく正規化確信度(0.0 <= C <= 1.0)。
         confidence: f64,
@@ -598,6 +705,14 @@ impl AnswerPayload {
         matches!(self, Self::Noul { .. })
     }
 
+    /// Score の評価段階の添字から説明文への対応を取得する。Score 型以外は `None`。
+    pub fn legend(&self) -> Option<&IndexMap<String, String>> {
+        match self {
+            Self::Score { legend, .. } => Some(legend),
+            _ => None,
+        }
+    }
+
     /// 確率分布マップの参照を取得する。
     pub fn probabilities(&self) -> Option<&IndexMap<String, f64>> {
         match self {
@@ -619,6 +734,8 @@ impl AnswerPayload {
     }
 
     /// 確率分布マップを更新する。Choice / Score 型の場合に適用される。
+    ///
+    /// Score 型のキーは、`legend` と同じ評価段階の添字にする。
     pub fn set_probabilities(&mut self, new_probabilities: IndexMap<String, f64>) {
         match self {
             Self::Choice { probabilities, .. } | Self::Score { probabilities, .. } => {
@@ -653,9 +770,9 @@ impl AnswerPayload {
 /// `confidence`, `gating`)と型安全な直和型表現(`AnswerPayload`)を透過的に相互変換する。
 ///
 /// # 備考
-/// Score 型の確率分布は、内部では段階ラベルをキーに保持する。JSON では Jev に合わせ、
-/// `probabilities` のキーを段階の添字 (`"0"`, `"1"`, ...) とし、添字からラベルへの対応を `legend` に出力する。
-/// 逆変換では `legend` を使ってラベルをキーに戻す。`legend` を持たない JSON はキーをそのまま保持する。
+/// Score 型の確率分布は、Jev に合わせて段階の添字 (`"0"`, `"1"`, ...) をキーとし、
+/// 添字から段階の説明文への対応を `legend` に持つ。説明文はキーに使わないため、重複しても段階は区別される。
+/// `legend` を持たない JSON は、確率分布のキーをそのまま保持する。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
     /// 判定ペイロード(Choice / Score / Noul の直和型)。
@@ -663,6 +780,9 @@ pub struct Answer {
 
     /// 確信度ゲーティングによるルーティングおよび監査メタデータ(任意)。
     pub gating: Option<GatingMetadata>,
+
+    /// 温度適用前の生ロジット(任意)。リクエストで要求された場合に限り、候補の出現順に格納される。
+    pub logits: Option<Vec<f64>>,
 }
 
 /// OpenAPI 仕様書向け `Answer` フラットスキーマ定義ヘルパー。
@@ -703,6 +823,9 @@ struct AnswerFlatSchema {
 
     /// 確信度ゲーティングによるルーティングおよび監査メタデータ(任意)。
     gating: Option<GatingMetadata>,
+
+    /// 温度適用前の生ロジット(任意)。リクエストで `include_logits` を指定した場合に限り、候補の出現順に出力される。
+    logits: Option<Vec<f64>>,
 }
 
 #[cfg(feature = "openapi")]
@@ -730,38 +853,12 @@ impl utoipa::ToSchema for Answer {
     }
 }
 
-/// Score 型の確率分布を、段階の添字をキーとするマップとして直列化するアダプタ。
-///
-/// `legend` が真の場合は添字からラベルへの対応を、偽の場合は添字から確率値への対応を出力する。
-struct ScoreIndexedMap<'a> {
-    probabilities: &'a IndexMap<String, f64>,
-    legend: bool,
-}
-
-impl Serialize for ScoreIndexedMap<'_> {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut map = serializer.serialize_map(Some(self.probabilities.len()))?;
-        for (index, (label, probability)) in self.probabilities.iter().enumerate() {
-            let key = index.to_string();
-            if self.legend {
-                map.serialize_entry(&key, label)?;
-            } else {
-                map.serialize_entry(&key, probability)?;
-            }
-        }
-        map.end()
-    }
-}
-
 impl Serialize for Answer {
     fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        let mut state = serializer.serialize_struct("Answer", 7)?;
+        let mut state = serializer.serialize_struct("Answer", 8)?;
         state.serialize_field("type", &self.payload.question_type())?;
         match &self.payload {
             AnswerPayload::Choice {
@@ -775,24 +872,15 @@ impl Serialize for Answer {
             }
             AnswerPayload::Score {
                 value,
+                legend,
                 probabilities,
                 confidence,
             } => {
                 state.serialize_field("score", value)?;
-                state.serialize_field(
-                    "legend",
-                    &ScoreIndexedMap {
-                        probabilities,
-                        legend: true,
-                    },
-                )?;
-                state.serialize_field(
-                    "probabilities",
-                    &ScoreIndexedMap {
-                        probabilities,
-                        legend: false,
-                    },
-                )?;
+                if !legend.is_empty() {
+                    state.serialize_field("legend", legend)?;
+                }
+                state.serialize_field("probabilities", probabilities)?;
                 state.serialize_field("confidence", confidence)?;
             }
             AnswerPayload::Noul { probability } => {
@@ -801,6 +889,9 @@ impl Serialize for Answer {
         }
         if let Some(ref gating) = self.gating {
             state.serialize_field("gating", gating)?;
+        }
+        if let Some(ref logits) = self.logits {
+            state.serialize_field("logits", logits)?;
         }
         state.end()
     }
@@ -824,22 +915,8 @@ struct AnswerFlatHelper {
     confidence: Option<f64>,
     #[serde(default)]
     gating: Option<GatingMetadata>,
-}
-
-/// 添字をキーとする Score 型の確率分布を、`legend` を使ってラベルをキーとする分布へ戻す。
-///
-/// `legend` に無いキーが確率分布に含まれる場合は、そのキーを `Err` で返す。
-fn relabel_score_probabilities(
-    probabilities: IndexMap<String, f64>,
-    legend: &IndexMap<String, String>,
-) -> std::result::Result<IndexMap<String, f64>, String> {
-    probabilities
-        .into_iter()
-        .map(|(key, probability)| match legend.get(&key) {
-            Some(label) => Ok((label.clone(), probability)),
-            None => Err(key),
-        })
-        .collect()
+    #[serde(default)]
+    logits: Option<Vec<f64>>,
 }
 
 impl<'de> Deserialize<'de> for Answer {
@@ -856,17 +933,16 @@ impl<'de> Deserialize<'de> for Answer {
             },
             (None, Some(value), None) => {
                 let probabilities = helper.probabilities.unwrap_or_default();
-                let probabilities = match helper.legend {
-                    Some(ref legend) => relabel_score_probabilities(probabilities, legend)
-                        .map_err(|key| {
-                            serde::de::Error::custom(format!(
-                                "Answer 'probabilities' contains key '{key}' that is missing from 'legend'."
-                            ))
-                        })?,
-                    None => probabilities,
-                };
+                if let Some(ref legend) = helper.legend
+                    && let Some(key) = probabilities.keys().find(|key| !legend.contains_key(*key))
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "Answer 'probabilities' contains key '{key}' that is missing from 'legend'."
+                    )));
+                }
                 AnswerPayload::Score {
                     value,
+                    legend: helper.legend.unwrap_or_default(),
                     probabilities,
                     confidence: helper.confidence.unwrap_or(0.0),
                 }
@@ -896,6 +972,7 @@ impl<'de> Deserialize<'de> for Answer {
         Ok(Answer {
             payload,
             gating: helper.gating,
+            logits: helper.logits,
         })
     }
 }
@@ -914,18 +991,38 @@ impl Answer {
                 confidence,
             },
             gating: None,
+            logits: None,
         }
     }
 
     /// Score 判定結果を生成する。
-    pub fn score(value: f64, probabilities: IndexMap<String, f64>, confidence: f64) -> Self {
+    ///
+    /// # 引数
+    /// - `value`: 加重平均スコア値。
+    /// - `stages`: 段階の順に並べた、説明文と確率値の組。並び順が段階の添字になる。
+    /// - `confidence`: 正規化確信度。
+    pub fn score(
+        value: f64,
+        stages: impl IntoIterator<Item = (String, f64)>,
+        confidence: f64,
+    ) -> Self {
+        let (legend, probabilities) = stages
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, probability))| {
+                let key = index.to_string();
+                ((key.clone(), label), (key, probability))
+            })
+            .unzip();
         Self {
             payload: AnswerPayload::Score {
                 value,
+                legend,
                 probabilities,
                 confidence,
             },
             gating: None,
+            logits: None,
         }
     }
 
@@ -934,12 +1031,19 @@ impl Answer {
         Self {
             payload: AnswerPayload::Noul { probability },
             gating: None,
+            logits: None,
         }
     }
 
     /// ゲーティングメタデータを付与して自身を返却する。
     pub fn with_gating(mut self, gating: GatingMetadata) -> Self {
         self.gating = Some(gating);
+        self
+    }
+
+    /// 温度適用前の生ロジットを付与して自身を返却する。
+    pub fn with_logits(mut self, logits: Vec<f64>) -> Self {
+        self.logits = Some(logits);
         self
     }
 
@@ -1003,6 +1107,11 @@ impl Answer {
     /// Noul 判定であるかどうかを判定する。
     pub fn is_noul(&self) -> bool {
         self.payload.is_noul()
+    }
+
+    /// Score の評価段階の添字から説明文への対応を取得する。Score 型以外は `None`。
+    pub fn legend(&self) -> Option<&IndexMap<String, String>> {
+        self.payload.legend()
     }
 
     /// 確率分布マップの参照を取得する。
@@ -1305,6 +1414,127 @@ mod tests {
     }
 
     #[test]
+    fn test_criteria_list_fills_blank_levels_with_zero_origin_index() {
+        let cases: [(&str, &str, &[&str]); 7] = [
+            ("全要素が null", "[null, null, null]", &["0", "1", "2"]),
+            (
+                "一部が null",
+                r#"["低い", null, "高い"]"#,
+                &["低い", "1", "高い"],
+            ),
+            ("空文字", r#"["", "中", ""]"#, &["0", "中", "2"]),
+            (
+                "半角空白、タブ、改行、全角空白のみ",
+                r#"["  ", "\t\n", "\u3000"]"#,
+                &["0", "1", "2"],
+            ),
+            (
+                "上限の 10 段階",
+                "[null, null, null, null, null, null, null, null, null, null]",
+                &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
+            ),
+            // 前後に空白を持つ文字列と、利用者が書いた数字は変えない。
+            (
+                "空でない文字列",
+                r#"[" 低い ", "5", "null"]"#,
+                &[" 低い ", "5", "null"],
+            ),
+            // ゼロ幅スペースは空白とみなさない。
+            ("ゼロ幅スペース", r#"["\u200b", "高"]"#, &["\u{200b}", "高"]),
+        ];
+
+        for (name, json, expected) in cases {
+            let criteria: Criteria =
+                serde_json::from_str(json).unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert_eq!(criteria.as_list().unwrap(), expected, "{name}");
+            assert!(criteria.validate_score_list(None).is_ok(), "{name}");
+        }
+    }
+
+    /// 質問やリクエストの一部として読み込む場合も、同じ補完がかかる。
+    #[test]
+    fn test_question_fills_blank_score_levels_with_index() {
+        let request: SystemOneRequest = serde_json::from_value(serde_json::json!({
+            "state": "入力",
+            "questions": {
+                "q": {"type": "score", "instructions": "評価せよ。", "criteria": [null, "高"]}
+            },
+        }))
+        .unwrap();
+
+        let list = request.questions["q"]
+            .validate_score_list(Some("q"))
+            .unwrap();
+        assert_eq!(list, ["0", "高"]);
+        // 再シリアライズでは、補った後の文字列を出力する。
+        assert_eq!(
+            serde_json::to_value(&request.questions["q"]).unwrap()["criteria"],
+            serde_json::json!(["0", "高"])
+        );
+    }
+
+    #[test]
+    fn test_criteria_list_reads_object_and_array_levels_as_json_string() {
+        let criteria: Criteria =
+            serde_json::from_str(r#"[{"b": 1, "a": 2}, ["x", 1, null, true], {}, [], null, "高"]"#)
+                .unwrap();
+
+        // 空のオブジェクトと配列は、空の要素とみなさない。
+        assert_eq!(
+            criteria.as_list().unwrap(),
+            [
+                r#"{"a":2,"b":1}"#,
+                r#"["x",1,null,true]"#,
+                "{}",
+                "[]",
+                "4",
+                "高"
+            ]
+        );
+        assert!(criteria.validate_score_list(None).is_ok());
+    }
+
+    /// 質問やリクエストの一部として読み込む場合も、同じ文字列に直る。
+    #[test]
+    fn test_question_reads_object_score_levels_as_json_string() {
+        let request: SystemOneRequest = serde_json::from_value(serde_json::json!({
+            "state": "入力",
+            "questions": {
+                "q": {
+                    "type": "score",
+                    "instructions": "評価せよ。",
+                    "criteria": [{"label": "低", "level": 1}, {"label": "高", "level": 2}]
+                }
+            },
+        }))
+        .unwrap();
+
+        let list = request.questions["q"]
+            .validate_score_list(Some("q"))
+            .unwrap();
+        assert_eq!(
+            list,
+            [r#"{"label":"低","level":1}"#, r#"{"label":"高","level":2}"#]
+        );
+        // 再シリアライズでは、直した後の文字列を出力する。
+        assert_eq!(
+            serde_json::to_value(&request.questions["q"]).unwrap()["criteria"],
+            serde_json::json!([r#"{"label":"低","level":1}"#, r#"{"label":"高","level":2}"#])
+        );
+    }
+
+    #[test]
+    fn test_criteria_list_rejects_number_and_bool_levels() {
+        for invalid in ["1", "-1", "1.5", "true", "false"] {
+            let json = format!(r#"[null, {invalid}]"#);
+            assert!(
+                serde_json::from_str::<Criteria>(&json).is_err(),
+                "要素: {invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn test_question_instructions_deserialization() {
         let text: Question =
             serde_json::from_str(r#"{"type": "noul", "instructions": "解約するか。"}"#).unwrap();
@@ -1342,13 +1572,10 @@ mod tests {
     }
 
     #[test]
-    fn test_answer_score_json_converts_between_index_keys_and_labels() {
-        let probs = IndexMap::from([
-            ("低".to_string(), 0.1),
-            ("中".to_string(), 0.3),
-            ("高".to_string(), 0.6),
-        ]);
-        let answer = Answer::score(1.5, probs, 0.7);
+    fn test_answer_score_json_roundtrips_index_keys_and_legend() {
+        let stages = [("低", 0.1), ("中", 0.3), ("高", 0.6)]
+            .map(|(label, probability)| (label.to_string(), probability));
+        let answer = Answer::score(1.5, stages, 0.7);
 
         let value = serde_json::to_value(&answer).unwrap();
         assert_eq!(
@@ -1362,9 +1589,67 @@ mod tests {
             })
         );
 
-        // legend を使って、内部表現のラベルキーへ戻る。
         let restored: Answer = serde_json::from_value(value).unwrap();
         assert_eq!(restored, answer);
+    }
+
+    /// 説明文が重複しても、段階は添字で区別される。
+    #[test]
+    fn test_answer_score_keeps_stages_with_duplicate_labels() {
+        let stages = [("同じ", 0.25), ("同じ", 0.75)]
+            .map(|(label, probability)| (label.to_string(), probability));
+        let answer = Answer::score(0.75, stages, 0.25);
+
+        let value = serde_json::to_value(&answer).unwrap();
+        assert_eq!(
+            value["legend"],
+            serde_json::json!({"0": "同じ", "1": "同じ"})
+        );
+        assert_eq!(
+            value["probabilities"],
+            serde_json::json!({"0": 0.25, "1": 0.75})
+        );
+
+        let restored: Answer = serde_json::from_value(value).unwrap();
+        assert_eq!(restored, answer);
+    }
+
+    #[test]
+    fn test_answer_logits_roundtrip_through_json() {
+        // 生ロジットを持たない回答は、`logits` を出力しない。
+        let plain = Answer::noul(0.9);
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("logits")
+                .is_none()
+        );
+
+        let with_logits = Answer::noul(0.9).with_logits(vec![2.5, -1.0]);
+        let value = serde_json::to_value(&with_logits).unwrap();
+        assert_eq!(value["logits"], serde_json::json!([2.5, -1.0]));
+
+        let restored: Answer = serde_json::from_value(value).unwrap();
+        assert_eq!(restored, with_logits);
+    }
+
+    #[test]
+    fn test_system_one_request_include_logits_default_and_explicit() {
+        let questions = IndexMap::from([("q".to_string(), Question::new_noul("真か。"))]);
+        let request = SystemOneRequest::new("入力", questions);
+        assert_eq!(request.include_logits, None);
+        assert!(
+            serde_json::to_value(&request)
+                .unwrap()
+                .get("include_logits")
+                .is_none()
+        );
+
+        let enabled = request.with_include_logits(true);
+        let value = serde_json::to_value(&enabled).unwrap();
+        assert_eq!(value["include_logits"], serde_json::json!(true));
+        let restored: SystemOneRequest = serde_json::from_value(value).unwrap();
+        assert_eq!(restored.include_logits, Some(true));
     }
 
     #[test]
@@ -1375,9 +1660,15 @@ mod tests {
             "confidence": 0.6,
         }))
         .unwrap();
-        // legend が無い場合は、キーをそのまま保持する。
+        // legend が無い場合は、キーをそのまま保持し、legend を出力しない。
         let keys: Vec<_> = score.probabilities().unwrap().keys().cloned().collect();
         assert_eq!(keys, ["低", "高"]);
+        assert!(
+            serde_json::to_value(&score)
+                .unwrap()
+                .get("legend")
+                .is_none()
+        );
 
         let noul: Answer = serde_json::from_value(serde_json::json!({"noul": 0.9})).unwrap();
         assert_eq!(noul.as_noul(), Some(0.9));
@@ -1406,26 +1697,77 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_score_list_empty_and_duplicate() {
-        // 1. 正常系
-        let valid_list = vec!["低".to_string(), "中".to_string(), "高".to_string()];
-        let crit_valid = Criteria::List(valid_list);
-        assert!(crit_valid.validate_score_list(Some("q")).is_ok());
+    fn test_validate_score_list_accepts_duplicate_and_empty_levels() {
+        let cases: [(&str, &[&str]); 5] = [
+            ("重複なし", &["低", "中", "高"]),
+            ("完全一致の重複", &["同じ", "同じ", "同じ"]),
+            ("前後の空白を除くと一致する重複", &["低", "中", " 低 "]),
+            // 空の要素は JSON の読み込みで添字に置き換わる。コードで組み立てた配列は拒否しない。
+            ("空文字", &["", "中", "高"]),
+            ("空白のみ", &["低", "  \n  ", "高"]),
+        ];
+        for (name, levels) in cases {
+            let criteria = Criteria::List(levels.iter().map(|s| s.to_string()).collect());
+            let list = criteria
+                .validate_score_list(Some("q"))
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert_eq!(list, levels, "{name}");
+        }
+    }
 
-        // 2. 空白ラベル
-        let ws_list = vec!["低".to_string(), "  \n  ".to_string(), "高".to_string()];
-        let crit_ws = Criteria::List(ws_list);
-        assert!(matches!(
-            crit_ws.validate_score_list(Some("q")),
-            Err(CoreError::EmptyCriteriaLabel { .. })
-        ));
+    /// 読み込み時の変換で同じ文字列になる段階も、受け付ける。
+    #[test]
+    fn test_validate_score_list_accepts_levels_merged_by_deserialization() {
+        let cases: [(&str, &str, &[&str]); 3] = [
+            ("補った添字と利用者の数字", r#"["1", null]"#, &["1", "1"]),
+            (
+                "キーの順序だけが違うオブジェクト",
+                r#"[{"a": 1, "b": 2}, {"b": 2, "a": 1}]"#,
+                &[r#"{"a":1,"b":2}"#, r#"{"a":1,"b":2}"#],
+            ),
+            (
+                "配列と同じ内容の文字列",
+                r#"[["x"], "[\"x\"]"]"#,
+                &[r#"["x"]"#, r#"["x"]"#],
+            ),
+        ];
+        for (name, json, expected) in cases {
+            let criteria: Criteria =
+                serde_json::from_str(json).unwrap_or_else(|err| panic!("{name}: {err}"));
+            let list = criteria
+                .validate_score_list(None)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert_eq!(list, expected, "{name}");
+        }
+    }
 
-        // 3. 重複ラベル (トリム後一致)
-        let dup_list = vec!["低".to_string(), "中".to_string(), " 低 ".to_string()];
-        let crit_dup = Criteria::List(dup_list);
-        assert!(matches!(
-            crit_dup.validate_score_list(Some("q")),
-            Err(CoreError::DuplicateCriteriaLabel { ref label, .. }) if label == "低"
-        ));
+    #[test]
+    fn test_is_duplicated_level_compares_trimmed_text() {
+        let cases: [(&str, &[&str], &str, bool); 7] = [
+            ("重複なし", &["低", "高"], "高", false),
+            ("完全一致", &["高", "低", "高"], "高", true),
+            ("前後の空白の違い", &["高", " 高\u{3000}"], "高", true),
+            ("重複しない側の段階", &["高", "低", "高"], "低", false),
+            ("部分一致", &["高", "最高"], "高", false),
+            ("大文字と小文字の違い", &["High", "high"], "High", false),
+            ("空の一覧", &[], "高", false),
+        ];
+        for (name, levels, label, expected) in cases {
+            assert_eq!(
+                is_duplicated_level(levels.iter().copied(), label),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_duplicated_level_note_adds_index_only_to_duplicates() {
+        let levels = ["低", "高", "高"];
+        assert_eq!(
+            duplicated_level_note(levels, "高", "2").as_deref(),
+            Some("(段階 2)")
+        );
+        assert_eq!(duplicated_level_note(levels, "低", "0"), None);
     }
 }

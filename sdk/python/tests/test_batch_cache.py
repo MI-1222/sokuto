@@ -6,12 +6,13 @@ predict_batch、execute_models、および部分カスケード (Partial Cascade
 from typing import Literal
 
 import httpx
+import orjson
 import pytest
 from pydantic import BaseModel, Field
 
 from sokuto.cascade.client import SokutoCascadeClient
 from sokuto.cascade.providers import MockSystem2Provider
-from sokuto.schema.client import SokutoClient
+from sokuto.schema.client import AsyncSokutoClient, SokutoClient
 
 
 class ApprovalDecision(BaseModel):
@@ -69,6 +70,76 @@ def test_predict_batch_and_state_cache() -> None:
     assert res["cache_status"] == "HIT"
     assert res["state_hash"] == "hash_abc123"
     assert res["answers"]["q1"]["choice"] == "承認"
+
+
+def _logits_response(request: httpx.Request) -> httpx.Response:
+    """送信されたリクエストの `include_logits` を、`model` に載せて返す疑似応答。"""
+    body = orjson.loads(request.content)
+    return httpx.Response(
+        status_code=200,
+        json={
+            "model": repr(body.get("include_logits", "absent")),
+            "answers": {"q1": {"type": "noul", "noul": 0.5, "logits": [0.1]}},
+            "usage": {"input_tokens": 1, "output_tokens": 0},
+            "cache_hit": False,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("include_logits", "sent"),
+    [(None, "'absent'"), (True, "True"), (False, "False")],
+    ids=["omitted", "enabled", "disabled"],
+)
+def test_predict_batch_sends_include_logits_only_when_given(
+    include_logits: bool | None, sent: str
+) -> None:
+    """`include_logits` は指定した場合に限り送信し、回答の `logits` はそのまま返すことを検証する。"""
+    client = SokutoClient(
+        http_client=httpx.Client(
+            base_url="http://localhost:8080",
+            transport=httpx.MockTransport(_logits_response),
+        )
+    )
+    questions = {"q1": {"instructions": "確認", "type": "noul"}}
+
+    if include_logits is None:
+        result = client.predict_batch(state="本文", questions=questions)
+    else:
+        result = client.predict_batch(
+            state="本文", questions=questions, include_logits=include_logits
+        )
+
+    assert result["model"] == sent
+    assert result["answers"]["q1"]["logits"] == [0.1]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("include_logits", "sent"),
+    [(None, "'absent'"), (True, "True"), (False, "False")],
+    ids=["omitted", "enabled", "disabled"],
+)
+async def test_async_predict_batch_sends_include_logits_only_when_given(
+    include_logits: bool | None, sent: str
+) -> None:
+    """非同期クライアントも、`include_logits` を指定した場合に限り送信することを検証する。"""
+    client = AsyncSokutoClient(
+        http_client=httpx.AsyncClient(
+            base_url="http://localhost:8080",
+            transport=httpx.MockTransport(_logits_response),
+        )
+    )
+
+    result = await client.predict_batch(
+        state="本文",
+        questions={"q1": {"instructions": "確認", "type": "noul"}},
+        include_logits=include_logits,
+    )
+    await client.close()
+
+    assert result["model"] == sent
+    assert result["answers"]["q1"]["logits"] == [0.1]
 
 
 def test_execute_models_batch() -> None:

@@ -16,7 +16,6 @@ from transformers import AutoConfig, AutoModel, AutoTokenizer, PreTrainedTokeniz
 from contract import (
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
-    TENSOR_LOGITS,
     TENSOR_OP_INDICES,
     TENSOR_QUERY_IDS,
     TENSOR_QUERY_MASK,
@@ -263,8 +262,13 @@ def test_export_dual_models_and_parity(
     assert TENSOR_OP_INDICES in query_inputs
     assert TENSOR_STATE_HIDDEN_STATES in query_inputs
     assert TENSOR_STATE_MASK in query_inputs
-    query_outputs = [out.name for out in query_proto.graph.output]
-    assert TENSOR_LOGITS in query_outputs
+    assert [out.name for out in query_proto.graph.output] == ["logits"]
+    logits_type = query_proto.graph.output[0].type.tensor_type
+    assert logits_type.elem_type == onnx.TensorProto.FLOAT
+    assert [dim.dim_param for dim in logits_type.shape.dim] == [
+        "batch_size",
+        "num_options",
+    ]
 
     # 3. 動的軸での推論パリティ検証 (可変バッチ: 2, State長: 40, Query長: 20, 候補数: 4)
     test_batch = 2

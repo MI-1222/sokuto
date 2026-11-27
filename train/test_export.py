@@ -81,7 +81,7 @@ def test_onnx_export_contract_and_topology(
     - 指定パスに model.onnx が出力されること。
     - 入力テンソル名が `input_ids`, `attention_mask`, `op_indices`, `question_type` の順であること。
     - 入力の型が全て INT64 で、`question_type` だけが 1 次元 [batch_size]、ほかは 2 次元であること。
-    - 出力テンソル名が `logits` であり型が FLOAT32、2次元 [batch_size, num_options] であること。
+    - 出力が `logits` の 1 つで、型が FLOAT32、形状の軸名が [batch_size, num_options] であること。
     """
     model, _ = lightweight_model_and_tokenizer
     onnx_file = tmp_path / "model.onnx"
@@ -113,14 +113,15 @@ def test_onnx_export_contract_and_topology(
     question_type_dim = model_proto.graph.input[3].type.tensor_type.shape.dim[0]
     assert question_type_dim.dim_param == "batch_size"
 
-    # 出力テンソル契約の検証
-    output_names = [out.name for out in model_proto.graph.output]
-    assert output_names == [TENSOR_LOGITS]
+    # 出力テンソル契約の検証。定数の変更も検出するため、名前は値を直接書く。
+    assert [out.name for out in model_proto.graph.output] == ["logits"]
 
-    logits_output = model_proto.graph.output[0]
-    # ONNX TensorProto.FLOAT = 1
-    assert logits_output.type.tensor_type.elem_type == 1
-    assert len(logits_output.type.tensor_type.shape.dim) == 2
+    logits_type = model_proto.graph.output[0].type.tensor_type
+    assert logits_type.elem_type == onnx.TensorProto.FLOAT
+    assert [dim.dim_param for dim in logits_type.shape.dim] == [
+        "batch_size",
+        "num_options",
+    ]
 
 
 def test_dynamic_axes_adaptation_and_parity(

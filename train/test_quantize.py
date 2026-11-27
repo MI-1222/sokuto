@@ -136,8 +136,8 @@ def test_quantize_onnx_model_execution_and_dynamic_axes(
 
     検証項目:
     - 量子化モデルが正常に生成されること。
-    - 出力テンソル `logits` が存在すること。
-    - 入出力テンソルの次元数が 2 であること (動的軸の維持)。
+    - 出力が `logits` の 1 つで、型が FLOAT32、形状の軸名が [batch_size, num_options] であること。
+    - `input_ids`, `attention_mask`, `op_indices` の次元数が 2 であること。
     - `question_type` が int64 の `[batch_size]` のまま残ること。
     """
     model, _ = lightweight_model_and_tokenizer
@@ -167,8 +167,13 @@ def test_quantize_onnx_model_execution_and_dynamic_axes(
     assert TENSOR_OP_INDICES in inp_names
     assert TENSOR_QUESTION_TYPE in inp_names
 
-    out_names = [out.name for out in quant_proto.graph.output]
-    assert TENSOR_LOGITS in out_names
+    assert [out.name for out in quant_proto.graph.output] == ["logits"]
+    logits_type = quant_proto.graph.output[0].type.tensor_type
+    assert logits_type.elem_type == onnx.TensorProto.FLOAT
+    assert [dim.dim_param for dim in logits_type.shape.dim] == [
+        "batch_size",
+        "num_options",
+    ]
 
     # 次元数の確認
     for inp in quant_proto.graph.input:

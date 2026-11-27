@@ -1,7 +1,8 @@
 """数理的複合損失エンジンモジュール。
 
 可変候補数に対応するバッチにおいて、Choice (Label Smoothing + Focal),
-Score (EMD / Wasserstein 順序尺度損失), Noul (非対称重み付き BCE),
+Score (正規化 RPS、または EMD / Wasserstein 順序尺度損失),
+Noul (2 候補の softmax の CE、または ASL),
 および補助対照損失 (InfoNCE) を統合し、幾何構造に合致した動的損失計算と
 パディング領域への確率漏洩の完全遮断を実現する。
 """
@@ -514,14 +515,19 @@ class InfoNCEContrastiveLoss(nn.Module):
 class JevMultiTaskLoss(nn.Module):
     """Jev アーキテクチャ用 数理的複合損失エンジン。
 
-    Choice (動的平滑化 + Focal), Score (RPS / EMD), Noul (ASL / 非対称 BCE),
+    Choice (動的平滑化 + Focal), Score (RPS / EMD), Noul (BCE / ASL),
     および補助対照損失 (InfoNCE) を統合し、異種タスク混在バッチに対して
     サンプル単位で幾何損失を動的ディスパッチして集約する。
+
+    Score と Noul も、Choice と同じく `[OP]` ごとのスカラーのロジットから損失を計算する。
+    既定の Score は、有効候補のロジットの softmax に K−1 で正規化した RPS をかける。
+    既定の Noul は、2 候補の softmax の CE (= σ(z_真 − z_偽) の BCE) であり、
+    真の比率をそのまま確率として出す点で最小になる。
 
     Attributes:
         choice_loss_fn (LabelSmoothedFocalLoss): Choice 用損失層。
         score_loss_fn (nn.Module): Score 用損失層 (RPS または EMD)。
-        noul_loss_fn (nn.Module): Noul 用損失層 (ASL または AsymmetricBCE)。
+        noul_loss_fn (nn.Module): Noul 用損失層 (`AsymmetricBCELoss` または `AsymmetricLoss`)。
         contrastive_loss_fn (InfoNCEContrastiveLoss): 補助対照損失層。
         contrastive_weight (float): 対照損失の結合係数 $\\lambda_c$。
         choice_weight (float): Choice 損失の重み係数。
@@ -535,7 +541,7 @@ class JevMultiTaskLoss(nn.Module):
         focal_gamma: float = 0.0,
         score_loss_type: str = "rps",
         score_loss_power: int = 2,
-        noul_loss_type: str = "asl",
+        noul_loss_type: str = "bce",
         noul_pos_weight: float = 1.0,
         contrastive_weight: float = 0.0,
         contrastive_temperature: float = 0.07,
@@ -553,8 +559,9 @@ class JevMultiTaskLoss(nn.Module):
             focal_gamma (float): Choice 型の Focal Loss 変調係数。
             score_loss_type (str): Score 型損失種別 ('rps' または 'emd')。
             score_loss_power (int): Score 型 EMD 損失のべき数 (1: Smooth L1, 2: 二乗)。
-            noul_loss_type (str): Noul 型損失種別 ('asl' または 'bce')。
-            noul_pos_weight (float): Noul 型 BCE 適用時の正例重み係数。
+            noul_loss_type (str): Noul 型損失種別 ('bce' または 'asl')。既定の 'bce' は、
+                `noul_pos_weight` が 1.0 なら 2 候補の softmax の CE と一致する。
+            noul_pos_weight (float): Noul 型 BCE 適用時の正例重み係数 (1.0 で重み無し)。
             contrastive_weight (float): 補助対照損失の重み係数 (0.0 で無効化)。
             contrastive_temperature (float): 補助対照損失の温度パラメータ。
             choice_weight (float): Choice 型損失の重み係数。
@@ -638,6 +645,11 @@ class JevMultiTaskLoss(nn.Module):
             Tensor | tuple[Tensor, dict[str, float]]:
                 - 通常時: スカラー総損失テンソル。
                 - 辞書返却時: (total_loss, loss_dict) のタプル。
+
+        Raises:
+            ValueError: Noul のサンプルの有効候補数が 1 以上で 2 でない場合。
+                Noul の損失は先頭 2 候補 (真、偽) の差だけを使うため、ほかの候補数では誤った値になる。
+                有効候補が 0 のサンプルは、型によらず損失から除く。
         """
 
         batch_size = logits.size(0)
@@ -678,6 +690,11 @@ class JevMultiTaskLoss(nn.Module):
                 loss_i = self.score_loss_fn(l_i, target_i)
                 score_losses.append(loss_i)
             elif q_type_str == QuestionType.NOUL.value or q_type_str == "noul":
+                if num_valid != 2:
+                    raise ValueError(
+                        "Noul のサンプルの有効候補数は 2 (真、偽) である必要があります: "
+                        f"サンプル {i} の有効候補数は {num_valid} です。"
+                    )
                 loss_i = self.noul_loss_fn(l_i, target_i)
                 noul_losses.append(loss_i)
             else:

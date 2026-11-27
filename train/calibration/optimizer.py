@@ -36,6 +36,7 @@ from calibration.evaluator import (
 from calibration.reporter import CalibrationReporter
 from contract import CalibrationConfig, TemperatureMap
 from data.schema import QuestionType
+from models.decision_head import EXPORT_GRAPH_QUESTION_TYPE
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +249,8 @@ class TemperatureOptimizer:
                     input_ids=input_ids,
                     attention_mask=attention_mask,
                     op_indices=op_indices,
+                    # 配布するグラフと同じ経路のロジットで較正する。
+                    question_type=EXPORT_GRAPH_QUESTION_TYPE,
                 )
 
                 batch_qtypes = batch["question_types"]

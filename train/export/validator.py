@@ -21,7 +21,7 @@ from contract import (
     TENSOR_LOGITS,
     TENSOR_OP_INDICES,
 )
-from models.decision_head import JevDecisionModel
+from models.decision_head import EXPORT_GRAPH_QUESTION_TYPE, JevDecisionModel
 
 logger = logging.getLogger(__name__)
 
@@ -194,7 +194,9 @@ def validate_onnx_parity(
         # 2. PyTorch モデルでの推論
         with torch.no_grad():
             t0 = time.perf_counter()
-            pt_logits_tensor: Tensor = model(input_ids, attention_mask, op_indices)
+            pt_logits_tensor: Tensor = model(
+                input_ids, attention_mask, op_indices, EXPORT_GRAPH_QUESTION_TYPE
+            )
             duration_ms = (time.perf_counter() - t0) * 1000.0
 
         pt_logits = pt_logits_tensor.cpu().numpy()

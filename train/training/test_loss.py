@@ -370,12 +370,14 @@ def test_jev_decision_model_features_return() -> None:
     op_indices = torch.tensor([[1, 3, 5], [2, 4, 6]], dtype=torch.long)
 
     # 1. 通常呼び出し (logits のみ)
-    logits = model(input_ids, attention_mask, op_indices)
+    logits = model(input_ids, attention_mask, op_indices, "choice")
     assert isinstance(logits, torch.Tensor)
     assert logits.shape == (2, 3)
 
     # 2. return_features=True 呼び出し
-    outputs = model(input_ids, attention_mask, op_indices, return_features=True)
+    outputs = model(
+        input_ids, attention_mask, op_indices, "choice", return_features=True
+    )
     assert isinstance(outputs, tuple)
     assert len(outputs) == 3
     logits_feat, state_repr, option_vectors = outputs

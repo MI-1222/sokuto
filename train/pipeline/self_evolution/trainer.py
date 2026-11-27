@@ -19,6 +19,7 @@ from torch.optim import AdamW
 
 from data.dataset import pad_jev_collate_fn
 from data.formatter import tokenize_sample
+from models.decision_head import EXPORT_GRAPH_QUESTION_TYPE
 from pipeline.self_evolution.config import DifferentialPrivacyConfig, DistillationConfig
 from pipeline.self_evolution.distillation_loss import ProperScoringDistillationLoss
 from pipeline.self_evolution.replay_buffer import (
@@ -257,6 +258,8 @@ class SelfEvolutionDistillationTrainer:
                     input_ids=input_ids,
                     attention_mask=attention_mask,
                     op_indices=op_indices,
+                    # 型が混ざるバッチも、配布するグラフと同じ経路で蒸留する。
+                    question_type=EXPORT_GRAPH_QUESTION_TYPE,
                 )
 
                 # 教師ソフト確率分布テンソルの編成

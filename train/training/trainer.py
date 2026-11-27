@@ -712,7 +712,12 @@ class SFTTrainer:
             )
             op_indices_orig = orig_tokenized["op_indices"].unsqueeze(0).to(device)
 
-            logits_orig = model(input_ids_orig, attention_mask_orig, op_indices_orig)
+            logits_orig = model(
+                input_ids_orig,
+                attention_mask_orig,
+                op_indices_orig,
+                QuestionType.CHOICE,
+            )
             probs_orig = F.softmax(logits_orig[0, :num_options], dim=-1)
 
             # 2. 選択肢をシャッフルした順序での推論
@@ -732,7 +737,12 @@ class SFTTrainer:
             )
             op_indices_perm = perm_tokenized["op_indices"].unsqueeze(0).to(device)
 
-            logits_perm = model(input_ids_perm, attention_mask_perm, op_indices_perm)
+            logits_perm = model(
+                input_ids_perm,
+                attention_mask_perm,
+                op_indices_perm,
+                QuestionType.CHOICE,
+            )
             probs_perm = F.softmax(logits_perm[0, :num_options], dim=-1)
 
             # 3. 同一候補キーごとに確率差分を計測

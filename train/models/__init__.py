@@ -11,6 +11,7 @@ from .backbone import (
     verify_option_marker_tokenization,
 )
 from .decision_head import (
+    EXPORT_GRAPH_QUESTION_TYPE,
     ChoiceHead,
     CoralOrdinalHead,
     DecisionHead,
@@ -41,6 +42,7 @@ __all__ = [
     "DEFAULT_MMBERT_MODEL_ID",
     "DEFAULT_MODERNBERT_JA_MODEL_ID",
     "DEFAULT_MODERNBERT_MODEL_ID",
+    "EXPORT_GRAPH_QUESTION_TYPE",
     "AnchorPoolingLayer",
     "ChoiceHead",
     "ContextAwareGating",

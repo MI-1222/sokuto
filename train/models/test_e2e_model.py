@@ -39,7 +39,7 @@ def test_e2e_modernbert_decision_inference() -> None:
     op_indices = torch.tensor([op_indices_list], dtype=torch.long)
 
     with torch.no_grad():
-        logits = model(input_ids, attention_mask, op_indices)
+        logits = model(input_ids, attention_mask, op_indices, "choice")
 
     assert logits.shape == (1, 3)
     assert not torch.isnan(logits).any()

@@ -187,7 +187,9 @@ class DummyJevDecisionModel(nn.Module):
         input_ids: torch.Tensor,
         attention_mask: torch.Tensor,
         op_indices: torch.Tensor,
+        question_type: QuestionType,
     ) -> torch.Tensor:
+        assert question_type == QuestionType.CHOICE
         b, num_ops = op_indices.shape
         # 各 [OP] に対応するダミーロジット
         return torch.randn(b, num_ops, requires_grad=True)

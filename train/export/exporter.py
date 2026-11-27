@@ -19,7 +19,7 @@ from contract import (
     TENSOR_LOGITS,
     TENSOR_OP_INDICES,
 )
-from models.decision_head import JevDecisionModel
+from models.decision_head import EXPORT_GRAPH_QUESTION_TYPE, JevDecisionModel
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +93,13 @@ def export_onnx_model(
         dtype=torch.long,
     )
 
-    dummy_inputs = (dummy_input_ids, dummy_attention_mask, dummy_op_indices)
+    # 質問の型は文字列のためグラフの入力にならず、指定した型のヘッドの経路だけがトレースされる。
+    dummy_inputs = (
+        dummy_input_ids,
+        dummy_attention_mask,
+        dummy_op_indices,
+        EXPORT_GRAPH_QUESTION_TYPE.value,
+    )
 
     # テンソル契約の取得
     input_names = model.get_input_names()

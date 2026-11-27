@@ -461,7 +461,9 @@ def test_evaluate_position_bias(tmp_path: Path) -> None:
             input_ids: torch.Tensor,
             attention_mask: torch.Tensor,
             op_indices: torch.Tensor,
+            question_type: QuestionType,
         ) -> torch.Tensor:
+            assert question_type == QuestionType.CHOICE
             # 常に第1候補(インデックス0)に高いロジットを出力するモデル (強い位置バイアスを持つ)
             batch_size, num_options = op_indices.shape
             logits = torch.zeros((batch_size, num_options))

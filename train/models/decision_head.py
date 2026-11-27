@@ -27,6 +27,36 @@ logger = logging.getLogger(__name__)
 DEFAULT_MASK_VALUE = -1e4
 """無効候補に適用する負の無限大代替値。半精度アンダーフローや NaN を防止する。"""
 
+EXPORT_GRAPH_QUESTION_TYPE: QuestionType = QuestionType.CHOICE
+"""エクスポートした ONNX グラフが、全ての質問の計算に使う型。
+
+ONNX の入力に質問の型は無く、グラフには Choice ヘッドの経路だけが入る。
+エクスポート、パリティ検証、較正のように、配布するグラフと同じ経路を通す呼び出しは、この値を渡す。
+"""
+
+
+def _resolve_question_type(question_type: object) -> QuestionType:
+    """質問の型の指定を `QuestionType` に変換する。
+
+    Args:
+        question_type (object): `QuestionType`、または型名の文字列 (大文字と小文字は区別しない)。
+
+    Returns:
+        QuestionType: 変換後の型。
+
+    Raises:
+        ValueError: `None`、未知の型名、文字列以外の値を渡した場合。
+    """
+    if isinstance(question_type, str):
+        try:
+            return QuestionType(question_type.lower())
+        except ValueError:
+            pass
+    expected = ", ".join(q.value for q in QuestionType)
+    raise ValueError(
+        f"質問の型は {expected} のいずれかで指定する必要があります: {question_type!r}。"
+    )
+
 
 class OptionGatherLayer(nn.Module):
     """`[OP]` トークン位置の隠れベクトルを抽出する Gather 層。
@@ -458,34 +488,35 @@ class JevDecisionModel(nn.Module):
         input_ids: Tensor,
         attention_mask: Tensor,
         op_indices: Tensor,
-        op_mask: Tensor | None = None,
         question_type: (
             str
             | QuestionType
             | list[str | QuestionType]
             | tuple[str | QuestionType, ...]
-            | None
-        ) = None,
+        ),
+        op_mask: Tensor | None = None,
         return_features: bool = False,
         return_details: bool = False,
     ) -> Tensor | tuple[Any, ...]:
         """単一フォワードパスで決定ロジットを算出する。
 
         内部ロジック:
-        1. バックボーンエンコーダで全系列の隠れ状態 `last_hidden_state` を取得する。
-        2. `OptionGatherLayer` で `op_indices` に対応する各候補マーカーの隠れベクトルを抽出する。
-        3. `op_mask` が未指定の場合、`op_indices != -1` から有効候補マスクを自動導出する。
-        4. `SetAttentionBlock` (SAB) により候補マーカー表現間の置換同変自己注意を適用する。
-        5. `question_type` に応じて適切な射影ヘッド (Choice, CORAL Score, NLI Noul) を実行する。
-        6. ONNX エクスポート時および通常推論時は契約仕様に従い `logits [batch_size, num_options]` を返却する。
-        7. `return_features=True` または `return_details=True` の場合は中間状態を同時に返却する。
+        1. `question_type` を検査し、`QuestionType` に変換する。
+        2. バックボーンエンコーダで全系列の隠れ状態 `last_hidden_state` を取得する。
+        3. `OptionGatherLayer` で `op_indices` に対応する各候補マーカーの隠れベクトルを抽出する。
+        4. `op_mask` が未指定の場合、`op_indices != -1` から有効候補マスクを自動導出する。
+        5. `SetAttentionBlock` (SAB) により候補マーカー表現間の置換同変自己注意を適用する。
+        6. `question_type` に応じて適切な射影ヘッド (Choice, CORAL Score, NLI Noul) を実行する。
+        7. ONNX エクスポート時および通常推論時は契約仕様に従い `logits [batch_size, num_options]` を返却する。
+        8. `return_features=True` または `return_details=True` の場合は中間状態を同時に返却する。
 
         Args:
             input_ids (Tensor): トークンID列 `[batch_size, seq_len]`。
             attention_mask (Tensor): アテンションマスク `[batch_size, seq_len]`。
             op_indices (Tensor): 候補マーカー位置インデックス `[batch_size, num_options]`。
+            question_type (str | QuestionType | list | tuple): 質問種別 (`choice`, `score`, `noul`)。省略不可。
+                1 つの値は全サンプルに適用し、リストとタプルはサンプルごとの種別をバッチサイズと同じ件数で並べる。
             op_mask (Tensor | None): 有効候補マスク `[batch_size, num_options]`。
-            question_type (str | QuestionType | None): 質問種別 (`choice`, `score`, `noul`)。
             return_features (bool): 文脈埋め込みおよび候補隠れ状態を同時に返却するかどうか。
             return_details (bool): 各ヘッドの詳細計算結果 (確率、不確実性等) を辞書で同時に返却するかどうか。
 
@@ -494,7 +525,23 @@ class JevDecisionModel(nn.Module):
                 - 通常時: 各候補のロジット `[batch_size, num_options]`。
                 - 特徴量返却時: (logits, state_repr, option_vectors) のタプル。
                 - 詳細返却時: (logits, state_repr, option_vectors, details_dict) のタプル。
+
+        Raises:
+            ValueError: 質問種別が `None` や未知の値の場合、またはリストの件数がバッチサイズと違う場合。
         """
+        # 型の誤りは、バックボーンの計算より前に検出する。
+        sample_types: list[QuestionType] | None = None
+        shared_type: QuestionType | None = None
+        if isinstance(question_type, (list, tuple)):
+            if len(question_type) != input_ids.size(0):
+                raise ValueError(
+                    f"質問の型の件数 ({len(question_type)}) が"
+                    f"バッチサイズ ({input_ids.size(0)}) と一致しません。"
+                )
+            sample_types = [_resolve_question_type(q) for q in question_type]
+        else:
+            shared_type = _resolve_question_type(question_type)
+
         outputs = self.backbone(
             input_ids=input_ids,
             attention_mask=attention_mask,
@@ -516,7 +563,7 @@ class JevDecisionModel(nn.Module):
         # タスク種別の判定
         details: dict[str, Any] = {}
 
-        if isinstance(question_type, (list, tuple)):
+        if sample_types is not None:
             batch_size = input_ids.size(0)
             max_options = op_indices.size(1)
             logits = torch.full(
@@ -530,15 +577,10 @@ class JevDecisionModel(nn.Module):
             score_indices: list[int] = []
             noul_indices: list[int] = []
 
-            for idx, q_type in enumerate(question_type):
-                q_str = (
-                    q_type.value
-                    if isinstance(q_type, QuestionType)
-                    else str(q_type).lower()
-                )
-                if q_str in (QuestionType.SCORE.value, "score"):
+            for idx, sample_type in enumerate(sample_types):
+                if sample_type == QuestionType.SCORE:
                     score_indices.append(idx)
-                elif q_str in (QuestionType.NOUL.value, "noul"):
+                elif sample_type == QuestionType.NOUL:
                     noul_indices.append(idx)
                 else:
                     choice_indices.append(idx)
@@ -573,15 +615,7 @@ class JevDecisionModel(nn.Module):
                     n_logits, _, _, _ = self.noul_head(noul_feat)
                     logits[idx, :2] = n_logits[0]
         else:
-            q_type_str: str | None = None
-            if question_type is not None:
-                q_type_str = (
-                    question_type.value
-                    if isinstance(question_type, QuestionType)
-                    else str(question_type).lower()
-                )
-
-            if q_type_str == QuestionType.SCORE.value or q_type_str == "score":
+            if shared_type == QuestionType.SCORE:
                 num_levels = op_indices.size(1)
                 # 候補の平均表現を集約特徴量とする (有効候補のみで平均)
                 valid_counts = op_mask.sum(dim=1, keepdim=True).clamp(min=1)
@@ -593,7 +627,7 @@ class JevDecisionModel(nn.Module):
                 probs, logits, cum_probs = self.score_head(agg_vector, num_levels)
                 details["score_probs"] = probs
                 details["cum_probs"] = cum_probs
-            elif q_type_str == QuestionType.NOUL.value or q_type_str == "noul":
+            elif shared_type == QuestionType.NOUL:
                 # Noul では候補ベクトルの先頭差分または集約表現を使用
                 if sab_option_vectors.size(1) >= 2:
                     noul_feat = sab_option_vectors[:, 0] - sab_option_vectors[:, 1]
@@ -608,7 +642,6 @@ class JevDecisionModel(nn.Module):
                 details["noul_uncertainty"] = uncertainty
                 details["noul_logits_3class"] = logits_3class
             else:
-                # デフォルトは Choice
                 logits = self.choice_head(sab_option_vectors, op_mask=op_mask)
 
         if return_details:

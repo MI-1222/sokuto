@@ -33,8 +33,10 @@ class MockDecisionModel(nn.Module):
         input_ids: torch.Tensor,
         attention_mask: torch.Tensor,
         op_indices: torch.Tensor,
+        question_type: QuestionType,
         op_mask: torch.Tensor | None = None,
     ) -> Any:
+        assert question_type == QuestionType.CHOICE
         batch_size, num_options = op_indices.shape
         logits = (
             torch.randn(batch_size, num_options, device=input_ids.device)

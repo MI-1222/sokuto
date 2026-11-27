@@ -1,9 +1,14 @@
 """デシジョンヘッドおよび Jev 統合モデルの単体テストモジュール。"""
 
+import inspect
+from typing import Any
+
 import pytest
 import torch
-from transformers import AutoConfig, AutoModel
+from torch import nn
+from transformers import AutoConfig, AutoModel, ModernBertConfig, ModernBertModel
 
+from data.schema import QuestionType
 from models.decision_head import (
     ChoiceHead,
     CoralOrdinalHead,
@@ -302,6 +307,144 @@ def test_jev_decision_model_mixed_batch_forward_and_backward() -> None:
     assert model.noul_head.dense.weight.grad is not None
     assert model.sab.q_proj.weight.grad is not None
     assert backbone.embeddings.tok_embeddings.weight.grad is not None
+
+
+@pytest.fixture(scope="module")
+def tiny_model() -> JevDecisionModel:
+    """型の指定の検査に使う、層を減らしたランダム初期化のモデル。
+
+    設定をローカルで組み立てるため、Hugging Face Hub への接続やキャッシュは要らない。
+    """
+    config = ModernBertConfig(
+        num_hidden_layers=1,
+        hidden_size=32,
+        intermediate_size=64,
+        num_attention_heads=4,
+    )
+
+    model = JevDecisionModel(backbone=ModernBertModel(config), mlp_hidden_size=16)
+    return model.eval()
+
+
+def _tiny_inputs() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """2 件分の入力 (`input_ids`, `attention_mask`, `op_indices`) を作る。"""
+    input_ids = torch.arange(32).reshape(2, 16)
+    attention_mask = torch.ones((2, 16), dtype=torch.long)
+    op_indices = torch.tensor([[2, 6, 10], [1, 5, -1]], dtype=torch.long)
+    return input_ids, attention_mask, op_indices
+
+
+def test_jev_decision_model_question_type_has_no_default() -> None:
+    """forward の `question_type` に既定値が無く、省略できないことを検証する。"""
+    parameter = inspect.signature(JevDecisionModel.forward).parameters["question_type"]
+
+    assert parameter.default is inspect.Parameter.empty
+
+
+def test_jev_decision_model_rejects_omitted_question_type(
+    tiny_model: JevDecisionModel,
+) -> None:
+    """`question_type` を省略した呼び出しがエラーになることを検証する。"""
+    with pytest.raises(TypeError, match="question_type"):
+        tiny_model(*_tiny_inputs())
+
+
+@pytest.mark.parametrize(
+    "question_type",
+    [
+        None,
+        "",
+        "unknown",
+        " choice",
+        0,
+        [None, "choice"],
+        ["choice", "unknown"],
+        ("score", ""),
+    ],
+    ids=[
+        "none",
+        "empty",
+        "unknown",
+        "leading_space",
+        "integer",
+        "list_with_none",
+        "list_with_unknown",
+        "tuple_with_empty",
+    ],
+)
+def test_jev_decision_model_rejects_invalid_question_type(
+    tiny_model: JevDecisionModel,
+    question_type: Any,
+) -> None:
+    """型として解釈できない値が、Choice に読み替えられずエラーになることを検証する。"""
+    with pytest.raises(ValueError, match="質問の型"):
+        tiny_model(*_tiny_inputs(), question_type)
+
+
+@pytest.mark.parametrize(
+    "question_type",
+    [None, ["choice"]],
+    ids=["invalid_value", "length_mismatch"],
+)
+def test_jev_decision_model_rejects_question_type_before_backbone(
+    tiny_model: JevDecisionModel,
+    question_type: Any,
+) -> None:
+    """型の指定が誤っている場合に、バックボーンを呼ぶ前にエラーになることを検証する。"""
+    calls: list[nn.Module] = []
+
+    def record_call(module: nn.Module, args: Any) -> None:
+        calls.append(module)
+
+    handle = tiny_model.backbone.register_forward_pre_hook(record_call)
+    try:
+        with pytest.raises(ValueError):
+            tiny_model(*_tiny_inputs(), question_type)
+        assert calls == []
+
+        # 正しい指定では呼ばれることを確かめ、記録の仕組みが働いていることを保証する。
+        with torch.no_grad():
+            tiny_model(*_tiny_inputs(), "choice")
+        assert len(calls) == 1
+    finally:
+        handle.remove()
+
+
+@pytest.mark.parametrize(
+    "question_types",
+    [[], ["choice"], ["choice", "score", "noul"]],
+    ids=["empty", "shorter", "longer"],
+)
+def test_jev_decision_model_rejects_question_type_length_mismatch(
+    tiny_model: JevDecisionModel,
+    question_types: list[str],
+) -> None:
+    """型のリストの件数がバッチサイズと違う場合にエラーになることを検証する。"""
+    with pytest.raises(ValueError, match="バッチサイズ"):
+        tiny_model(*_tiny_inputs(), question_types)
+
+
+@pytest.mark.parametrize("question_type", list(QuestionType), ids=lambda q: q.value)
+def test_jev_decision_model_accepts_question_type_spellings(
+    tiny_model: JevDecisionModel,
+    question_type: QuestionType,
+) -> None:
+    """列挙値、小文字と大文字の文字列、リストの指定が同じロジットになることを検証する。"""
+    input_ids, attention_mask, op_indices = _tiny_inputs()
+    # Noul は 2 候補のため、全ての型で比べられるように候補を 2 つにする。
+    op_indices = op_indices[:, :2]
+
+    with torch.no_grad():
+        expected = tiny_model(input_ids, attention_mask, op_indices, question_type)
+        spellings: list[Any] = [
+            question_type.value,
+            question_type.value.upper(),
+            [question_type, question_type.value],
+            (question_type.value, question_type),
+        ]
+        for spelling in spellings:
+            actual = tiny_model(input_ids, attention_mask, op_indices, spelling)
+            assert torch.allclose(actual, expected, atol=1e-5), spelling
 
 
 if __name__ == "__main__":

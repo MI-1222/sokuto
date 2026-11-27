@@ -768,5 +768,119 @@ def test_film_typed_decision_head_rejects_mismatched_option_shapes(
         head(option_vectors, op_mask, question_type_ids)
 
 
+def _padded_op_indices_inputs() -> tuple[Tensor, Tensor]:
+    """隠れ状態と、-1 のパディングの位置が違う 4 件分の `op_indices` を作る。
+
+    行ごとのパディングの位置は、順に末尾、先頭と中間、末尾 (系列の位置 0 が有効候補)、全候補である。
+    """
+    torch.manual_seed(5)
+    hidden_states = torch.randn(4, 8, FILM_HIDDEN_SIZE)
+    op_indices = torch.tensor(
+        [
+            [1, 4, 6, -1, -1],
+            [-1, 2, -1, 5, 7],
+            [0, 3, -1, -1, -1],
+            [-1, -1, -1, -1, -1],
+        ],
+        dtype=torch.long,
+    )
+    return hidden_states, op_indices
+
+
+def _gather_and_score(
+    head: FiLMTypedDecisionHead,
+    hidden_states: Tensor,
+    op_indices: Tensor,
+    question_type_ids: Tensor,
+) -> Tensor:
+    """`JevDecisionModel` と同じく、Gather 層と `op_indices != -1` のマスクを通してロジットを計算する。"""
+    option_vectors = OptionGatherLayer()(hidden_states, op_indices)
+    return head(option_vectors, op_indices != -1, question_type_ids)
+
+
+@pytest.mark.parametrize("question_type", list(QuestionType), ids=lambda q: q.value)
+def test_film_typed_decision_head_fills_op_indices_padding_with_mask_value(
+    question_type: QuestionType,
+) -> None:
+    """`op_indices` が -1 の候補だけが、どの型でもロジットのマスク値になることを検証する。"""
+    head = _make_film_head()
+    _randomize_film(head)
+    hidden_states, op_indices = _padded_op_indices_inputs()
+    question_type_ids = torch.full(
+        (4,), QUESTION_TYPE_IDS[question_type], dtype=torch.long
+    )
+
+    with torch.no_grad():
+        logits = _gather_and_score(head, hidden_states, op_indices, question_type_ids)
+
+    padding = op_indices == -1
+    assert logits.shape == op_indices.shape
+    assert torch.isfinite(logits).all()
+    assert torch.all(logits[padding] == DEFAULT_MASK_VALUE)
+    assert torch.all(logits[~padding] > DEFAULT_MASK_VALUE)
+
+
+def test_film_typed_decision_head_op_indices_padding_matches_unpadded_rows() -> None:
+    """-1 を含む行の有効候補のロジットが、-1 を取り除いた単独の推論と一致することを検証する。"""
+    head = _make_film_head()
+    _randomize_film(head)
+    hidden_states, op_indices = _padded_op_indices_inputs()
+    question_type_ids = torch.tensor([0, 1, 2, 0], dtype=torch.long)
+
+    with torch.no_grad():
+        batched = _gather_and_score(head, hidden_states, op_indices, question_type_ids)
+        # 全候補がパディングの行は、取り除くと候補が残らないため比べない。
+        for row in range(3):
+            valid = op_indices[row] != -1
+            unpadded = _gather_and_score(
+                head,
+                hidden_states[row : row + 1],
+                op_indices[row][valid].unsqueeze(0),
+                question_type_ids[row : row + 1],
+            )
+            assert torch.allclose(batched[row][valid], unpadded[0], atol=1e-5), row
+
+
+def test_film_typed_decision_head_op_indices_padding_ignores_position_zero() -> None:
+    """-1 を 0 に丸めて読んだ系列の位置 0 が、ロジットにも勾配にも影響しないことを検証する。
+
+    位置 0 を有効候補として指す行では、ロジットが変わり勾配も流れる。
+    パディングを含む全てのロジットから逆伝播しても、勾配は有限になる。
+    """
+    head = _make_film_head()
+    _randomize_film(head)
+    hidden_states, op_indices = _padded_op_indices_inputs()
+    question_type_ids = torch.tensor([0, 1, 2, 0], dtype=torch.long)
+    uses_position_zero = (op_indices == 0).any(dim=1)
+
+    changed_states = hidden_states.clone()
+    changed_states[:, 0] = 50.0
+
+    with torch.no_grad():
+        expected = _gather_and_score(head, hidden_states, op_indices, question_type_ids)
+        actual = _gather_and_score(head, changed_states, op_indices, question_type_ids)
+
+    assert torch.allclose(
+        actual[~uses_position_zero], expected[~uses_position_zero], atol=1e-6
+    )
+    valid_in_position_zero_rows = op_indices[uses_position_zero] != -1
+    diff = actual[uses_position_zero] - expected[uses_position_zero]
+    assert diff[valid_in_position_zero_rows].abs().max() > 1e-3
+
+    states = hidden_states.clone().requires_grad_()
+    logits = _gather_and_score(head, states, op_indices, question_type_ids)
+    # パディングの候補を通る漏れも調べるため全ロジットを使い、勾配の打ち消し合いを避けるため二乗和にする。
+    logits.square().sum().backward()
+
+    assert states.grad is not None
+    assert torch.isfinite(states.grad).all()
+    for name, parameter in head.named_parameters():
+        assert parameter.grad is not None, name
+        assert torch.isfinite(parameter.grad).all(), name
+    position_zero_grad = states.grad[:, 0].abs().sum(dim=-1)
+    assert torch.all(position_zero_grad[~uses_position_zero] == 0)
+    assert torch.all(position_zero_grad[uses_position_zero] > 0)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

@@ -34,6 +34,23 @@ ONNX の入力に質問の型は無く、グラフには Choice ヘッドの経�
 エクスポート、パリティ検証、較正のように、配布するグラフと同じ経路を通す呼び出しは、この値を渡す。
 """
 
+QUESTION_TYPE_IDS: dict[QuestionType, int] = {
+    QuestionType.CHOICE: 0,
+    QuestionType.SCORE: 1,
+    QuestionType.NOUL: 2,
+}
+"""質問の型と、`FiLMTypedDecisionHead` に渡す型の番号の対応。"""
+
+NUM_QUESTION_TYPES = len(QUESTION_TYPE_IDS)
+"""型の番号の種類数。"""
+
+FILM_PARAMETER_NAME = "type_film"
+"""`FiLMTypedDecisionHead` の FiLM の埋め込みの属性名。
+
+オプティマイザは、この名前を含むパラメータに重み減衰をかけない。
+0 で初期化した FiLM の重みが、重み減衰で 0 に引き戻されるのを防ぐためである。
+"""
+
 
 def _resolve_question_type(question_type: object) -> QuestionType:
     """質問の型の指定を `QuestionType` に変換する。
@@ -257,6 +274,125 @@ class ChoiceHead(nn.Module):
 
 DecisionHead = ChoiceHead
 """後方互換性のためのエイリアス。"""
+
+
+class FiLMTypedDecisionHead(nn.Module):
+    """質問の型で候補表現を変調する、3 つの型で共有のデシジョンヘッド。
+
+    Gather で取り出した `[OP]` の表現に、型の埋め込みから作る FiLM 変調をかけ、
+    SAB で候補を比べてから、全候補で共有のスカラー MLP でロジットにする。
+    型ごとの分岐を持たないため、型が混ざったバッチを 1 回のテンソル演算で計算できる。
+
+    Mathematical Specification:
+    型の番号 $t$ の埋め込み $e_t = [\\Delta_t; \\beta_t] \\in \\mathbb{R}^{2H}$ から、
+    $$\\tilde{h}_i = (1 + \\Delta_t) \\odot h_i + \\beta_t$$
+    $$z_i = \\text{MLP}(\\text{SAB}(\\tilde{H})_i)$$
+    を計算する。変調は全 `[OP]` に同じものをかけるため、置換同変性を保つ。
+    埋め込みは 0 で初期化し、学習の開始時は型によらず恒等変換 ($\\gamma = 1, \\beta = 0$) になる。
+
+    Notes:
+    変調から MLP までは、autocast を切って FP32 で計算する。
+    bf16 では 1.0 付近の刻みが $2^{-7} \\approx 0.0078$ のため、$1 + \\Delta$ の小さな $\\Delta$ が丸めで消える。
+    ヘッドのパラメータは FP32 で持つ前提であり、モデル全体を bf16 に変換した場合は計算できない。
+
+    Attributes:
+        type_film (nn.Embedding): 型の番号から $[\\Delta; \\beta]$ を引く埋め込み `[NUM_QUESTION_TYPES, 2H]`。
+        sab (SetAttentionBlock): 変調後の候補表現にかける置換同変アテンション。
+        option_scorer (ChoiceHead): 全候補で共有のスカラー MLP。無効候補のロジットをマスク値で埋める。
+    """
+
+    def __init__(
+        self,
+        hidden_size: int,
+        mlp_hidden_size: int | None = None,
+        num_attention_heads: int = 4,
+        sab_dropout: float = 0.0,
+        head_dropout: float = 0.0,
+        mask_value: float = DEFAULT_MASK_VALUE,
+    ) -> None:
+        """ヘッドを初期化する。
+
+        Args:
+            hidden_size (int): バックボーンの隠れ層次元数 $H$。
+            mlp_hidden_size (int | None): MLP の中間層次元数 (未指定時は `hidden_size // 2`)。
+            num_attention_heads (int): SAB のアテンションヘッド数。
+            sab_dropout (float): SAB のドロップアウト率。
+            head_dropout (float): MLP のドロップアウト率。
+            mask_value (float): 無効候補のロジットに入れる負の値。
+        """
+        super().__init__()
+        self.hidden_size = hidden_size
+        self.type_film = nn.Embedding(NUM_QUESTION_TYPES, 2 * hidden_size)
+        nn.init.zeros_(self.type_film.weight)
+        self.sab = SetAttentionBlock(
+            hidden_size=hidden_size,
+            num_heads=num_attention_heads,
+            dropout=sab_dropout,
+        )
+        self.option_scorer = ChoiceHead(
+            hidden_size=hidden_size,
+            mlp_hidden_size=mlp_hidden_size,
+            dropout=head_dropout,
+            mask_value=mask_value,
+        )
+
+    def forward(
+        self,
+        option_vectors: Tensor,
+        op_mask: Tensor,
+        question_type_ids: Tensor,
+    ) -> Tensor:
+        """候補表現と型の番号から、候補ごとのロジットを計算する。
+
+        処理の流れは次のとおり。
+
+        1. autocast を切り、候補表現を FP32 に変換する。
+        2. 型の番号から $\\Delta$ と $\\beta$ を引き、$\\gamma = 1 + \\Delta$ として全候補を変調する。
+        3. SAB で候補を比べる。無効候補はキーから外すため、有効候補の結果に影響しない。
+        4. 共有の MLP でロジットにし、無効候補をマスク値で埋める。
+
+        Args:
+            option_vectors (Tensor): Gather で取り出した候補表現 `[batch_size, num_options, hidden_size]`。
+            op_mask (Tensor): 有効候補のマスク `[batch_size, num_options]` (有効: True、無効: False)。
+            question_type_ids (Tensor): 質問ごとの型の番号 `[batch_size]` (int64)。番号は `QUESTION_TYPE_IDS` に従う。
+
+        Returns:
+            Tensor: 候補ごとの FP32 のロジット `[batch_size, num_options]`。
+
+        Raises:
+            ValueError: `option_vectors` が 3 次元でない場合、`op_mask` の形が `[batch_size, num_options]` でない場合、
+                `question_type_ids` の形が `[batch_size]` でない場合。トレース中は検査しない。
+        """
+        # 件数が 1 の型の番号や、候補数が 1 のマスクは、エラーにならず全体へブロードキャストされるため、形を検査する。
+        # トレース中の比較はグラフに残らず警告になるため、検査しない。
+        if not torch.jit.is_tracing():
+            if option_vectors.dim() != 3:
+                raise ValueError(
+                    f"option_vectors の形 {tuple(option_vectors.shape)} が"
+                    "[batch_size, num_options, hidden_size] ではありません。"
+                )
+            if op_mask.shape != option_vectors.shape[:2]:
+                raise ValueError(
+                    f"op_mask の形 {tuple(op_mask.shape)} が"
+                    f"[batch_size, num_options] {tuple(option_vectors.shape[:2])} と一致しません。"
+                )
+            if (
+                question_type_ids.dim() != 1
+                or question_type_ids.shape[0] != option_vectors.shape[0]
+            ):
+                raise ValueError(
+                    f"question_type_ids の形 {tuple(question_type_ids.shape)} が"
+                    f"[batch_size] ({option_vectors.shape[0]}) と一致しません。"
+                )
+
+        with torch.autocast(device_type=option_vectors.device.type, enabled=False):
+            hidden = option_vectors.float()
+            film_params = self.type_film(question_type_ids).float()
+            gamma_delta, beta = film_params.chunk(2, dim=-1)
+            gamma = 1.0 + gamma_delta
+            modulated = gamma.unsqueeze(1) * hidden + beta.unsqueeze(1)
+            mixed = self.sab(modulated, op_mask=op_mask)
+            return self.option_scorer(mixed, op_mask=op_mask)
 
 
 class CoralOrdinalHead(nn.Module):

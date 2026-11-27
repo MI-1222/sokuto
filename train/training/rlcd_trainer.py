@@ -28,7 +28,7 @@ from transformers import (
 )
 
 from models.backbone import save_tokenizer_for_runtime
-from models.decision_head import JevDecisionModel
+from models.decision_head import FILM_PARAMETER_NAME, JevDecisionModel
 from training.metrics import MetricsTracker
 from training.rlcd_config import RLCDConfig
 from training.rlcd_loss import RLCDLoss
@@ -169,6 +169,7 @@ def create_rlcd_optimizer_param_groups(
        学習率 lr_backbone (デフォルト: config.learning_rate * config.backbone_lr_ratio)。
     4. バイアスおよび LayerNorm パラメータ:
        重み減衰 (weight decay) をゼロとし、過度な正則化によるバイアス崩壊を防ぐ。
+       FiLM の埋め込み (`FILM_PARAMETER_NAME` を名前に含むもの) も重み減衰をゼロとする。
 
     Args:
         model (torch.nn.Module): 最適化対象のポリシーモデル。
@@ -193,6 +194,7 @@ def create_rlcd_optimizer_param_groups(
         "layer_norm.weight",
         "norm.weight",
         "norm.bias",
+        FILM_PARAMETER_NAME,
     ]
 
     head_decay: list[torch.nn.Parameter] = []

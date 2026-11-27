@@ -15,6 +15,7 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from data.schema import QuestionType
+from models.decision_head import FiLMTypedDecisionHead
 from training.loss import DEFAULT_MASK_VALUE
 from training.rlcd_config import RLCDConfig
 from training.rlcd_loss import (
@@ -588,6 +589,34 @@ def test_create_rlcd_optimizer_param_groups() -> None:
     assert all_param_count == sum(
         1 for p in frozen_model.parameters() if p.requires_grad
     )
+
+
+def test_create_rlcd_optimizer_param_groups_exclude_film_from_weight_decay() -> None:
+    """RLCD でも FiLM の埋め込みがヘッドの学習率で重み減衰 0 のグループに入ることを検証する。"""
+
+    class ModelWithFiLMHead(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.backbone_layer = nn.Linear(16, 16)
+            self.decision_head = FiLMTypedDecisionHead(hidden_size=16)
+
+    model = ModelWithFiLMHead()
+    lr_head = 2e-4
+    config = RLCDConfig(learning_rate=1e-4, lr_head=lr_head, weight_decay=0.01)
+    groups = create_rlcd_optimizer_param_groups(model=model, config=config)
+
+    def group_of(param: torch.Tensor) -> dict[str, Any]:
+        matched = [g for g in groups if any(p is param for p in g["params"])]
+        assert len(matched) == 1
+        return matched[0]
+
+    head = model.decision_head
+    film_group = group_of(head.type_film.weight)
+    assert film_group["weight_decay"] == 0.0
+    assert film_group["lr"] == lr_head
+    scorer_group = group_of(head.option_scorer.dense.weight)
+    assert scorer_group["weight_decay"] == config.weight_decay
+    assert scorer_group["lr"] == lr_head
 
 
 def test_rlcd_trainer_step_listwise_dpo() -> None:

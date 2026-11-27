@@ -14,7 +14,7 @@ from torch.utils.data import DataLoader
 from transformers import PreTrainedTokenizerFast
 
 from data.schema import QuestionType, UnifiedSample
-from models.decision_head import JevDecisionModel
+from models.decision_head import FiLMTypedDecisionHead, JevDecisionModel
 from training.config import SFTConfig
 from training.loss import MaskedCrossEntropyLoss
 from training.metrics import MetricsTracker
@@ -442,6 +442,41 @@ def test_optimizer_parameter_assertion() -> None:
     total_grouped = sum(len(g["params"]) for g in groups)
     trainable_params = [p for p in model.parameters() if p.requires_grad]
     assert total_grouped == len(trainable_params)
+
+
+def test_optimizer_parameter_groups_exclude_film_from_weight_decay() -> None:
+    """FiLM の埋め込みがヘッドの学習率で重み減衰 0 のグループに入り、ヘッドのほかの重みは減衰することの検証。"""
+
+    class ModelWithFiLMHead(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.backbone_layer = nn.Linear(16, 16)
+            self.decision_head = FiLMTypedDecisionHead(hidden_size=16)
+
+    model = ModelWithFiLMHead()
+    lr_head = 1e-4
+    head_weight_decay = 0.001
+    groups = get_optimizer_grouped_parameters(
+        model=cast(JevDecisionModel, model),
+        lr_backbone=1e-5,
+        lr_embed=3e-5,
+        lr_head=lr_head,
+        weight_decay=0.01,
+        head_weight_decay=head_weight_decay,
+    )
+
+    def group_of(param: torch.Tensor) -> dict[str, Any]:
+        matched = [g for g in groups if any(p is param for p in g["params"])]
+        assert len(matched) == 1
+        return matched[0]
+
+    head = model.decision_head
+    film_group = group_of(head.type_film.weight)
+    assert film_group["weight_decay"] == 0.0
+    assert film_group["lr"] == lr_head
+    scorer_group = group_of(head.option_scorer.dense.weight)
+    assert scorer_group["weight_decay"] == head_weight_decay
+    assert scorer_group["lr"] == lr_head
 
 
 def test_evaluate_position_bias(tmp_path: Path) -> None:

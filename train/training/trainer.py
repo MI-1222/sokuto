@@ -36,7 +36,7 @@ from data.dataset import JevDataset, pad_jev_collate_fn
 from data.formatter import format_prompt, tokenize_sample
 from data.schema import QuestionType, UnifiedSample
 from models.backbone import prepare_backbone_and_tokenizer, save_tokenizer_for_runtime
-from models.decision_head import JevDecisionModel
+from models.decision_head import FILM_PARAMETER_NAME, JevDecisionModel
 from models.long_context import apply_yarn_to_modernbert
 from training.config import SFTConfig
 from training.loss import JevMultiTaskLoss
@@ -181,6 +181,7 @@ def get_optimizer_grouped_parameters(
 
     内部ロジック:
     1. バイアス項および正規化層(LayerNorm / RMSNorm / norm)の重みは weight_decay=0.0 とする。
+       FiLM の埋め込み (`FILM_PARAMETER_NAME` を名前に含むもの) も weight_decay=0.0 とする。
     2. 埋め込み層 (embeddings / tok_embeddings) には lr_embed を適用する。
     3. デシジョンヘッド (decision_head / gather_layer) には lr_head を適用する。
     4. それ以外のバックボーン Transformer レイヤーには lr_backbone を適用する。
@@ -202,6 +203,7 @@ def get_optimizer_grouped_parameters(
         "layer_norm.weight",
         "norm.weight",
         "norm.bias",
+        FILM_PARAMETER_NAME,
     ]
 
     head_decay = []

@@ -2,8 +2,9 @@
 
 import inspect
 import warnings
+from itertools import combinations
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import onnx
@@ -376,17 +377,28 @@ def test_jev_decision_model_accepts_question_type_spellings(
             assert torch.allclose(actual, expected, atol=1e-5), spelling
 
 
-def _build_type_sensitive_model() -> JevDecisionModel:
+def _build_type_sensitive_model(
+    num_hidden_layers: int = 1,
+    local_attention: int = 512,
+) -> JevDecisionModel:
     """FiLM の埋め込みを乱数にし、型ごとに出力が変わるようにした小さなモデルを作る。
 
     0 で初期化した FiLM のままでは、型の渡し間違いがロジットに現れないためである。
+
+    Args:
+        num_hidden_layers (int): バックボーンの層数。2 層目以降には局所注意の層が入る。
+        local_attention (int): 局所注意の窓の幅 (トークン数)。
+
+    Returns:
+        JevDecisionModel: 評価モードのモデル。
     """
     torch.manual_seed(0)
     config = ModernBertConfig(
-        num_hidden_layers=1,
+        num_hidden_layers=num_hidden_layers,
         hidden_size=32,
         intermediate_size=64,
         num_attention_heads=4,
+        local_attention=local_attention,
     )
     model = JevDecisionModel(backbone=ModernBertModel(config), mlp_hidden_size=16)
     assert isinstance(model.decision_head, FiLMTypedDecisionHead)
@@ -456,7 +468,7 @@ def test_jev_decision_model_passes_question_type_ids_to_head(
 
 
 def test_jev_decision_model_mixed_batch_matches_single_type_forward() -> None:
-    """型が混ざるバッチの各行が、その型だけを指定した計算と一致し、型で出力が変わることを検証する。"""
+    """型が混ざるバッチの各行が、その型だけを指定した計算と一致し、型で確率が変わることを検証する。"""
     model = _build_type_sensitive_model()
     input_ids = torch.arange(48).reshape(3, 16)
     attention_mask = torch.ones((3, 16), dtype=torch.long)
@@ -471,11 +483,11 @@ def test_jev_decision_model_mixed_batch_matches_single_type_forward() -> None:
 
     for row, q in enumerate(question_types):
         torch.testing.assert_close(mixed[row], by_type[q][row])
-    # 有効候補が 2 つ以上ある行は、型を変えるとロジットが変わる。
-    for first, second in [(0, 1), (0, 2), (1, 2)]:
-        assert not torch.allclose(
-            by_type[question_types[first]], by_type[question_types[second]], atol=1e-4
-        )
+    # どの行も有効候補が 2 つ以上あり、型を変えると確率が変わる。
+    for first, second in combinations(question_types, 2):
+        diff = by_type[first].softmax(dim=-1) - by_type[second].softmax(dim=-1)
+        row_diff = diff.abs().amax(dim=-1)
+        assert torch.all(row_diff > 1e-3), (first, second, row_diff.tolist())
 
 
 def test_jev_decision_model_uses_explicit_op_mask(
@@ -514,6 +526,57 @@ def test_jev_decision_model_returns_gathered_option_vectors(
     torch.testing.assert_close(
         option_vectors, tiny_model.gather_layer(hidden, op_indices)
     )
+
+
+def test_jev_decision_model_padding_does_not_affect_probabilities() -> None:
+    """系列と候補のパディングが、有効候補の確率を変えないことを検証する。
+
+    系列長と候補数の違う質問を 1 つのバッチにまとめ、パディング無しの 1 件ずつの推論と比べる。
+    バックボーンは全体注意と局所注意の両方の層を持ち、局所注意の窓より長い系列とパディングを使う。
+    パディング位置には乱数のトークンを置き、`attention_mask` だけで除外されることを確かめる。
+    候補のパディングは、末尾のほかに先頭と中間にも置く。
+    """
+    model = _build_type_sensitive_model(num_hidden_layers=4, local_attention=4)
+    layer_types = set(cast(list[str], model.backbone.config.layer_types))
+    assert layer_types == {"full_attention", "sliding_attention"}
+    question_types = [QuestionType.CHOICE, QuestionType.SCORE, QuestionType.NOUL]
+    sequence_lengths = [32, 20, 8]
+    padded_length = 48
+
+    generator = torch.Generator().manual_seed(1)
+    input_ids = torch.randint(0, 1000, (3, padded_length), generator=generator)
+    lengths = torch.tensor(sequence_lengths).unsqueeze(1)
+    attention_mask = (torch.arange(padded_length) < lengths).long()
+    op_indices = torch.tensor(
+        [
+            [2, 12, 21, 30, -1, -1],
+            [-1, 1, 9, -1, 16, -1],
+            [3, -1, 6, -1, -1, -1],
+        ]
+    )
+
+    with torch.no_grad():
+        batched = model(input_ids, attention_mask, op_indices, question_types)
+        probs = batched.softmax(dim=-1)
+        # パディングをトークンとして扱った場合の確率。比較に検出力があることの対照にする。
+        unmasked = model(
+            input_ids, torch.ones_like(attention_mask), op_indices, question_types
+        ).softmax(dim=-1)
+
+        for row, length in enumerate(sequence_lengths):
+            valid = op_indices[row] != -1
+            single = model(
+                input_ids[row : row + 1, :length],
+                attention_mask[row : row + 1, :length],
+                op_indices[row][valid].unsqueeze(0),
+                question_types[row],
+            ).softmax(dim=-1)[0]
+
+            assert torch.all(probs[row][~valid] == 0), row
+            assert torch.allclose(probs[row][valid], single, rtol=0, atol=1e-6), row
+            assert not torch.allclose(
+                unmasked[row][valid], single, rtol=0, atol=1e-5
+            ), row
 
 
 TYPED_HIDDEN_SIZE = 16
@@ -618,6 +681,31 @@ def test_typed_decision_head_output_changes_with_question_type(
         for second in range(first + 1, NUM_QUESTION_TYPES):
             diff = (logits_by_type[first] - logits_by_type[second])[op_mask].abs()
             assert diff.max() > 1e-3, (first, second)
+
+
+@for_each_typed_head
+def test_typed_decision_head_probabilities_change_with_question_type(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+) -> None:
+    """同じ入力でも型を変えると、どの行の確率も変わることを検証する。
+
+    型の違いが行の中で一定の加算だけになると、ロジットは変わっても確率は変わらないため、確率で比べる。
+    確率は、学習と較正と同じく、無効候補をマスク値にしたロジットの softmax である。
+    """
+    head = _make_type_dependent_head(head_class)
+    option_vectors, op_mask = _typed_head_inputs()
+
+    with torch.no_grad():
+        probs_by_type = [
+            head(
+                option_vectors, op_mask, torch.full((3,), type_id, dtype=torch.long)
+            ).softmax(dim=-1)
+            for type_id in range(NUM_QUESTION_TYPES)
+        ]
+
+    for first, second in combinations(range(NUM_QUESTION_TYPES), 2):
+        diff = (probs_by_type[first] - probs_by_type[second]).abs().amax(dim=-1)
+        assert torch.all(diff > 1e-3), (first, second, diff.tolist())
 
 
 @for_each_typed_head
@@ -992,6 +1080,44 @@ def test_typed_decision_head_op_indices_padding_ignores_position_zero(
     position_zero_grad = states.grad[:, 0].abs().sum(dim=-1)
     assert torch.all(position_zero_grad[~uses_position_zero] == 0)
     assert torch.all(position_zero_grad[uses_position_zero] > 0)
+
+
+@for_each_typed_head
+@pytest.mark.parametrize("question_type", list(QuestionType), ids=lambda q: q.value)
+@pytest.mark.parametrize("extra_padding", [0, 20], ids=["as_is", "longer"])
+def test_typed_decision_head_op_indices_padding_does_not_affect_probabilities(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+    question_type: QuestionType,
+    extra_padding: int,
+) -> None:
+    """-1 の候補の確率が 0 になり、有効候補の確率が -1 を取り除いた推論と一致することを検証する。
+
+    候補数のパディングを長くした場合も確かめる。
+    全候補がパディングの行は、確率を比べる候補が無いため対象にしない。
+    """
+    head = _make_type_dependent_head(head_class)
+    hidden_states, op_indices = _padded_op_indices_inputs()
+    padding_columns = torch.full((4, extra_padding), -1, dtype=torch.long)
+    padded_indices = torch.cat([op_indices, padding_columns], dim=1)
+    question_type_ids = torch.full(
+        (4,), QUESTION_TYPE_IDS[question_type], dtype=torch.long
+    )
+
+    with torch.no_grad():
+        probs = _gather_and_score(
+            head, hidden_states, padded_indices, question_type_ids
+        ).softmax(dim=-1)
+        for row in range(3):
+            valid = padded_indices[row] != -1
+            unpadded = _gather_and_score(
+                head,
+                hidden_states[row : row + 1],
+                padded_indices[row][valid].unsqueeze(0),
+                question_type_ids[row : row + 1],
+            ).softmax(dim=-1)[0]
+
+            assert torch.all(probs[row][~valid] == 0), row
+            assert torch.allclose(probs[row][valid], unpadded, rtol=0, atol=1e-6), row
 
 
 @for_each_typed_head

@@ -20,10 +20,8 @@ from models.decision_head import (
     NUM_QUESTION_TYPES,
     QUESTION_TYPE_IDS,
     ChoiceHead,
-    CoralOrdinalHead,
     FiLMTypedDecisionHead,
     JevDecisionModel,
-    NliNoulHead,
     OptionGatherLayer,
     PerTypeDecisionHead,
     SetAttentionBlock,
@@ -112,76 +110,6 @@ def test_set_attention_block_padding_mask() -> None:
     assert torch.equal(out[1, 3], torch.zeros(hidden_size))
 
 
-def test_coral_ordinal_head_monotonicity() -> None:
-    """CoralOrdinalHead の単調増加バイアスおよび累積確率の単調減少性を検証する。
-
-    検証項目:
-    - カットオフバイアス $b_1 < b_2 < \\dots < b_{M-1}$ の順序関係。
-    - 累積確率 $P(Y > 1) \\ge P(Y > 2) \\dots$ の単調減少性。
-    - 各段階確率 $P(Y = k)$ がすべて非負であり、総和が 1.0 に正規化されること。
-    - バックワードによる勾配更新後も単調性が崩れないこと。
-    """
-    hidden_size = 32
-    max_levels = 6
-    head = CoralOrdinalHead(hidden_size=hidden_size, max_levels=max_levels)
-
-    biases = head.get_ordered_biases()
-    assert biases.size(0) == max_levels - 1
-    # 単調増加の確認: b_{k+1} > b_k
-    diffs = biases[1:] - biases[:-1]
-    assert (diffs > 0).all()
-
-    batch_size = 3
-    num_levels = 5
-    feature = torch.randn(batch_size, hidden_size)
-
-    probs, logits, cum_probs = head(feature, num_levels=num_levels)
-    assert probs.shape == (batch_size, num_levels)
-    assert logits.shape == (batch_size, num_levels)
-    assert cum_probs.shape == (batch_size, num_levels - 1)
-
-    # 累積確率の単調減少性
-    cum_diffs = cum_probs[:, :-1] - cum_probs[:, 1:]
-    assert (cum_diffs >= 0).all()
-
-    # クラス確率の非負性および合計 1.0
-    assert (probs >= 0.0).all()
-    assert torch.allclose(
-        probs.sum(dim=-1), torch.ones(batch_size), atol=1e-5, rtol=1e-5
-    )
-
-    # 勾配更新テスト
-    loss = probs.sum()
-    loss.backward()
-    assert head.feature_proj.weight.grad is not None
-    assert head.raw_biases.grad is not None
-
-
-def test_nli_noul_head() -> None:
-    """NliNoulHead が 3 クラスロジットから真実確率と不確実性を正しく導出するか検証する。"""
-    hidden_size = 32
-    head = NliNoulHead(hidden_size=hidden_size, mlp_hidden_size=16)
-
-    batch_size = 4
-    feat = torch.randn(batch_size, hidden_size)
-
-    logits_2class, p_true, uncertainty, logits_3class = head(feat)
-
-    assert logits_2class.shape == (batch_size, 2)
-    assert p_true.shape == (batch_size,)
-    assert uncertainty.shape == (batch_size,)
-    assert logits_3class.shape == (batch_size, 3)
-
-    # 確率範囲 [0, 1]
-    assert (p_true >= 0.0).all() and (p_true <= 1.0).all()
-    assert (uncertainty >= 0.0).all() and (uncertainty <= 1.0).all()
-
-    # delta_z = logits[0] - logits[1] = z_e - z_c と一致すること
-    delta_z = logits_2class[:, 0] - logits_2class[:, 1]
-    expected_delta_z = logits_3class[:, 0] - logits_3class[:, 2]
-    assert torch.allclose(delta_z, expected_delta_z, atol=1e-5)
-
-
 def test_decision_head_shape() -> None:
     """ChoiceHead / DecisionHead が `[batch_size, num_options]` のロジットを出力するか検証する。"""
     hidden_size = 64
@@ -201,7 +129,7 @@ def test_jev_decision_model_forward_and_backward() -> None:
     検証項目:
     - 出力テンソル形状が `[batch_size, num_options]` となること。
     - Choice, Score, Noul の各タスクで正常にフォワード計算できること。
-    - 損失のスカラーサムからバックワードを実行した際に、全ヘッドおよびバックボーンに勾配が正常に逆伝播すること。
+    - 損失のスカラーサムからバックワードを実行した際に、ヘッドおよびバックボーンに勾配が正常に逆伝播すること。
     """
     config = AutoConfig.from_pretrained("answerdotai/ModernBERT-base")
     config.num_hidden_layers = 2
@@ -226,37 +154,24 @@ def test_jev_decision_model_forward_and_backward() -> None:
     # パディング位置のマスク値確認 (-1e4)
     assert logits_choice[1, 2].item() <= -9999.0
 
-    # 2. Score タスク (details 返却テスト)
-    logits_score, _, _, details_score = model(
-        input_ids,
-        attention_mask,
-        op_indices,
-        question_type="score",
-        return_details=True,
-    )
+    # 2. Score タスク。
+    logits_score = model(input_ids, attention_mask, op_indices, question_type="score")
     assert logits_score.shape == (batch_size, num_options)
-    assert "score_probs" in details_score
-    assert details_score["score_probs"].shape == (batch_size, num_options)
 
     # 3. Noul タスク
-    logits_noul, _, _, details_noul = model(
-        input_ids,
-        attention_mask,
-        op_indices[:, :2],
-        question_type="noul",
-        return_details=True,
+    logits_noul = model(
+        input_ids, attention_mask, op_indices[:, :2], question_type="noul"
     )
     assert logits_noul.shape == (batch_size, 2)
-    assert "noul_p_true" in details_noul
 
     # バックワード勾配伝播の検証
     loss = logits_choice.sum() + logits_score.sum() + logits_noul.sum()
     loss.backward()
 
-    assert model.choice_head.dense.weight.grad is not None
-    assert model.score_head.feature_proj.weight.grad is not None
-    assert model.noul_head.dense.weight.grad is not None
-    assert model.sab.q_proj.weight.grad is not None
+    assert isinstance(model.decision_head, FiLMTypedDecisionHead)
+    assert model.decision_head.type_film.weight.grad is not None
+    assert model.decision_head.option_scorer.dense.weight.grad is not None
+    assert model.decision_head.sab.q_proj.weight.grad is not None
     assert backbone.embeddings.tok_embeddings.weight.grad is not None
 
 
@@ -266,7 +181,7 @@ def test_jev_decision_model_mixed_batch_forward_and_backward() -> None:
     検証項目:
     - 異なる質問種別が混在するリストが渡された際、形状 `[batch_size, max_options]` でロジットが出力されること。
     - パディング領域が正しく負の無限大代替値でマスクされること。
-    - バックワード時に ChoiceHead, CoralOrdinalHead, NliNoulHead, SAB の全層に勾配が正常に流れること。
+    - バックワード時に、FiLM の埋め込みの 3 つの型の行と、SAB、MLP に勾配が流れること。
     """
     config = AutoConfig.from_pretrained("answerdotai/ModernBERT-base")
     config.num_hidden_layers = 2
@@ -314,10 +229,12 @@ def test_jev_decision_model_mixed_batch_forward_and_backward() -> None:
     valid_logits_sum = logits[0, :4].sum() + logits[1, :3].sum() + logits[2, :2].sum()
     valid_logits_sum.backward()
 
-    assert model.choice_head.dense.weight.grad is not None
-    assert model.score_head.feature_proj.weight.grad is not None
-    assert model.noul_head.dense.weight.grad is not None
-    assert model.sab.q_proj.weight.grad is not None
+    assert isinstance(model.decision_head, FiLMTypedDecisionHead)
+    film_grad = model.decision_head.type_film.weight.grad
+    assert film_grad is not None
+    assert (film_grad.abs().sum(dim=1) > 0).all()
+    assert model.decision_head.option_scorer.dense.weight.grad is not None
+    assert model.decision_head.sab.q_proj.weight.grad is not None
     assert backbone.embeddings.tok_embeddings.weight.grad is not None
 
 
@@ -457,6 +374,146 @@ def test_jev_decision_model_accepts_question_type_spellings(
         for spelling in spellings:
             actual = tiny_model(input_ids, attention_mask, op_indices, spelling)
             assert torch.allclose(actual, expected, atol=1e-5), spelling
+
+
+def _build_type_sensitive_model() -> JevDecisionModel:
+    """FiLM の埋め込みを乱数にし、型ごとに出力が変わるようにした小さなモデルを作る。
+
+    0 で初期化した FiLM のままでは、型の渡し間違いがロジットに現れないためである。
+    """
+    torch.manual_seed(0)
+    config = ModernBertConfig(
+        num_hidden_layers=1,
+        hidden_size=32,
+        intermediate_size=64,
+        num_attention_heads=4,
+    )
+    model = JevDecisionModel(backbone=ModernBertModel(config), mlp_hidden_size=16)
+    assert isinstance(model.decision_head, FiLMTypedDecisionHead)
+    with torch.no_grad():
+        model.decision_head.type_film.weight.normal_(std=0.5)
+    return model.eval()
+
+
+def test_jev_decision_model_computes_options_only_through_typed_head(
+    tiny_model: JevDecisionModel,
+) -> None:
+    """モデルの学習パラメータが、バックボーンと型付きヘッドだけであることを検証する。"""
+    top_level_names = {name.split(".")[0] for name, _ in tiny_model.named_parameters()}
+    state_names = {name.split(".")[0] for name in tiny_model.state_dict()}
+
+    assert isinstance(tiny_model.decision_head, FiLMTypedDecisionHead)
+    assert top_level_names == {"backbone", "decision_head"}
+    assert state_names == {"backbone", "decision_head"}
+
+
+@pytest.mark.parametrize(
+    ("question_type", "expected_ids"),
+    [
+        ("choice", [0, 0, 0]),
+        (QuestionType.SCORE, [1, 1, 1]),
+        ("NOUL", [2, 2, 2]),
+        (["noul", "choice", "score"], [2, 0, 1]),
+        ((QuestionType.SCORE, "noul", QuestionType.CHOICE), [1, 2, 0]),
+    ],
+    ids=["choice", "score", "noul", "mixed_list", "mixed_tuple"],
+)
+def test_jev_decision_model_passes_question_type_ids_to_head(
+    question_type: Any,
+    expected_ids: list[int],
+) -> None:
+    """質問の型が、サンプルごとの型の番号としてヘッドに渡ることを検証する。"""
+    model = _build_type_sensitive_model()
+    input_ids = torch.arange(48).reshape(3, 16)
+    attention_mask = torch.ones((3, 16), dtype=torch.long)
+    op_indices = torch.tensor([[2, 6, 10], [1, 5, -1], [3, 9, -1]])
+    received: list[Tensor] = []
+
+    def record_type_ids(module: nn.Module, args: Any) -> None:
+        received.append(args[2])
+
+    handle = model.decision_head.register_forward_pre_hook(record_type_ids)
+    try:
+        with torch.no_grad():
+            logits = model(input_ids, attention_mask, op_indices, question_type)
+    finally:
+        handle.remove()
+
+    assert len(received) == 1
+    assert received[0].dtype == torch.long
+    assert received[0].tolist() == expected_ids
+
+    with torch.no_grad():
+        hidden = model.backbone(
+            input_ids=input_ids, attention_mask=attention_mask
+        ).last_hidden_state
+        expected = model.decision_head(
+            model.gather_layer(hidden, op_indices),
+            op_indices != -1,
+            torch.tensor(expected_ids),
+        )
+    torch.testing.assert_close(logits, expected)
+
+
+def test_jev_decision_model_mixed_batch_matches_single_type_forward() -> None:
+    """型が混ざるバッチの各行が、その型だけを指定した計算と一致し、型で出力が変わることを検証する。"""
+    model = _build_type_sensitive_model()
+    input_ids = torch.arange(48).reshape(3, 16)
+    attention_mask = torch.ones((3, 16), dtype=torch.long)
+    op_indices = torch.tensor([[2, 6, 10], [1, 5, -1], [3, 9, -1]])
+    question_types = [QuestionType.CHOICE, QuestionType.SCORE, QuestionType.NOUL]
+
+    with torch.no_grad():
+        mixed = model(input_ids, attention_mask, op_indices, question_types)
+        by_type = {
+            q: model(input_ids, attention_mask, op_indices, q) for q in question_types
+        }
+
+    for row, q in enumerate(question_types):
+        torch.testing.assert_close(mixed[row], by_type[q][row])
+    # 有効候補が 2 つ以上ある行は、型を変えるとロジットが変わる。
+    for first, second in [(0, 1), (0, 2), (1, 2)]:
+        assert not torch.allclose(
+            by_type[question_types[first]], by_type[question_types[second]], atol=1e-4
+        )
+
+
+def test_jev_decision_model_uses_explicit_op_mask(
+    tiny_model: JevDecisionModel,
+) -> None:
+    """指定した `op_mask` の無効候補が、`op_indices` が有効でもマスク値になることを検証する。"""
+    input_ids, attention_mask, op_indices = _tiny_inputs()
+    op_mask = torch.tensor([[True, True, False], [True, True, False]])
+
+    with torch.no_grad():
+        logits = tiny_model(
+            input_ids, attention_mask, op_indices, "score", op_mask=op_mask
+        )
+
+    assert (logits[~op_mask] == DEFAULT_MASK_VALUE).all()
+    assert (logits[op_mask] != DEFAULT_MASK_VALUE).all()
+
+
+def test_jev_decision_model_returns_gathered_option_vectors(
+    tiny_model: JevDecisionModel,
+) -> None:
+    """`return_features` の候補表現が、ヘッドに入る前の Gather の出力であることを検証する。"""
+    input_ids, attention_mask, op_indices = _tiny_inputs()
+
+    with torch.no_grad():
+        logits, state_repr, option_vectors = tiny_model(
+            input_ids, attention_mask, op_indices, "score", return_features=True
+        )
+        plain = tiny_model(input_ids, attention_mask, op_indices, "score")
+        hidden = tiny_model.backbone(
+            input_ids=input_ids, attention_mask=attention_mask
+        ).last_hidden_state
+
+    torch.testing.assert_close(logits, plain)
+    torch.testing.assert_close(state_repr, hidden.mean(dim=1))
+    torch.testing.assert_close(
+        option_vectors, tiny_model.gather_layer(hidden, op_indices)
+    )
 
 
 TYPED_HIDDEN_SIZE = 16

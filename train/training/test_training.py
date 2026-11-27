@@ -11,7 +11,7 @@ import pytest
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
-from transformers import PreTrainedTokenizerFast
+from transformers import ModernBertConfig, ModernBertModel, PreTrainedTokenizerFast
 
 from data.schema import QuestionType, UnifiedSample
 from models.decision_head import FiLMTypedDecisionHead, JevDecisionModel
@@ -477,6 +477,33 @@ def test_optimizer_parameter_groups_exclude_film_from_weight_decay() -> None:
     scorer_group = group_of(head.option_scorer.dense.weight)
     assert scorer_group["weight_decay"] == head_weight_decay
     assert scorer_group["lr"] == lr_head
+
+
+def test_optimizer_parameter_groups_give_jev_model_head_the_head_learning_rate() -> (
+    None
+):
+    """`JevDecisionModel` のヘッドの全パラメータが、ヘッドの学習率のグループに入ることの検証。"""
+    config = ModernBertConfig(
+        num_hidden_layers=1,
+        hidden_size=32,
+        intermediate_size=64,
+        num_attention_heads=4,
+    )
+    model = JevDecisionModel(backbone=ModernBertModel(config), mlp_hidden_size=16)
+    lr_head = 1e-4
+    groups = get_optimizer_grouped_parameters(
+        model=model,
+        lr_backbone=1e-5,
+        lr_embed=3e-5,
+        lr_head=lr_head,
+        weight_decay=0.01,
+    )
+    lr_by_param = {id(p): g["lr"] for g in groups for p in g["params"]}
+
+    head_params = list(model.decision_head.parameters())
+    assert head_params
+    assert all(lr_by_param[id(p)] == lr_head for p in head_params)
+    assert all(lr_by_param[id(p)] != lr_head for p in model.backbone.parameters())
 
 
 def test_evaluate_position_bias(tmp_path: Path) -> None:

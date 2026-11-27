@@ -13,9 +13,10 @@ import pytest
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
+from transformers import ModernBertConfig, ModernBertModel
 
 from data.schema import QuestionType
-from models.decision_head import FiLMTypedDecisionHead
+from models.decision_head import FiLMTypedDecisionHead, JevDecisionModel
 from training.loss import DEFAULT_MASK_VALUE
 from training.rlcd_config import RLCDConfig
 from training.rlcd_loss import (
@@ -413,6 +414,84 @@ def test_rlcd_trainer_step() -> None:
         assert (Path(tmp_dir) / "run_metadata.json").exists()
         assert (Path(tmp_dir) / "history.json").exists()
         assert (Path(tmp_dir) / "best_checkpoint" / "model.pt").exists()
+
+
+def test_rlcd_trainer_passes_question_type_ids_to_jev_model_head() -> None:
+    """RLCDTrainer が、実モデルのヘッドに質問の型を渡して学習と検証を行うことを検証する。
+
+    検証項目:
+    - 参照モデルと学習対象の両方のヘッドが、バッチの型の番号を受け取ること。
+    - バックボーンの凍結を指定すると、ヘッドの全パラメータだけが学習対象になること。
+    - 学習の後に、ヘッドの重みが更新され、バックボーンの重みは変わらないこと。
+    """
+    torch.manual_seed(42)
+    config = ModernBertConfig(
+        num_hidden_layers=1,
+        hidden_size=32,
+        intermediate_size=64,
+        num_attention_heads=4,
+    )
+    policy_model = JevDecisionModel(backbone=ModernBertModel(config))
+    ref_model = JevDecisionModel(backbone=ModernBertModel(config))
+    before = {k: v.detach().clone() for k, v in policy_model.state_dict().items()}
+
+    batches = [
+        {
+            "input_ids": torch.arange(48).reshape(3, 16),
+            "attention_mask": torch.ones((3, 16), dtype=torch.long),
+            "op_indices": torch.tensor([[1, 3, 5], [2, 4, 6], [3, 9, -1]]),
+            "op_mask": torch.tensor(
+                [[True, True, True], [True, True, True], [True, True, False]]
+            ),
+            "labels": torch.tensor([0, 1, 1]),
+            "question_types": ["choice", "score", "noul"],
+            "is_negatives": [False, False, False],
+        }
+    ]
+    received: dict[str, list[list[int]]] = {"policy": [], "ref": []}
+
+    def recorder(key: str) -> Any:
+        def record_type_ids(module: nn.Module, args: Any) -> None:
+            received[key].append(args[2].tolist())
+
+        return record_type_ids
+
+    policy_model.decision_head.register_forward_pre_hook(recorder("policy"))
+    ref_model.decision_head.register_forward_pre_hook(recorder("ref"))
+
+    with TemporaryDirectory() as tmp_dir:
+        trainer = RLCDTrainer(
+            config=RLCDConfig(
+                epochs=1,
+                num_generations=2,
+                perturbation_std=0.05,
+                learning_rate=1e-2,
+                freeze_backbone=True,
+                output_dir=tmp_dir,
+            ),
+            policy_model=policy_model,
+            ref_model=ref_model,
+            train_dataloader=DataLoader(DummyDataset(batches), batch_size=None),
+            val_dataloader=DataLoader(DummyDataset(batches), batch_size=None),
+        )
+        trainable = {
+            name for name, p in policy_model.named_parameters() if p.requires_grad
+        }
+        result = trainer.train()
+
+    assert len(result["history"]) == 1
+    # 学習の 1 回と検証の 1 回で、型の番号が渡る。
+    assert received["policy"] == [[0, 1, 2], [0, 1, 2]]
+    assert received["ref"] == [[0, 1, 2]]
+    assert trainable == {
+        name
+        for name, _ in policy_model.named_parameters()
+        if name.startswith("decision_head.")
+    }
+    after = {k: v.detach().cpu() for k, v in policy_model.state_dict().items()}
+    changed = {k for k, v in after.items() if not torch.equal(v, before[k])}
+    assert "decision_head.option_scorer.dense.weight" in changed
+    assert all(name.startswith("decision_head.") for name in changed)
 
 
 def test_rlcd_config_validation_and_new_options() -> None:

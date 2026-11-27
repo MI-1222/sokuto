@@ -115,12 +115,12 @@ def find_nodes_to_exclude(model_proto: onnx.ModelProto) -> list[str]:
 
     ModernBERT の Transformer エンコーダ層の MatMul を INT8 化する一方、
     候補マーカーを抽出する Gather 層や、最終ロジットを出力する MLP 射影層 (out_proj)、
-    Set Attention Block (SAB)、CORAL 順序回帰層、NLI Noul 射影層を
-    FP32 のまま保護することで、ロジットスケールおよび較正温度の歪みを防ぐ。
+    型の FiLM 変調、Set Attention Block (SAB) を FP32 のまま保護することで、
+    ロジットスケールおよび較正温度の歪みを防ぐ。
 
     内部ロジック:
     1. 出力テンソル `logits` からの有向グラフ逆トラバースにより、デシジョンヘッドを構成する全ノードを同定する。
-    2. バックボーン以外のノードに対するスコープ名マッチング (head, gather, sab, coral 等) を併用する。
+    2. バックボーン以外のノードに対するスコープ名マッチング (head, gather, sab 等) を併用する。
     3. バックボーン内部の演算ノードは除外対象から厳格に保護する。
 
     Args:
@@ -172,8 +172,6 @@ def find_nodes_to_exclude(model_proto: onnx.ModelProto) -> list[str]:
         "score",
         "noul",
         "sab",
-        "coral",
-        "feature_proj",
         "out_proj",
     ]
 

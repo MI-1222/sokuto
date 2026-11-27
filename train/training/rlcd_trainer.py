@@ -161,7 +161,7 @@ def create_rlcd_optimizer_param_groups(
     """層別学習率 (Differential LR) および重み減衰除外を考慮したパラメータグループを構築する。
 
     数理仕様:
-    1. デシジョンヘッド層 (ChoiceHead, CoralOrdinalHead, NoulHead, SAB, OptionGatherLayer):
+    1. デシジョンヘッド層 (decision_head / gather_layer):
        学習率 lr_head (デフォルト: config.learning_rate)。
     2. 入力埋め込み層 ([OP] トークンを含む Embedding Layer):
        学習率 lr_embed (デフォルト: config.learning_rate * 0.5)。
@@ -210,16 +210,7 @@ def create_rlcd_optimizer_param_groups(
 
         is_no_decay = any(nd in name for nd in no_decay)
 
-        if name.startswith(
-            (
-                "decision_head",
-                "choice_head",
-                "score_head",
-                "noul_head",
-                "sab",
-                "gather_layer",
-            )
-        ):
+        if name.startswith(("decision_head", "gather_layer")):
             if is_no_decay:
                 head_no_decay.append(param)
             else:
@@ -286,7 +277,7 @@ def _forward_decision_model(
 
     数理・実装仕様:
     モデルが `question_type` や `op_mask` 引数をサポートしている場合 (JevDecisionModel 等) は
-    質問タイプ (CORAL / Noul / Choice) に応じた決定ヘッドへ動的ルーティングする。
+    質問タイプと有効候補マスクをモデルに渡す。
     単体テスト用ダミーモデルなど追加引数を受け取らないモデルに対しては
     自動的にキーワード引数なしのシグネチャへフォールバックする。
 
@@ -377,14 +368,7 @@ class RLCDTrainer:
 
         # バックボーン完全凍結フラグが有効な場合、ポリシー側のバックボーンも凍結
         if self.config.freeze_backbone:
-            head_prefixes = (
-                "decision_head",
-                "choice_head",
-                "score_head",
-                "noul_head",
-                "sab",
-                "gather_layer",
-            )
+            head_prefixes = ("decision_head", "gather_layer")
             for name, param in self.policy_model.named_parameters():
                 if not name.startswith(head_prefixes):
                     param.requires_grad = False

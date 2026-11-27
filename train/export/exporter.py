@@ -93,7 +93,7 @@ def export_onnx_model(
         dtype=torch.long,
     )
 
-    # 質問の型は文字列のためグラフの入力にならず、指定した型のヘッドの経路だけがトレースされる。
+    # 質問の型は文字列のためグラフの入力にならず、指定した型の番号が定数としてトレースされる。
     dummy_inputs = (
         dummy_input_ids,
         dummy_attention_mask,

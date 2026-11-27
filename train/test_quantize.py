@@ -114,6 +114,7 @@ def test_find_nodes_to_exclude_logic(
         for n in model_proto.graph.node
         if "decision_head" in n.name and ("MatMul" in n.name or "Gemm" in n.name)
     ]
+    assert head_nodes, "決定ヘッドの MatMul / Gemm がグラフに見つかりません。"
     for hn in head_nodes:
         assert hn in excluded, (
             f"決定ヘッドのノードが除外リストに含まれていません: {hn}。"

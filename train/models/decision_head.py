@@ -1,13 +1,13 @@
 """動的スキーマ対応デシジョンヘッドおよび Jev 統合モデルモジュール。
 
 バックボーンエンコーダの最終隠れ状態から、各候補マーカー `[OP]` の隠れベクトルを
-Gather 抽出層で抽出し、置換同変アテンション (Set Attention Block: SAB)、
-およびタスク特性に応じた数理射影ヘッド (Choice / CORAL 順序回帰 / NLI 潜在表現) を経由して
-型安全・高精度な決定ロジットおよび確率分布を算出する。
+Gather 抽出層で抽出し、質問の型を受け取るデシジョンヘッド (型の FiLM 変調、
+置換同変アテンション (Set Attention Block: SAB)、全候補で共有の MLP) を経由して、
+候補ごとの決定ロジットを算出する。
 """
 
 import logging
-from typing import Any, cast
+from typing import cast
 
 import torch
 import torch.nn.functional as F
@@ -30,8 +30,8 @@ DEFAULT_MASK_VALUE = -1e4
 EXPORT_GRAPH_QUESTION_TYPE: QuestionType = QuestionType.CHOICE
 """エクスポートした ONNX グラフが、全ての質問の計算に使う型。
 
-ONNX の入力に質問の型は無く、グラフには Choice ヘッドの経路だけが入る。
-エクスポート、パリティ検証、較正のように、配布するグラフと同じ経路を通す呼び出しは、この値を渡す。
+ONNX の入力に質問の型は無く、この型の番号が定数としてグラフに入る。
+エクスポート、パリティ検証、較正のように、配布するグラフと同じ計算にする呼び出しは、この値を渡す。
 """
 
 QUESTION_TYPE_IDS: dict[QuestionType, int] = {
@@ -73,6 +73,46 @@ def _resolve_question_type(question_type: object) -> QuestionType:
     raise ValueError(
         f"質問の型は {expected} のいずれかで指定する必要があります: {question_type!r}。"
     )
+
+
+def build_question_type_ids(
+    question_type: (
+        str | QuestionType | list[str | QuestionType] | tuple[str | QuestionType, ...]
+    ),
+    batch_size: int,
+    device: torch.device,
+) -> Tensor:
+    """質問の型の指定を、`TypedDecisionHead` に渡す型の番号に変換する。
+
+    1 つの値を指定した場合は、件数をバッチサイズに合わせて展開する。
+    この展開はトレースに残るため、エクスポートしたグラフはどのバッチサイズでも計算できる。
+    リストとタプルの指定は、件数がトレース時の値に固定される。
+
+    Args:
+        question_type (str | QuestionType | list | tuple): 質問種別 (`choice`, `score`, `noul`)。
+            1 つの値は全サンプルに適用し、リストとタプルはサンプルごとの種別をバッチサイズと同じ件数で並べる。
+        batch_size (int): バッチサイズ。
+        device (torch.device): 戻り値を置くデバイス。
+
+    Returns:
+        Tensor: 型の番号 `[batch_size]` (int64)。番号は `QUESTION_TYPE_IDS` に従う。
+
+    Raises:
+        ValueError: 質問種別が `None` や未知の値の場合、またはリストの件数がバッチサイズと違う場合。
+    """
+    if isinstance(question_type, (list, tuple)):
+        if len(question_type) != batch_size:
+            raise ValueError(
+                f"質問の型の件数 ({len(question_type)}) が"
+                f"バッチサイズ ({batch_size}) と一致しません。"
+            )
+        return torch.tensor(
+            [QUESTION_TYPE_IDS[_resolve_question_type(q)] for q in question_type],
+            dtype=torch.long,
+            device=device,
+        )
+    type_id = QUESTION_TYPE_IDS[_resolve_question_type(question_type)]
+    return torch.full((batch_size,), type_id, dtype=torch.long, device=device)
 
 
 class OptionGatherLayer(nn.Module):
@@ -557,180 +597,17 @@ class PerTypeDecisionHead(TypedDecisionHead):
         return torch.gather(logits_by_type, dim=1, index=type_index)[:, 0]
 
 
-class CoralOrdinalHead(nn.Module):
-    """CORAL (Consistent Rank Logits) 累積リンク順序回帰ヘッド。
-
-    順序尺度 (Score: 2〜10 段階) において多クラス Softmax を排し、
-    M-1 個の累積確率 $P(Y > k) = \\sigma(w^T h - b_k)$ を算出する。
-    単調増加バイアス $b_1 \\le b_2 \\le \\dots \\le b_{M-1}$ の再パラメータ化により、
-    最適化のいかなる過程でも累積確率の単調減少性およびクラス確率の非負性を 100% 保証する。
-
-    数理仕様:
-    単調増加バイアスの生成:
-    $$b_1 = \\theta_1, \\quad b_k = b_1 + \\sum_{j=2}^k \\text{softplus}(\\theta_j)$$
-    累積確率:
-    $$P(Y > k) = \\sigma(w^T h - b_k) \\quad (k = 1, \\dots, M-1)$$
-    各段階の確率質量:
-    $$P(Y = 1) = 1 - P(Y > 1)$$
-    $$P(Y = k) = P(Y > k-1) - P(Y > k) \\quad (2 \\le k \\le M-1)$$
-    $$P(Y = M) = P(Y > M-1)$$
-    """
-
-    def __init__(
-        self,
-        hidden_size: int,
-        max_levels: int = 10,
-    ) -> None:
-        """CORAL 順序回帰ヘッドを初期化する。
-
-        Args:
-            hidden_size (int): 隠れ層次元数。
-            max_levels (int): サポートする最大評価段階数 (デフォルト: 10)。
-        """
-        super().__init__()
-        self.max_levels = max_levels
-        self.feature_proj = nn.Linear(hidden_size, 1, bias=False)
-
-        # 単調バイアスパラメータ: 初項は -1.0、増分パラメータは 0.0 付近で初期化
-        init_biases = torch.zeros(max_levels - 1)
-        init_biases[0] = -1.0
-        self.raw_biases = nn.Parameter(init_biases)
-
-    def get_ordered_biases(self) -> Tensor:
-        """単調増加バイアス列 $b_1 \\le b_2 \\le \\dots \\le b_{M-1}$ を生成する。
-
-        Returns:
-            Tensor: 単調増加バイアステンソル `[max_levels - 1]`。
-        """
-        first_bias = self.raw_biases[0:1]
-        increments = F.softplus(self.raw_biases[1:])
-        return torch.cumsum(torch.cat([first_bias, increments], dim=0), dim=0)
-
-    def forward(
-        self,
-        aggregated_vector: Tensor,
-        num_levels: int,
-    ) -> tuple[Tensor, Tensor, Tensor]:
-        """集約文脈表現から CORAL 順序確率分布およびロジットを算出する。
-
-        内部ロジック:
-        1. 共有重みにより特徴スカラー $w^T h$ を算出する。
-        2. $num_levels - 1$ 個の単調増加バイアスをスライスして累積ロジットを計算する。
-        3. Sigmoid により単調減少な累積確率列 $P(Y > k)$ を算出する。
-        4. 隣接差分から各段階の確率質量 $P(Y = k)$ を導出し、クランプと正規化を行う。
-        5. Rust/ONNX ランタイム契約互換の対数確率ロジット $\\ln(p_k)$ を逆算する。
-
-        Args:
-            aggregated_vector (Tensor): 文脈または候補集約表現 `[batch_size, hidden_size]`。
-            num_levels (int): 評価段階数 $M \\in [2, max\\_levels]$。
-
-        Returns:
-            tuple[Tensor, Tensor, Tensor]:
-                - probs: 各段階の確率質量分布 `[batch_size, num_levels]`。
-                - logits: Rust/ONNX 契約互換のロジット `[batch_size, num_levels]`。
-                - cum_probs: 累積確率列 `[batch_size, num_levels - 1]`。
-        """
-        feat = self.feature_proj(aggregated_vector)  # [B, 1]
-        ordered_biases = self.get_ordered_biases()[: num_levels - 1]  # [M - 1]
-
-        # P(Y > k) = sigmoid(feat - b_k). b_k が単調増加するため、feat - b_k は単調減少し、P(Y > k) も単調減少する
-        cum_logits = feat - ordered_biases.unsqueeze(0)  # [B, M - 1]
-        cum_probs = torch.sigmoid(cum_logits)  # [B, M - 1]
-
-        p_first = 1.0 - cum_probs[:, 0:1]
-        p_middle = cum_probs[:, :-1] - cum_probs[:, 1:]
-        p_last = cum_probs[:, -1:]
-
-        probs = torch.cat([p_first, p_middle, p_last], dim=-1)
-        probs = probs.clamp(min=1e-8, max=1.0)
-        probs = probs / probs.sum(dim=-1, keepdim=True)
-
-        # Softmax(ln(probs)) = probs となるため、Rust 側の Softmax 処理と完全に整合する
-        logits = torch.log(probs)
-
-        return probs, logits, cum_probs
-
-
-class NliNoulHead(nn.Module):
-    """NLI (自然言語推論: 含意・中立・矛盾) 潜在表現を統合した Noul ヘッド。
-
-    指示文と文脈の論理的関係性を 3 クラス (含意 $z_e$、中立 $z_n$、矛盾 $z_c$) のロジットとして抽出し、
-    中立 (情報不足・曖昧さ) を分離した条件付き真実確率 $P(\\text{True}) = \\sigma(z_e - z_c)$、
-    および中立不確実性 $P(\\text{Uncertain}) = p_n$ を導出する。
-    """
-
-    def __init__(
-        self,
-        hidden_size: int,
-        mlp_hidden_size: int | None = None,
-        dropout: float = 0.0,
-    ) -> None:
-        """NLI Noul ヘッドを初期化する。
-
-        Args:
-            hidden_size (int): 隠れ層次元数。
-            mlp_hidden_size (int | None): MLP 中間層次元数 (未指定時は `hidden_size // 2`)。
-            dropout (float): ドロップアウト率。
-        """
-        super().__init__()
-        mid_size = mlp_hidden_size if mlp_hidden_size is not None else hidden_size // 2
-        self.dense = nn.Linear(hidden_size, mid_size)
-        self.act = nn.GELU()
-        self.dropout = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
-        self.out_proj = nn.Linear(mid_size, 3)
-
-    def forward(
-        self,
-        feature_vector: Tensor,
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-        """3 クラス NLI ロジットから真偽判定結果および不確実性を算出する。
-
-        内部ロジック:
-        1. 2層 MLP により 3 クラスロジット $[z_e, z_n, z_c]$ を算出する。
-        2. Softmax により 3 クラス確率 $[p_e, p_n, p_c]$ を得る。
-        3. 条件付き真実確率 $P(\\text{True}) = \\frac{p_e}{p_e + p_c} = \\sigma(z_e - z_c)$ を導出する。
-        4. 中立確率 $p_n$ を情報不足不確実性として保持する。
-        5. Rust ランタイム契約互換の 2 クラスロジット $[z_e, z_c]$ を出力する。
-
-        Args:
-            feature_vector (Tensor): Noul 特徴量ベクトル `[batch_size, hidden_size]`。
-
-        Returns:
-            tuple[Tensor, Tensor, Tensor, Tensor]:
-                - logits_2class: Rust/ONNX 契約互換の 2 候補ロジット `[batch_size, 2]`。
-                - p_true: 条件付き真実確率 `[batch_size]`。
-                - uncertainty: 中立不確実性 `[batch_size]`。
-                - logits_3class: 生の 3 クラスロジット `[batch_size, 3]`。
-        """
-        hidden = self.dropout(self.act(self.dense(feature_vector)))
-        logits_3class = self.out_proj(hidden)  # [B, 3]
-
-        z_e = logits_3class[:, 0]
-        z_c = logits_3class[:, 2]
-
-        probs_3class = F.softmax(logits_3class, dim=-1)
-        p_e = probs_3class[:, 0]
-        p_n = probs_3class[:, 1]
-        p_c = probs_3class[:, 2]
-
-        # 条件付き真実確率: P(True) = p_e / (p_e + p_c) = sigma(z_e - z_c)
-        p_true = p_e / (p_e + p_c).clamp(min=1e-8)
-        uncertainty = p_n
-
-        # Rust ランタイム側は delta_z = logits[0] - logits[1] でシグモイド計算するため、
-        # [z_e, z_c] を渡すことで delta_z = z_e - z_c が厳密に再現される
-        logits_2class = torch.stack([z_e, z_c], dim=-1)
-
-        return logits_2class, p_true, uncertainty, logits_3class
-
-
 class JevDecisionModel(nn.Module):
-    """Jev アーキテクチャに準拠した非自己回帰型決定モデル (Phase 4 数理刷新版)。
+    """Jev アーキテクチャに準拠した非自己回帰型決定モデル。
 
     入力トークン列を受け取り、単一フォワードパスで各候補の決定ロジットを出力する。
-    OptionGatherLayer -> SetAttentionBlock (SAB) -> タスク別射影ヘッドのパイプラインにより、
-    位置バイアスの解消、順序尺度の幾何構造保持、および論理的真偽判定を実現する。
-    ONNX エクスポートおよび推論ランタイムとの契約インターフェースに完全準拠する。
+    `OptionGatherLayer` で取り出した `[OP]` の表現を、3 つの型で共有の `FiLMTypedDecisionHead` に渡す。
+    どの型も候補ごとのスカラーロジットになるため、型が混ざったバッチを 1 回のテンソル演算で計算できる。
+
+    Attributes:
+        backbone (PreTrainedModel): 事前学習済みエンコーダバックボーン。
+        gather_layer (OptionGatherLayer): `[OP]` 位置の隠れベクトルを取り出す層。
+        decision_head (FiLMTypedDecisionHead): 質問の型を受け取るデシジョンヘッド。
     """
 
     def __init__(
@@ -740,7 +617,6 @@ class JevDecisionModel(nn.Module):
         num_attention_heads: int = 4,
         sab_dropout: float = 0.0,
         head_dropout: float = 0.0,
-        max_ordinal_levels: int = 10,
     ) -> None:
         """Jev 決定モデルを初期化する。
 
@@ -749,37 +625,20 @@ class JevDecisionModel(nn.Module):
             mlp_hidden_size (int | None): デシジョンヘッドの MLP 中間次元数。
             num_attention_heads (int): SAB ブロックのアテンションヘッド数。
             sab_dropout (float): SAB ブロックのドロップアウト率。
-            head_dropout (float): 各射影ヘッドのドロップアウト率。
-            max_ordinal_levels (int): Score 型の最大サポート段階数。
+            head_dropout (float): デシジョンヘッドの MLP のドロップアウト率。
         """
         super().__init__()
         self.backbone = backbone
         hidden_size = cast(int, backbone.config.hidden_size)
 
         self.gather_layer = OptionGatherLayer()
-        self.sab = SetAttentionBlock(
-            hidden_size=hidden_size,
-            num_heads=num_attention_heads,
-            dropout=sab_dropout,
-        )
-
-        self.choice_head = ChoiceHead(
+        self.decision_head = FiLMTypedDecisionHead(
             hidden_size=hidden_size,
             mlp_hidden_size=mlp_hidden_size,
-            dropout=head_dropout,
+            num_attention_heads=num_attention_heads,
+            sab_dropout=sab_dropout,
+            head_dropout=head_dropout,
         )
-        self.score_head = CoralOrdinalHead(
-            hidden_size=hidden_size,
-            max_levels=max_ordinal_levels,
-        )
-        self.noul_head = NliNoulHead(
-            hidden_size=hidden_size,
-            mlp_hidden_size=mlp_hidden_size,
-            dropout=head_dropout,
-        )
-
-        # 既存コードとの後方互換性プロパティ
-        self.decision_head = self.choice_head
 
     def forward(
         self,
@@ -794,19 +653,16 @@ class JevDecisionModel(nn.Module):
         ),
         op_mask: Tensor | None = None,
         return_features: bool = False,
-        return_details: bool = False,
-    ) -> Tensor | tuple[Any, ...]:
+    ) -> Tensor | tuple[Tensor, Tensor, Tensor]:
         """単一フォワードパスで決定ロジットを算出する。
 
         内部ロジック:
-        1. `question_type` を検査し、`QuestionType` に変換する。
+        1. `question_type` を検査し、サンプルごとの型の番号に変換する。
         2. バックボーンエンコーダで全系列の隠れ状態 `last_hidden_state` を取得する。
         3. `OptionGatherLayer` で `op_indices` に対応する各候補マーカーの隠れベクトルを抽出する。
         4. `op_mask` が未指定の場合、`op_indices != -1` から有効候補マスクを自動導出する。
-        5. `SetAttentionBlock` (SAB) により候補マーカー表現間の置換同変自己注意を適用する。
-        6. `question_type` に応じて適切な射影ヘッド (Choice, CORAL Score, NLI Noul) を実行する。
-        7. ONNX エクスポート時および通常推論時は契約仕様に従い `logits [batch_size, num_options]` を返却する。
-        8. `return_features=True` または `return_details=True` の場合は中間状態を同時に返却する。
+        5. デシジョンヘッドで、型の変調と候補間の比較を行い、候補ごとのロジットを得る。
+        6. `return_features=True` の場合は中間状態を同時に返却する。
 
         Args:
             input_ids (Tensor): トークンID列 `[batch_size, seq_len]`。
@@ -814,31 +670,24 @@ class JevDecisionModel(nn.Module):
             op_indices (Tensor): 候補マーカー位置インデックス `[batch_size, num_options]`。
             question_type (str | QuestionType | list | tuple): 質問種別 (`choice`, `score`, `noul`)。省略不可。
                 1 つの値は全サンプルに適用し、リストとタプルはサンプルごとの種別をバッチサイズと同じ件数で並べる。
-            op_mask (Tensor | None): 有効候補マスク `[batch_size, num_options]`。
+            op_mask (Tensor | None): 有効候補マスク `[batch_size, num_options]` (有効: True、無効: False)。
             return_features (bool): 文脈埋め込みおよび候補隠れ状態を同時に返却するかどうか。
-            return_details (bool): 各ヘッドの詳細計算結果 (確率、不確実性等) を辞書で同時に返却するかどうか。
 
         Returns:
-            Tensor | tuple[Any, ...]:
-                - 通常時: 各候補のロジット `[batch_size, num_options]`。
+            Tensor | tuple[Tensor, Tensor, Tensor]:
+                - 通常時: 各候補の FP32 のロジット `[batch_size, num_options]`。無効候補はマスク値になる。
                 - 特徴量返却時: (logits, state_repr, option_vectors) のタプル。
-                - 詳細返却時: (logits, state_repr, option_vectors, details_dict) のタプル。
+                  `state_repr` は有効トークンの平均 `[batch_size, hidden_size]`、
+                  `option_vectors` はヘッドに入る前の Gather の出力で、
+                  形は `[batch_size, num_options, hidden_size]` である。
 
         Raises:
             ValueError: 質問種別が `None` や未知の値の場合、またはリストの件数がバッチサイズと違う場合。
         """
         # 型の誤りは、バックボーンの計算より前に検出する。
-        sample_types: list[QuestionType] | None = None
-        shared_type: QuestionType | None = None
-        if isinstance(question_type, (list, tuple)):
-            if len(question_type) != input_ids.size(0):
-                raise ValueError(
-                    f"質問の型の件数 ({len(question_type)}) が"
-                    f"バッチサイズ ({input_ids.size(0)}) と一致しません。"
-                )
-            sample_types = [_resolve_question_type(q) for q in question_type]
-        else:
-            shared_type = _resolve_question_type(question_type)
+        question_type_ids = build_question_type_ids(
+            question_type, input_ids.size(0), input_ids.device
+        )
 
         outputs = self.backbone(
             input_ids=input_ids,
@@ -849,104 +698,16 @@ class JevDecisionModel(nn.Module):
         if op_mask is None:
             op_mask = op_indices != -1
 
-        raw_option_vectors = self.gather_layer(last_hidden_state, op_indices)
-        sab_option_vectors = self.sab(raw_option_vectors, op_mask=op_mask)
-
-        # 文脈表現の平均プーリング
-        mask_expanded = attention_mask.unsqueeze(-1).float()
-        state_repr = (last_hidden_state * mask_expanded).sum(dim=1) / mask_expanded.sum(
-            dim=1
-        ).clamp(min=1e-8)
-
-        # タスク種別の判定
-        details: dict[str, Any] = {}
-
-        if sample_types is not None:
-            batch_size = input_ids.size(0)
-            max_options = op_indices.size(1)
-            logits = torch.full(
-                (batch_size, max_options),
-                DEFAULT_MASK_VALUE,
-                device=input_ids.device,
-                dtype=sab_option_vectors.dtype,
-            )
-
-            choice_indices: list[int] = []
-            score_indices: list[int] = []
-            noul_indices: list[int] = []
-
-            for idx, sample_type in enumerate(sample_types):
-                if sample_type == QuestionType.SCORE:
-                    score_indices.append(idx)
-                elif sample_type == QuestionType.NOUL:
-                    noul_indices.append(idx)
-                else:
-                    choice_indices.append(idx)
-
-            if choice_indices:
-                idx_tensor = torch.tensor(choice_indices, device=input_ids.device)
-                sub_sab = sab_option_vectors[idx_tensor]
-                sub_mask = op_mask[idx_tensor]
-                sub_logits = self.choice_head(sub_sab, op_mask=sub_mask)
-                logits[idx_tensor] = sub_logits
-
-            if score_indices:
-                for idx in score_indices:
-                    num_levels = int(op_mask[idx].sum().item())
-                    if num_levels < 2:
-                        num_levels = max_options
-                    agg_vec = (
-                        sab_option_vectors[idx]
-                        * op_mask[idx].unsqueeze(-1).to(sab_option_vectors.dtype)
-                    ).sum(dim=0, keepdim=True) / op_mask[idx].sum().clamp(min=1)
-                    _, s_logits, _ = self.score_head(agg_vec, num_levels)
-                    logits[idx, :num_levels] = s_logits[0]
-
-            if noul_indices:
-                for idx in noul_indices:
-                    if op_mask[idx].sum() >= 2:
-                        noul_feat = (
-                            sab_option_vectors[idx, 0] - sab_option_vectors[idx, 1]
-                        ).unsqueeze(0)
-                    else:
-                        noul_feat = state_repr[idx : idx + 1]
-                    n_logits, _, _, _ = self.noul_head(noul_feat)
-                    logits[idx, :2] = n_logits[0]
-        else:
-            if shared_type == QuestionType.SCORE:
-                num_levels = op_indices.size(1)
-                # 候補の平均表現を集約特徴量とする (有効候補のみで平均)
-                valid_counts = op_mask.sum(dim=1, keepdim=True).clamp(min=1)
-                agg_vector = (
-                    sab_option_vectors
-                    * op_mask.unsqueeze(-1).to(sab_option_vectors.dtype)
-                ).sum(dim=1) / valid_counts
-
-                probs, logits, cum_probs = self.score_head(agg_vector, num_levels)
-                details["score_probs"] = probs
-                details["cum_probs"] = cum_probs
-            elif shared_type == QuestionType.NOUL:
-                # Noul では候補ベクトルの先頭差分または集約表現を使用
-                if sab_option_vectors.size(1) >= 2:
-                    noul_feat = sab_option_vectors[:, 0] - sab_option_vectors[:, 1]
-                else:
-                    noul_feat = state_repr
-
-                logits_2class, p_true, uncertainty, logits_3class = self.noul_head(
-                    noul_feat
-                )
-                logits = logits_2class
-                details["noul_p_true"] = p_true
-                details["noul_uncertainty"] = uncertainty
-                details["noul_logits_3class"] = logits_3class
-            else:
-                logits = self.choice_head(sab_option_vectors, op_mask=op_mask)
-
-        if return_details:
-            return logits, state_repr, sab_option_vectors, details
+        option_vectors = self.gather_layer(last_hidden_state, op_indices)
+        logits = self.decision_head(option_vectors, op_mask, question_type_ids)
 
         if return_features:
-            return logits, state_repr, sab_option_vectors
+            # 文脈表現の平均プーリング。
+            mask_expanded = attention_mask.unsqueeze(-1).float()
+            state_repr = (last_hidden_state * mask_expanded).sum(
+                dim=1
+            ) / mask_expanded.sum(dim=1).clamp(min=1e-8)
+            return logits, state_repr, option_vectors
 
         return logits
 

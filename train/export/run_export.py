@@ -98,6 +98,8 @@ def load_model_from_checkpoint(
 
     Raises:
         FileNotFoundError: model.pt が見つからない場合。
+        ValueError: チェックポイントの形式が辞書でない場合。
+        RuntimeError: 重みの名前か形状が、現行のモデルの構成と一致しない場合。
     """
     model_pt_path = checkpoint_dir / "model.pt"
     if not model_pt_path.exists():
@@ -169,11 +171,8 @@ def load_model_from_checkpoint(
             f"サポートされていないチェックポイント形式です: {type(checkpoint_data)}。"
         )
 
-    missing_keys, unexpected_keys = model.load_state_dict(state_dict, strict=False)
-    if missing_keys:
-        logger.warning("未ロードキー (欠落): %s", missing_keys)
-    if unexpected_keys:
-        logger.warning("未知のキー (余剰): %s", unexpected_keys)
+    # 欠けた重みは初期値のまま残り、未学習のヘッドがエクスポートされるため、完全な一致を求める。
+    model.load_state_dict(state_dict)
 
     model.eval()
     model.requires_grad_(False)

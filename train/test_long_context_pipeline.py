@@ -5,7 +5,11 @@ YaRN による局所窓保護 RoPE スケーリング、Late Chunking 事後プ�
 および LongContextTrainer によるマルチタスクステップ損失計算の統合動作を検証する。
 """
 
+from typing import Any
+
+import pytest
 import torch
+from torch import nn
 from transformers import ModernBertConfig, ModernBertModel
 
 from models.decision_head import JevDecisionModel
@@ -150,3 +154,48 @@ def test_topk_and_parallel_clause_pipeline() -> None:
 
     assert context_query.shape == (batch_size, 10, hidden_size)
     assert torch.isfinite(context_query).all()
+
+
+@pytest.mark.parametrize(
+    ("question_types", "expected_ids"),
+    [
+        (["score", "noul"], [1, 2]),
+        (None, [0, 0]),
+    ],
+    ids=["specified", "omitted"],
+)
+def test_long_context_trainer_passes_question_type_ids_to_head(
+    question_types: list[str] | None,
+    expected_ids: list[int],
+) -> None:
+    """ステップ損失の計算が、サンプルの型をヘッドに渡し、省略時は Choice にすることを検証する。"""
+    config = ModernBertConfig(
+        num_hidden_layers=1,
+        hidden_size=32,
+        intermediate_size=64,
+        num_attention_heads=4,
+    )
+    model = JevDecisionModel(backbone=ModernBertModel(config), mlp_hidden_size=16)
+    trainer = LongContextTrainer(
+        config=LongContextConfig(use_yarn=False, use_insent=False), model=model
+    )
+    received: list[torch.Tensor] = []
+
+    def record_type_ids(module: nn.Module, args: Any) -> None:
+        received.append(args[2])
+
+    handle = model.decision_head.register_forward_pre_hook(record_type_ids)
+    try:
+        total_loss, _ = trainer.compute_step_loss(
+            input_ids=torch.arange(32).reshape(2, 16),
+            attention_mask=torch.ones((2, 16), dtype=torch.long),
+            op_indices=torch.tensor([[2, 6], [1, 5]]),
+            op_mask=torch.ones((2, 2), dtype=torch.bool),
+            labels=torch.tensor([0, 1]),
+            question_types=question_types,
+        )
+    finally:
+        handle.remove()
+
+    assert [ids.tolist() for ids in received] == [expected_ids]
+    assert torch.isfinite(total_loss)

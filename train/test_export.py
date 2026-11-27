@@ -8,8 +8,11 @@ import json
 from pathlib import Path
 from typing import cast
 
+import numpy as np
 import onnx
+import onnxruntime as ort
 import pytest
+import torch
 from transformers import AutoConfig, AutoModel, AutoTokenizer, PreTrainedTokenizerFast
 
 from contract import (
@@ -22,7 +25,11 @@ from contract import (
 from export.bundle import create_artifact_bundle
 from export.exporter import export_onnx_model
 from export.validator import validate_onnx_parity
-from models.decision_head import JevDecisionModel
+from models.decision_head import (
+    EXPORT_GRAPH_QUESTION_TYPE,
+    FiLMTypedDecisionHead,
+    JevDecisionModel,
+)
 
 
 @pytest.fixture
@@ -175,6 +182,65 @@ def test_extreme_boundary_dimensions(
     assert val_result.passed is True
     assert val_result.test_case_results[0].num_options == 1
     assert val_result.test_case_results[1].num_options == 64
+
+
+def test_exported_graph_computes_every_question_with_export_type(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """エクスポートしたグラフが、型付きヘッドを通り、全ての質問を固定の型で計算することを検証する。
+
+    検証項目:
+    - FiLM の埋め込みがグラフの初期化子にあり、外した専用ヘッドの重みが無いこと。
+    - グラフの入力が 3 つのままで、質問の型の入力が無いこと。
+    - トレースと違うバッチサイズでも、固定の型を指定した PyTorch の出力と一致すること。
+    - 別の型を指定した PyTorch の出力とは一致しないこと。
+    """
+    model, _ = lightweight_model_and_tokenizer
+    assert isinstance(model.decision_head, FiLMTypedDecisionHead)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        model.decision_head.type_film.weight.normal_(std=0.5)
+
+    onnx_file = tmp_path / "typed_model.onnx"
+    export_onnx_model(model=model, output_path=onnx_file, dummy_batch_size=1)
+
+    graph = onnx.load_model(str(onnx_file)).graph
+    initializer_names = [i.name for i in graph.initializer]
+    assert "decision_head.type_film.weight" in initializer_names
+    assert not [
+        name
+        for name in initializer_names
+        if any(old in name for old in ("choice_head", "score_head", "noul_head"))
+    ]
+    assert [i.name for i in graph.input] == [
+        TENSOR_INPUT_IDS,
+        TENSOR_ATTENTION_MASK,
+        TENSOR_OP_INDICES,
+    ]
+
+    input_ids = torch.randint(0, 1000, (3, 24))
+    attention_mask = torch.ones((3, 24), dtype=torch.long)
+    op_indices = torch.tensor([[2, 8, 14], [3, 9, -1], [4, 10, 16]])
+    session = ort.InferenceSession(str(onnx_file), providers=["CPUExecutionProvider"])
+    onnx_logits = session.run(
+        [TENSOR_LOGITS],
+        {
+            TENSOR_INPUT_IDS: input_ids.numpy(),
+            TENSOR_ATTENTION_MASK: attention_mask.numpy(),
+            TENSOR_OP_INDICES: op_indices.numpy(),
+        },
+    )[0]
+    assert isinstance(onnx_logits, np.ndarray)
+
+    with torch.no_grad():
+        expected = model(
+            input_ids, attention_mask, op_indices, EXPORT_GRAPH_QUESTION_TYPE
+        ).numpy()
+        other = model(input_ids, attention_mask, op_indices, "score").numpy()
+
+    np.testing.assert_allclose(onnx_logits, expected, rtol=0.0, atol=1e-5)
+    assert not np.allclose(onnx_logits, other, rtol=0.0, atol=1e-3)
 
 
 def test_artifact_bundle_creation(

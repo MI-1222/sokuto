@@ -11,7 +11,6 @@ from .backbone import (
     verify_option_marker_tokenization,
 )
 from .decision_head import (
-    EXPORT_GRAPH_QUESTION_TYPE,
     FILM_PARAMETER_NAME,
     NUM_QUESTION_TYPES,
     QUESTION_TYPE_IDS,
@@ -47,7 +46,6 @@ __all__ = [
     "DEFAULT_MMBERT_MODEL_ID",
     "DEFAULT_MODERNBERT_JA_MODEL_ID",
     "DEFAULT_MODERNBERT_MODEL_ID",
-    "EXPORT_GRAPH_QUESTION_TYPE",
     "FILM_PARAMETER_NAME",
     "NUM_QUESTION_TYPES",
     "QUESTION_TYPE_IDS",

@@ -20,13 +20,14 @@ from contract import (
     TENSOR_INPUT_IDS,
     TENSOR_LOGITS,
     TENSOR_OP_INDICES,
+    TENSOR_QUESTION_TYPE,
     TOKEN_OPTION_MARKER,
 )
 from export.bundle import create_artifact_bundle
 from export.exporter import export_onnx_model
 from export.validator import validate_onnx_parity
 from models.decision_head import (
-    EXPORT_GRAPH_QUESTION_TYPE,
+    QUESTION_TYPE_IDS,
     FiLMTypedDecisionHead,
     JevDecisionModel,
 )
@@ -78,7 +79,8 @@ def test_onnx_export_contract_and_topology(
 
     検証項目:
     - 指定パスに model.onnx が出力されること。
-    - 入力テンソル名が `input_ids`, `attention_mask`, `op_indices` であり型が INT64 であること。
+    - 入力テンソル名が `input_ids`, `attention_mask`, `op_indices`, `question_type` の順であること。
+    - 入力の型が全て INT64 で、`question_type` だけが 1 次元 [batch_size]、ほかは 2 次元であること。
     - 出力テンソル名が `logits` であり型が FLOAT32、2次元 [batch_size, num_options] であること。
     """
     model, _ = lightweight_model_and_tokenizer
@@ -95,14 +97,21 @@ def test_onnx_export_contract_and_topology(
 
     # 入力テンソル契約の検証
     input_names = [inp.name for inp in model_proto.graph.input]
-    assert TENSOR_INPUT_IDS in input_names
-    assert TENSOR_ATTENTION_MASK in input_names
-    assert TENSOR_OP_INDICES in input_names
+    assert input_names == [
+        TENSOR_INPUT_IDS,
+        TENSOR_ATTENTION_MASK,
+        TENSOR_OP_INDICES,
+        TENSOR_QUESTION_TYPE,
+    ]
 
     for inp in model_proto.graph.input:
         # ONNX TensorProto.INT64 = 7
         assert inp.type.tensor_type.elem_type == 7
-        assert len(inp.type.tensor_type.shape.dim) == 2
+        expected_rank = 1 if inp.name == TENSOR_QUESTION_TYPE else 2
+        assert len(inp.type.tensor_type.shape.dim) == expected_rank, inp.name
+
+    question_type_dim = model_proto.graph.input[3].type.tensor_type.shape.dim[0]
+    assert question_type_dim.dim_param == "batch_size"
 
     # 出力テンソル契約の検証
     output_names = [out.name for out in model_proto.graph.output]
@@ -184,17 +193,16 @@ def test_extreme_boundary_dimensions(
     assert val_result.test_case_results[1].num_options == 64
 
 
-def test_exported_graph_computes_every_question_with_export_type(
+def test_exported_graph_computes_each_question_with_its_input_type(
     lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
     tmp_path: Path,
 ) -> None:
-    """エクスポートしたグラフが、型付きヘッドを通り、全ての質問を固定の型で計算することを検証する。
+    """エクスポートしたグラフが、型付きヘッドを通り、各質問を入力の型で計算することを検証する。
 
     検証項目:
     - FiLM の埋め込みがグラフの初期化子にあり、外した専用ヘッドの重みが無いこと。
-    - グラフの入力が 3 つのままで、質問の型の入力が無いこと。
-    - トレースと違うバッチサイズでも、固定の型を指定した PyTorch の出力と一致すること。
-    - 別の型を指定した PyTorch の出力とは一致しないこと。
+    - トレースと違うバッチサイズと型の組み合わせで、同じ型を指定した PyTorch の出力と一致すること。
+    - 型の番号を変えると、どの行の出力も変わること。
     """
     model, _ = lightweight_model_and_tokenizer
     assert isinstance(model.decision_head, FiLMTypedDecisionHead)
@@ -203,6 +211,7 @@ def test_exported_graph_computes_every_question_with_export_type(
         model.decision_head.type_film.weight.normal_(std=0.5)
 
     onnx_file = tmp_path / "typed_model.onnx"
+    # 型の番号 0 の 1 件でトレースし、入力の値が定数としてグラフに入らないことを確かめる。
     export_onnx_model(model=model, output_path=onnx_file, dummy_batch_size=1)
 
     graph = onnx.load_model(str(onnx_file)).graph
@@ -213,34 +222,78 @@ def test_exported_graph_computes_every_question_with_export_type(
         for name in initializer_names
         if any(old in name for old in ("choice_head", "score_head", "noul_head"))
     ]
-    assert [i.name for i in graph.input] == [
-        TENSOR_INPUT_IDS,
-        TENSOR_ATTENTION_MASK,
-        TENSOR_OP_INDICES,
-    ]
 
     input_ids = torch.randint(0, 1000, (3, 24))
     attention_mask = torch.ones((3, 24), dtype=torch.long)
     op_indices = torch.tensor([[2, 8, 14], [3, 9, -1], [4, 10, 16]])
     session = ort.InferenceSession(str(onnx_file), providers=["CPUExecutionProvider"])
-    onnx_logits = session.run(
-        [TENSOR_LOGITS],
-        {
-            TENSOR_INPUT_IDS: input_ids.numpy(),
-            TENSOR_ATTENTION_MASK: attention_mask.numpy(),
-            TENSOR_OP_INDICES: op_indices.numpy(),
-        },
-    )[0]
-    assert isinstance(onnx_logits, np.ndarray)
+    type_names = {type_id: q.value for q, type_id in QUESTION_TYPE_IDS.items()}
 
+    outputs: dict[tuple[int, ...], np.ndarray] = {}
+    for type_ids in [(0, 0, 0), (0, 1, 2), (1, 2, 0), (2, 0, 1)]:
+        onnx_logits = session.run(
+            [TENSOR_LOGITS],
+            {
+                TENSOR_INPUT_IDS: input_ids.numpy(),
+                TENSOR_ATTENTION_MASK: attention_mask.numpy(),
+                TENSOR_OP_INDICES: op_indices.numpy(),
+                TENSOR_QUESTION_TYPE: np.array(type_ids, dtype=np.int64),
+            },
+        )[0]
+        assert isinstance(onnx_logits, np.ndarray)
+
+        with torch.no_grad():
+            expected = model(
+                input_ids,
+                attention_mask,
+                op_indices,
+                [type_names[type_id] for type_id in type_ids],
+            ).numpy()
+        np.testing.assert_allclose(onnx_logits, expected, rtol=0.0, atol=1e-5)
+        outputs[type_ids] = onnx_logits
+
+    for row in range(3):
+        assert not np.allclose(
+            outputs[(0, 1, 2)][row], outputs[(1, 2, 0)][row], rtol=0.0, atol=1e-3
+        ), row
+
+
+def test_parity_validation_feeds_mixed_question_types(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """パリティ検証が、3 つの型を混ぜた同じ型の番号を PyTorch と ORT に渡すことを検証する。
+
+    0 で初期化した FiLM のままでは、ORT に違う番号を渡しても出力が一致するため、乱数にする。
+    """
+    model, _ = lightweight_model_and_tokenizer
+    assert isinstance(model.decision_head, FiLMTypedDecisionHead)
+    torch.manual_seed(0)
     with torch.no_grad():
-        expected = model(
-            input_ids, attention_mask, op_indices, EXPORT_GRAPH_QUESTION_TYPE
-        ).numpy()
-        other = model(input_ids, attention_mask, op_indices, "score").numpy()
+        model.decision_head.type_film.weight.normal_(std=0.5)
+    onnx_file = tmp_path / "model.onnx"
+    export_onnx_model(model=model, output_path=onnx_file)
 
-    np.testing.assert_allclose(onnx_logits, expected, rtol=0.0, atol=1e-5)
-    assert not np.allclose(onnx_logits, other, rtol=0.0, atol=1e-3)
+    received: list[torch.Tensor] = []
+
+    def record_question_type(module: torch.nn.Module, args: tuple[object, ...]) -> None:
+        received.append(cast(torch.Tensor, args[3]))
+
+    handle = model.register_forward_pre_hook(record_question_type)
+    try:
+        val_result = validate_onnx_parity(
+            model=model,
+            onnx_path=onnx_file,
+            test_cases=[("混在バッチ", 3, 32, 2), ("単一質問", 1, 32, 2)],
+        )
+    finally:
+        handle.remove()
+
+    assert val_result.passed is True
+    assert [t.shape for t in received] == [(3,), (1,)]
+    assert sorted(received[0].tolist()) == [0, 1, 2]
+    # 件数が 1 のケースも、先頭のケースと違う型から始まる。
+    assert received[1].tolist() == [1]
 
 
 def test_artifact_bundle_creation(

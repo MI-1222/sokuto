@@ -18,6 +18,9 @@ TENSOR_ATTENTION_MASK: str = "attention_mask"
 TENSOR_OP_INDICES: str = "op_indices"
 """オプションマーカー位置インデックステンソル名。"""
 
+TENSOR_QUESTION_TYPE: str = "question_type"
+"""質問の型の番号テンソル名 (int64、形状 [batch_size]。0: Choice、1: Score、2: Noul)。"""
+
 TENSOR_LOGITS: str = "logits"
 """決定ヘッド出力ロジットテンソル名。"""
 

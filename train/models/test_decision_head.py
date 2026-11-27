@@ -407,6 +407,68 @@ def _build_type_sensitive_model(
     return model.eval()
 
 
+def test_jev_decision_model_declares_question_type_input() -> None:
+    """ONNX の入力名と動的軸に、質問の型の番号が含まれることを検証する。"""
+    assert JevDecisionModel.get_input_names() == [
+        "input_ids",
+        "attention_mask",
+        "op_indices",
+        "question_type",
+    ]
+    assert JevDecisionModel.get_dynamic_axes()["question_type"] == {0: "batch_size"}
+
+
+def test_jev_decision_model_accepts_question_type_id_tensor() -> None:
+    """型の番号のテンソルを渡したロジットが、型名のリストを渡した場合と一致することを検証する。"""
+    model = _build_type_sensitive_model()
+    input_ids = torch.arange(48).reshape(3, 16)
+    attention_mask = torch.ones((3, 16), dtype=torch.long)
+    op_indices = torch.tensor([[2, 6, 10], [1, 5, -1], [3, 9, -1]])
+
+    with torch.no_grad():
+        expected = model(
+            input_ids, attention_mask, op_indices, ["noul", "choice", "score"]
+        )
+        actual = model(input_ids, attention_mask, op_indices, torch.tensor([2, 0, 1]))
+        other = model(input_ids, attention_mask, op_indices, torch.tensor([0, 1, 2]))
+
+    assert torch.equal(actual, expected)
+    for row in range(3):
+        assert not torch.allclose(other[row], expected[row], atol=1e-3), row
+
+
+@pytest.mark.parametrize(
+    "question_type",
+    [
+        torch.tensor([0, 1], dtype=torch.int32),
+        torch.tensor([0.0, 1.0]),
+        torch.tensor([True, False]),
+        torch.tensor([[0], [1]]),
+        torch.tensor(0),
+        torch.tensor([0]),
+        torch.tensor([0, 1, 2]),
+    ],
+    ids=["int32", "float", "bool", "two_dims", "scalar", "shorter", "longer"],
+)
+def test_jev_decision_model_rejects_invalid_question_type_tensor(
+    tiny_model: JevDecisionModel,
+    question_type: Tensor,
+) -> None:
+    """型の番号のテンソルは、int64 の `[batch_size]` でなければエラーになることを検証する。"""
+    with pytest.raises(ValueError, match="型の番号のテンソル"):
+        tiny_model(*_tiny_inputs(), question_type)
+
+
+@pytest.mark.parametrize("type_id", [-1, NUM_QUESTION_TYPES], ids=["negative", "over"])
+def test_jev_decision_model_rejects_out_of_range_question_type_id(
+    tiny_model: JevDecisionModel,
+    type_id: int,
+) -> None:
+    """範囲外の型の番号が、別の型として計算されずエラーになることを検証する。"""
+    with pytest.raises(IndexError):
+        tiny_model(*_tiny_inputs(), torch.tensor([0, type_id]))
+
+
 def test_jev_decision_model_computes_options_only_through_typed_head(
     tiny_model: JevDecisionModel,
 ) -> None:

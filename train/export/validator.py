@@ -20,8 +20,9 @@ from contract import (
     TENSOR_INPUT_IDS,
     TENSOR_LOGITS,
     TENSOR_OP_INDICES,
+    TENSOR_QUESTION_TYPE,
 )
-from models.decision_head import EXPORT_GRAPH_QUESTION_TYPE, JevDecisionModel
+from models.decision_head import NUM_QUESTION_TYPES, JevDecisionModel
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,8 @@ def validate_onnx_parity(
 ) -> ValidationResult:
     """PyTorch モデルと ONNX Runtime の推論結果を多次元形状で比較検証する。
 
+    質問の型の番号は、行ごとに順に変え、開始する番号をケースごとにずらす。
+
     Args:
         model (JevDecisionModel): 基準となる PyTorch 決定モデル。
         onnx_path (Path | str): 検証対象の ONNX ファイルパス。
@@ -168,7 +171,7 @@ def validate_onnx_parity(
     model.requires_grad_(False)
     vocab_size = getattr(model.backbone.config, "vocab_size", 50368)
 
-    for name, batch_size, seq_len, num_options in cases:
+    for case_index, (name, batch_size, seq_len, num_options) in enumerate(cases):
         logger.info(
             "テストケース実行中: '%s' [B=%d, L=%d, K=%d]...",
             name,
@@ -190,12 +193,15 @@ def validate_onnx_parity(
         step = max(1, (seq_len - 2) // num_options)
         op_positions = [min(seq_len - 1, 1 + i * step) for i in range(num_options)]
         op_indices = torch.tensor([op_positions] * batch_size, dtype=torch.long)
+        question_type_ids = (
+            torch.arange(batch_size, dtype=torch.long) + case_index
+        ) % NUM_QUESTION_TYPES
 
         # 2. PyTorch モデルでの推論
         with torch.no_grad():
             t0 = time.perf_counter()
             pt_logits_tensor: Tensor = model(
-                input_ids, attention_mask, op_indices, EXPORT_GRAPH_QUESTION_TYPE
+                input_ids, attention_mask, op_indices, question_type_ids
             )
             duration_ms = (time.perf_counter() - t0) * 1000.0
 
@@ -206,6 +212,7 @@ def validate_onnx_parity(
             TENSOR_INPUT_IDS: input_ids.cpu().numpy(),
             TENSOR_ATTENTION_MASK: attention_mask.cpu().numpy(),
             TENSOR_OP_INDICES: op_indices.cpu().numpy(),
+            TENSOR_QUESTION_TYPE: question_type_ids.cpu().numpy(),
         }
         ort_outputs = session.run([TENSOR_LOGITS], ort_inputs)
         ort_logits: np.ndarray = np.asarray(ort_outputs[0])

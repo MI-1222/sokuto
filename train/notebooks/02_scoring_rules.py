@@ -95,7 +95,7 @@ def _():
 
     from data.builders import UnifiedDatasetBuilder
     from models.backbone import prepare_backbone_and_tokenizer
-    from models.decision_head import EXPORT_GRAPH_QUESTION_TYPE, JevDecisionModel
+    from models.decision_head import JevDecisionModel
     from training.scoring import ProperScoringEvaluator
     from training.scoring_config import ScoringConfig
     from training.trainer import SFTDataset, sft_collate_fn
@@ -117,7 +117,6 @@ def _():
     return (
         AutoTokenizer,
         DataLoader,
-        EXPORT_GRAPH_QUESTION_TYPE,
         JevDecisionModel,
         Path,
         ProperScoringEvaluator,
@@ -314,7 +313,6 @@ def _(mo):
 def _(
     AutoTokenizer,
     DataLoader,
-    EXPORT_GRAPH_QUESTION_TYPE,
     JevDecisionModel,
     Path,
     ProperScoringEvaluator,
@@ -452,7 +450,7 @@ def _(
                     input_ids=_input_ids,
                     attention_mask=_attention_mask,
                     op_indices=_op_indices,
-                    question_type=EXPORT_GRAPH_QUESTION_TYPE,
+                    question_type=_q_types,
                 )
 
                 _evaluator.update(

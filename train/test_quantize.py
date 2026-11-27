@@ -5,11 +5,16 @@
 """
 
 import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
+import numpy as np
 import onnx
+import onnxruntime as ort
 import pytest
+import torch
+from torch import Tensor, nn
 from transformers import AutoConfig, AutoModel, AutoTokenizer, PreTrainedTokenizerFast
 
 from contract import (
@@ -17,6 +22,7 @@ from contract import (
     TENSOR_INPUT_IDS,
     TENSOR_LOGITS,
     TENSOR_OP_INDICES,
+    TENSOR_QUESTION_TYPE,
     TOKEN_OPTION_MARKER,
 )
 from export.exporter import export_onnx_model
@@ -25,6 +31,7 @@ from export.quantize import (
     find_nodes_to_exclude,
     is_backbone_node,
     quantize_onnx_model,
+    verify_quantized_parity,
 )
 from models.decision_head import JevDecisionModel
 
@@ -131,6 +138,7 @@ def test_quantize_onnx_model_execution_and_dynamic_axes(
     - 量子化モデルが正常に生成されること。
     - 出力テンソル `logits` が存在すること。
     - 入出力テンソルの次元数が 2 であること (動的軸の維持)。
+    - `question_type` が int64 の `[batch_size]` のまま残ること。
     """
     model, _ = lightweight_model_and_tokenizer
     fp32_onnx = tmp_path / "model_fp32.onnx"
@@ -157,6 +165,7 @@ def test_quantize_onnx_model_execution_and_dynamic_axes(
     assert TENSOR_INPUT_IDS in inp_names
     assert TENSOR_ATTENTION_MASK in inp_names
     assert TENSOR_OP_INDICES in inp_names
+    assert TENSOR_QUESTION_TYPE in inp_names
 
     out_names = [out.name for out in quant_proto.graph.output]
     assert TENSOR_LOGITS in out_names
@@ -165,6 +174,133 @@ def test_quantize_onnx_model_execution_and_dynamic_axes(
     for inp in quant_proto.graph.input:
         if inp.name in (TENSOR_INPUT_IDS, TENSOR_ATTENTION_MASK, TENSOR_OP_INDICES):
             assert len(inp.type.tensor_type.shape.dim) == 2
+
+    question_type = next(
+        inp.type.tensor_type
+        for inp in quant_proto.graph.input
+        if inp.name == TENSOR_QUESTION_TYPE
+    )
+    assert question_type.elem_type == onnx.TensorProto.INT64
+    assert [dim.dim_param for dim in question_type.shape.dim] == ["batch_size"]
+
+
+def _record_ort_feeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[Mapping[str, np.ndarray]]:
+    """以降の ORT の推論に渡る入力を記録する。
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): 推論の差し替えに使う fixture。
+
+    Returns:
+        list[Mapping[str, np.ndarray]]: 推論のたびに入力が追加されるリスト。
+    """
+    feeds: list[Mapping[str, np.ndarray]] = []
+    original_run = ort.InferenceSession.run
+
+    def recording_run(
+        self: ort.InferenceSession,
+        output_names: Sequence[str],
+        input_feed: Mapping[str, np.ndarray],
+    ) -> object:
+        feeds.append(dict(input_feed))
+        return original_run(self, output_names, input_feed)
+
+    monkeypatch.setattr(ort.InferenceSession, "run", recording_run)
+    return feeds
+
+
+def test_verify_quantized_parity_feeds_question_type(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """量子化の検証が、型の番号を FP32 と INT8 の両方に渡すことを検証する。
+
+    検証項目:
+    - テキストの代表サンプルと合成入力の全ての推論に、`[batch_size]` の型の番号があること。
+    - 続けて実行する FP32 と INT8 の推論が、同じ型の番号を受け取ること。
+    - 代表サンプルは Choice、合成入力は 3 つの型を使うこと。
+    """
+    model, tokenizer = lightweight_model_and_tokenizer
+    fp32_onnx = tmp_path / "model_fp32.onnx"
+    int8_onnx = tmp_path / "model_int8.onnx"
+    export_onnx_model(model=model, output_path=fp32_onnx)
+    quantize_onnx_model(input_model_path=fp32_onnx, output_model_path=int8_onnx)
+    tokenizer.save_pretrained(tmp_path)
+
+    feeds = _record_ort_feeds(monkeypatch)
+    num_synthetic_samples = 6
+    _, _, max_error, _ = verify_quantized_parity(
+        fp32_model_path=fp32_onnx,
+        int8_model_path=int8_onnx,
+        tokenizer_path=tmp_path / "tokenizer.json",
+        num_synthetic_samples=num_synthetic_samples,
+    )
+
+    assert np.isfinite(max_error)
+    num_text_runs = len(feeds) - 2 * num_synthetic_samples
+    assert num_text_runs > 0, "代表サンプルの推論がありません。"
+    for feed in feeds:
+        question_type = feed[TENSOR_QUESTION_TYPE]
+        assert question_type.dtype == np.int64
+        assert question_type.shape == (feed[TENSOR_INPUT_IDS].shape[0],)
+    # 推論は、同じ入力を FP32、INT8 の順に実行する。
+    for fp32_feed, int8_feed in zip(feeds[::2], feeds[1::2], strict=True):
+        np.testing.assert_array_equal(
+            fp32_feed[TENSOR_QUESTION_TYPE], int8_feed[TENSOR_QUESTION_TYPE]
+        )
+    for feed in feeds[:num_text_runs]:
+        assert feed[TENSOR_QUESTION_TYPE].tolist() == [0]
+    synthetic_ids = {
+        type_id
+        for feed in feeds[num_text_runs:]
+        for type_id in feed[TENSOR_QUESTION_TYPE].tolist()
+    }
+    assert synthetic_ids == {0, 1, 2}
+
+
+def test_verify_quantized_parity_accepts_graph_without_question_type(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """質問の型の入力を持たない旧契約のグラフは、型の番号を渡さずに検証できることを確かめる。"""
+
+    class ThreeInputModel(nn.Module):
+        def forward(
+            self, input_ids: Tensor, attention_mask: Tensor, op_indices: Tensor
+        ) -> Tensor:
+            offset = (input_ids * attention_mask).sum(dim=1, keepdim=True)
+            return (op_indices + offset * 0).float()
+
+    onnx_file = tmp_path / "legacy.onnx"
+    input_names = [TENSOR_INPUT_IDS, TENSOR_ATTENTION_MASK, TENSOR_OP_INDICES]
+    torch.onnx.export(
+        ThreeInputModel(),
+        (
+            torch.ones((1, 8), dtype=torch.long),
+            torch.ones((1, 8), dtype=torch.long),
+            torch.tensor([[1, 2]]),
+        ),
+        str(onnx_file),
+        input_names=input_names,
+        output_names=[TENSOR_LOGITS],
+        dynamic_axes={name: {0: "batch_size", 1: "length"} for name in input_names},
+        dynamo=False,
+    )
+
+    feeds = _record_ort_feeds(monkeypatch)
+    passed, agreement_rate, max_error, _ = verify_quantized_parity(
+        fp32_model_path=onnx_file,
+        int8_model_path=onnx_file,
+        num_synthetic_samples=3,
+    )
+
+    assert passed is True
+    assert agreement_rate == 1.0
+    assert max_error == 0.0
+    assert feeds
+    assert all(sorted(feed) == sorted(input_names) for feed in feeds)
 
 
 def test_create_quantized_bundle_generation(

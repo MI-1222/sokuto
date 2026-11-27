@@ -18,8 +18,9 @@ from contract import (
     TENSOR_INPUT_IDS,
     TENSOR_LOGITS,
     TENSOR_OP_INDICES,
+    TENSOR_QUESTION_TYPE,
 )
-from models.decision_head import EXPORT_GRAPH_QUESTION_TYPE, JevDecisionModel
+from models.decision_head import JevDecisionModel
 
 logger = logging.getLogger(__name__)
 
@@ -93,12 +94,14 @@ def export_onnx_model(
         dtype=torch.long,
     )
 
-    # 質問の型は文字列のためグラフの入力にならず、指定した型の番号が定数としてトレースされる。
+    # 型の番号はテンソルで渡し、グラフの入力にする。文字列で渡すと、番号が定数としてグラフに入る。
+    dummy_question_type: Tensor = torch.zeros((dummy_batch_size,), dtype=torch.long)
+
     dummy_inputs = (
         dummy_input_ids,
         dummy_attention_mask,
         dummy_op_indices,
-        EXPORT_GRAPH_QUESTION_TYPE.value,
+        dummy_question_type,
     )
 
     # テンソル契約の取得
@@ -147,16 +150,21 @@ def export_onnx_model(
 
 
 def _validate_contract_names_and_ranks(model_proto: Any) -> None:
-    """ONNX グラフの入出力テンソル名およびランクが契約と完全一致するか検証する。
+    """ONNX グラフの入出力テンソル名、ランク、型の番号の dtype が契約を満たすか検証する。
 
     Args:
         model_proto (Any): ONNX モデルプロトコルバッファ。
 
     Raises:
-        ValueError: テンソル名またはランクが契約仕様を満たさない場合。
+        ValueError: テンソル名、ランク、`question_type` の dtype が契約仕様を満たさない場合。
     """
     graph = model_proto.graph
-    expected_inputs = [TENSOR_INPUT_IDS, TENSOR_ATTENTION_MASK, TENSOR_OP_INDICES]
+    expected_inputs = [
+        TENSOR_INPUT_IDS,
+        TENSOR_ATTENTION_MASK,
+        TENSOR_OP_INDICES,
+        TENSOR_QUESTION_TYPE,
+    ]
     actual_inputs = [inp.name for inp in graph.input]
 
     for exp in expected_inputs:
@@ -164,6 +172,19 @@ def _validate_contract_names_and_ranks(model_proto: Any) -> None:
             raise ValueError(
                 f"ONNX 入力テンソル契約違反: 期待される入力 '{exp}' がグラフ内に見つかりません: {actual_inputs}。"
             )
+
+    question_type_input = next(
+        inp for inp in graph.input if inp.name == TENSOR_QUESTION_TYPE
+    )
+    question_type = question_type_input.type.tensor_type
+    if question_type.elem_type != onnx.TensorProto.INT64:
+        raise ValueError(
+            f"ONNX 入力テンソル契約違反: '{TENSOR_QUESTION_TYPE}' は int64 である必要がありますが、型番号 {question_type.elem_type} です。"
+        )
+    if len(question_type.shape.dim) != 1:
+        raise ValueError(
+            f"ONNX 入力テンソル契約違反: '{TENSOR_QUESTION_TYPE}' の次元数は 1 [batch_size] である必要がありますが、{len(question_type.shape.dim)} 次元です。"
+        )
 
     expected_outputs = [TENSOR_LOGITS]
     actual_outputs = [out.name for out in graph.output]

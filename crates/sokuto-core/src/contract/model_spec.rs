@@ -4,6 +4,7 @@
 //! 厳密に共有される入出力テンソル名、形状制約、および特殊トークン仕様を定義する。
 
 use crate::error::{CoreError, Result};
+use crate::schema::QuestionType;
 
 /// 入力トークン列テンソル名 (`int64[batch_size, sequence_length]`)。
 pub const TENSOR_INPUT_IDS: &str = "input_ids";
@@ -16,6 +17,9 @@ pub const TENSOR_OP_INDICES: &str = "op_indices";
 
 /// 候補インデックステンソルにおけるパディング(未選択スロット)ダミー値。
 pub const OP_INDEX_PADDING: i64 = -1;
+
+/// 質問の型の番号テンソル名 (`int64[batch_size]`)。値は [`question_type_id`] で得る。
+pub const TENSOR_QUESTION_TYPE: &str = "question_type";
 
 /// 決定ヘッド出力ロジットテンソル名 (`float32[batch_size, num_options]`)。
 pub const TENSOR_LOGITS: &str = "logits";
@@ -49,6 +53,27 @@ pub const MIN_SCORE_LEVELS: usize = 2;
 
 /// Score 型で許容される最大評価段階数。
 pub const MAX_SCORE_LEVELS: usize = 10;
+
+/// 質問の型を、`question_type` テンソルに入れる番号へ変換する。
+///
+/// 番号は学習側 (`QUESTION_TYPE_IDS`) と共有する契約である。
+/// モデルは範囲外の番号を検査せず、負の番号は別の型として計算されうるため、この関数の戻り値だけを渡す。
+///
+/// # Examples
+///
+/// ```
+/// use sokuto_core::{QuestionType, question_type_id};
+///
+/// assert_eq!(question_type_id(QuestionType::Score), 1);
+/// ```
+#[must_use]
+pub const fn question_type_id(question_type: QuestionType) -> i64 {
+    match question_type {
+        QuestionType::Choice => 0,
+        QuestionType::Score => 1,
+        QuestionType::Noul => 2,
+    }
+}
 
 /// 検証済みのモデル入力次元情報。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

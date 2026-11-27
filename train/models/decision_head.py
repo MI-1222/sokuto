@@ -19,6 +19,7 @@ from contract import (
     TENSOR_INPUT_IDS,
     TENSOR_LOGITS,
     TENSOR_OP_INDICES,
+    TENSOR_QUESTION_TYPE,
 )
 from data.schema import QuestionType
 
@@ -26,13 +27,6 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MASK_VALUE = -1e4
 """無効候補に適用する負の無限大代替値。半精度アンダーフローや NaN を防止する。"""
-
-EXPORT_GRAPH_QUESTION_TYPE: QuestionType = QuestionType.CHOICE
-"""エクスポートした ONNX グラフが、全ての質問の計算に使う型。
-
-ONNX の入力に質問の型は無く、この型の番号が定数としてグラフに入る。
-エクスポート、パリティ検証、較正のように、配布するグラフと同じ計算にする呼び出しは、この値を渡す。
-"""
 
 QUESTION_TYPE_IDS: dict[QuestionType, int] = {
     QuestionType.CHOICE: 0,
@@ -77,7 +71,11 @@ def _resolve_question_type(question_type: object) -> QuestionType:
 
 def build_question_type_ids(
     question_type: (
-        str | QuestionType | list[str | QuestionType] | tuple[str | QuestionType, ...]
+        str
+        | QuestionType
+        | list[str | QuestionType]
+        | tuple[str | QuestionType, ...]
+        | Tensor
     ),
     batch_size: int,
     device: torch.device,
@@ -88,9 +86,14 @@ def build_question_type_ids(
     この展開はトレースに残るため、エクスポートしたグラフはどのバッチサイズでも計算できる。
     リストとタプルの指定は、件数がトレース時の値に固定される。
 
+    型の番号のテンソルは、値を変えずに `device` に置いて返す。ONNX のエクスポートでは、このテンソルがグラフの入力になる。
+    番号の範囲はここでは検査しない。範囲外の番号は、PyTorch ではヘッドの計算がエラーにする。
+    ONNX は負の番号を末尾の型として計算しうるため、呼び出し側は `QUESTION_TYPE_IDS` の値を渡す。
+
     Args:
-        question_type (str | QuestionType | list | tuple): 質問種別 (`choice`, `score`, `noul`)。
+        question_type (str | QuestionType | list | tuple | Tensor): 質問種別 (`choice`, `score`, `noul`)。
             1 つの値は全サンプルに適用し、リストとタプルはサンプルごとの種別をバッチサイズと同じ件数で並べる。
+            テンソルは、型の番号 `[batch_size]` (int64) を渡す。
         batch_size (int): バッチサイズ。
         device (torch.device): 戻り値を置くデバイス。
 
@@ -98,8 +101,19 @@ def build_question_type_ids(
         Tensor: 型の番号 `[batch_size]` (int64)。番号は `QUESTION_TYPE_IDS` に従う。
 
     Raises:
-        ValueError: 質問種別が `None` や未知の値の場合、またはリストの件数がバッチサイズと違う場合。
+        ValueError: 質問種別が `None` や未知の値の場合、リストの件数がバッチサイズと違う場合、
+            またはテンソルが int64 の `[batch_size]` でない場合 (トレース中は検査しない)。
     """
+    if isinstance(question_type, Tensor):
+        # トレース中の比較はグラフに残らず警告になるため、検査しない。
+        if not torch.jit.is_tracing() and (
+            question_type.dtype != torch.long or question_type.shape != (batch_size,)
+        ):
+            raise ValueError(
+                f"型の番号のテンソルは、int64 の [batch_size] ({batch_size}) である必要があります: "
+                f"dtype={question_type.dtype}、形={tuple(question_type.shape)}。"
+            )
+        return question_type.to(device)
     if isinstance(question_type, (list, tuple)):
         if len(question_type) != batch_size:
             raise ValueError(
@@ -650,6 +664,7 @@ class JevDecisionModel(nn.Module):
             | QuestionType
             | list[str | QuestionType]
             | tuple[str | QuestionType, ...]
+            | Tensor
         ),
         op_mask: Tensor | None = None,
         return_features: bool = False,
@@ -668,8 +683,10 @@ class JevDecisionModel(nn.Module):
             input_ids (Tensor): トークンID列 `[batch_size, seq_len]`。
             attention_mask (Tensor): アテンションマスク `[batch_size, seq_len]`。
             op_indices (Tensor): 候補マーカー位置インデックス `[batch_size, num_options]`。
-            question_type (str | QuestionType | list | tuple): 質問種別 (`choice`, `score`, `noul`)。省略不可。
+            question_type (str | QuestionType | list | tuple | Tensor): 質問種別 (`choice`, `score`, `noul`)。省略不可。
                 1 つの値は全サンプルに適用し、リストとタプルはサンプルごとの種別をバッチサイズと同じ件数で並べる。
+                テンソルは型の番号 `[batch_size]` (int64、番号は `QUESTION_TYPE_IDS`) で、
+                ONNX のグラフの入力はこの形になる。
             op_mask (Tensor | None): 有効候補マスク `[batch_size, num_options]` (有効: True、無効: False)。
             return_features (bool): 文脈埋め込みおよび候補隠れ状態を同時に返却するかどうか。
 
@@ -682,7 +699,9 @@ class JevDecisionModel(nn.Module):
                   形は `[batch_size, num_options, hidden_size]` である。
 
         Raises:
-            ValueError: 質問種別が `None` や未知の値の場合、またはリストの件数がバッチサイズと違う場合。
+            ValueError: 質問種別が `None` や未知の値の場合、リストの件数がバッチサイズと違う場合、
+                またはテンソルが int64 の `[batch_size]` でない場合。
+            IndexError: PyTorch の CPU 実行で、範囲外の型の番号を渡した場合。
         """
         # 型の誤りは、バックボーンの計算より前に検出する。
         question_type_ids = build_question_type_ids(
@@ -718,7 +737,12 @@ class JevDecisionModel(nn.Module):
         Returns:
             list[str]: 入力テンソル名のリスト。
         """
-        return [TENSOR_INPUT_IDS, TENSOR_ATTENTION_MASK, TENSOR_OP_INDICES]
+        return [
+            TENSOR_INPUT_IDS,
+            TENSOR_ATTENTION_MASK,
+            TENSOR_OP_INDICES,
+            TENSOR_QUESTION_TYPE,
+        ]
 
     @classmethod
     def get_output_names(cls) -> list[str]:
@@ -740,5 +764,6 @@ class JevDecisionModel(nn.Module):
             TENSOR_INPUT_IDS: {0: "batch_size", 1: "sequence_length"},
             TENSOR_ATTENTION_MASK: {0: "batch_size", 1: "sequence_length"},
             TENSOR_OP_INDICES: {0: "batch_size", 1: "num_options"},
+            TENSOR_QUESTION_TYPE: {0: "batch_size"},
             TENSOR_LOGITS: {0: "batch_size", 1: "num_options"},
         }

@@ -6,7 +6,7 @@
 use serde_json::json;
 use sokuto_core::{
     CalibrationConfig, ModelInputDimensions, QuestionType, TENSOR_ATTENTION_MASK, TENSOR_INPUT_IDS,
-    TENSOR_LOGITS, TENSOR_OP_INDICES, TOKEN_OPTION_MARKER,
+    TENSOR_LOGITS, TENSOR_OP_INDICES, TENSOR_QUESTION_TYPE, TOKEN_OPTION_MARKER, question_type_id,
 };
 
 /// Python の CalibrationConfig が出力する JSON 形式との互換性テスト。
@@ -51,6 +51,25 @@ fn test_python_calibration_json_compatibility() {
 
     // 定義外の候補数に対するフォールバック
     assert_eq!(config.get_temperature(QuestionType::Score, 1), 1.0);
+}
+
+/// 質問の型の入力テンソル名と、型の番号が学習側の定義と一致することのテスト。
+#[test]
+fn test_question_type_tensor_contract() {
+    assert_eq!(TENSOR_QUESTION_TYPE, "question_type");
+
+    let cases = [
+        (QuestionType::Choice, 0),
+        (QuestionType::Score, 1),
+        (QuestionType::Noul, 2),
+    ];
+    for (question_type, expected) in cases {
+        assert_eq!(
+            question_type_id(question_type),
+            expected,
+            "型 {question_type} の番号が不一致。"
+        );
+    }
 }
 
 /// テンソル仕様定数と形状バリデーションのテスト。

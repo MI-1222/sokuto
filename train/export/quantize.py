@@ -32,7 +32,10 @@ from contract import (
     TENSOR_INPUT_IDS,
     TENSOR_LOGITS,
     TENSOR_OP_INDICES,
+    TENSOR_QUESTION_TYPE,
 )
+from data.schema import QuestionType
+from models.decision_head import NUM_QUESTION_TYPES, QUESTION_TYPE_IDS
 
 logger = logging.getLogger(__name__)
 
@@ -325,6 +328,7 @@ def verify_quantized_parity(
     代表的な自然言語サンプルによる意味空間での Top-1 決定一致率、
     および多様な候補数・無効候補パディング (-1) を含む合成テンソルでの
     動的軸ロバスト性とコサイン類似度・MAE を総合評価する。
+    グラフに質問の型の入力がある場合は、代表サンプルには Choice を、合成テンソルには 3 つの型を渡す。
 
     Args:
         fp32_model_path (Path | str): 元の FP32 モデルファイルパス。
@@ -344,6 +348,11 @@ def verify_quantized_parity(
     )
     int8_sess = ort.InferenceSession(
         str(int8_model_path), opts, providers=["CPUExecutionProvider"]
+    )
+
+    # 質問の型の入力を持たないグラフ (旧契約) も検証できるように、入力の有無を調べる。
+    accepts_question_type = any(
+        inp.name == TENSOR_QUESTION_TYPE for inp in fp32_sess.get_inputs()
     )
 
     total_decisions = 0
@@ -380,6 +389,11 @@ def verify_quantized_parity(
                         TENSOR_ATTENTION_MASK: attention_mask,
                         TENSOR_OP_INDICES: op_indices,
                     }
+                    if accepts_question_type:
+                        # 代表サンプルは、全て Choice の質問である。
+                        feed[TENSOR_QUESTION_TYPE] = np.array(
+                            [QUESTION_TYPE_IDS[QuestionType.CHOICE]], dtype=np.int64
+                        )
 
                     fp32_runs = fp32_sess.run([TENSOR_LOGITS], feed)
                     int8_runs = int8_sess.run([TENSOR_LOGITS], feed)
@@ -438,6 +452,10 @@ def verify_quantized_parity(
             TENSOR_ATTENTION_MASK: attention_mask,
             TENSOR_OP_INDICES: op_indices,
         }
+        if accepts_question_type:
+            feed_dict[TENSOR_QUESTION_TYPE] = (
+                np.arange(batch_size, dtype=np.int64) + i
+            ) % NUM_QUESTION_TYPES
 
         fp32_runs = fp32_sess.run([TENSOR_LOGITS], feed_dict)
         int8_runs = int8_sess.run([TENSOR_LOGITS], feed_dict)

@@ -42,6 +42,12 @@ TOKEN_OPTION_MARKER: str = "[OP]"
 MAX_SEQUENCE_LENGTH: int = 8192
 """許容される最大入力トークン系列長。"""
 
+METADATA_KEY_CONTRACT_VERSION: str = "sokuto.contract_version"
+"""ONNX の `metadata_props` に契約の版を記録するキー。"""
+
+CONTRACT_VERSION: str = "2.0"
+"""現行の契約の版。入力に `question_type` を持つモデルが対象。"""
+
 MAX_NUM_OPTIONS: int = 255
 """単一質問あたりの最大候補数。"""
 

@@ -82,6 +82,7 @@ def test_onnx_export_contract_and_topology(
     - 入力テンソル名が `input_ids`, `attention_mask`, `op_indices`, `question_type` の順であること。
     - 入力の型が全て INT64 で、`question_type` だけが 1 次元 [batch_size]、ほかは 2 次元であること。
     - 出力が `logits` の 1 つで、型が FLOAT32、形状の軸名が [batch_size, num_options] であること。
+    - `metadata_props` の `sokuto.contract_version` が `2.0` であること。
     """
     model, _ = lightweight_model_and_tokenizer
     onnx_file = tmp_path / "model.onnx"
@@ -122,6 +123,9 @@ def test_onnx_export_contract_and_topology(
         "batch_size",
         "num_options",
     ]
+
+    metadata = {prop.key: prop.value for prop in model_proto.metadata_props}
+    assert metadata.get("sokuto.contract_version") == "2.0"
 
 
 def test_dynamic_axes_adaptation_and_parity(

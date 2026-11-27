@@ -189,6 +189,69 @@ def test_quantize_onnx_model_execution_and_dynamic_axes(
     assert [dim.dim_param for dim in question_type.shape.dim] == ["batch_size"]
 
 
+def _read_metadata_props(onnx_path: Path) -> dict[str, str]:
+    """ONNX ファイルの `metadata_props` を読み込む。
+
+    Args:
+        onnx_path (Path): 読み込む ONNX ファイル。
+
+    Returns:
+        dict[str, str]: キーと値の辞書。
+    """
+    return {prop.key: prop.value for prop in onnx.load_model(onnx_path).metadata_props}
+
+
+def test_contract_version_survives_quantization_and_graph_optimization(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """契約の版の記録が、量子化と ORT のグラフ最適化の後にも残ることを検証する。
+
+    検証項目:
+    - 量子化後のモデルの `metadata_props` に版があること。
+    - FP32 と量子化後の両方で、全てのグラフ最適化を適用したセッションから版を読めること。
+    - 最適化後に保存したモデルにも版があること。
+    """
+    model, _ = lightweight_model_and_tokenizer
+    fp32_onnx = tmp_path / "model_fp32.onnx"
+    int8_onnx = tmp_path / "model_int8.onnx"
+    export_onnx_model(model=model, output_path=fp32_onnx)
+    quantize_onnx_model(input_model_path=fp32_onnx, output_model_path=int8_onnx)
+
+    assert _read_metadata_props(int8_onnx).get("sokuto.contract_version") == "2.0"
+
+    for source in (fp32_onnx, int8_onnx):
+        optimized = tmp_path / f"optimized_{source.name}"
+        options = ort.SessionOptions()
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        options.optimized_model_filepath = str(optimized)
+        session = ort.InferenceSession(
+            str(source), options, providers=["CPUExecutionProvider"]
+        )
+
+        session_metadata = session.get_modelmeta().custom_metadata_map
+        assert session_metadata.get("sokuto.contract_version") == "2.0", source.name
+        assert _read_metadata_props(optimized).get("sokuto.contract_version") == "2.0"
+
+
+def test_quantization_does_not_add_contract_version(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """契約の版を持たないモデルを量子化しても、版が付かないことを検証する。"""
+    model, _ = lightweight_model_and_tokenizer
+    fp32_onnx = tmp_path / "model_fp32.onnx"
+    int8_onnx = tmp_path / "model_int8.onnx"
+    export_onnx_model(model=model, output_path=fp32_onnx)
+    unversioned = onnx.load_model(str(fp32_onnx))
+    del unversioned.metadata_props[:]
+    onnx.save_model(unversioned, str(fp32_onnx))
+
+    quantize_onnx_model(input_model_path=fp32_onnx, output_model_path=int8_onnx)
+
+    assert "sokuto.contract_version" not in _read_metadata_props(int8_onnx)
+
+
 def _record_ort_feeds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> list[Mapping[str, np.ndarray]]:

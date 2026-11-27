@@ -14,6 +14,8 @@ import torch
 from torch import Tensor
 
 from contract import (
+    CONTRACT_VERSION,
+    METADATA_KEY_CONTRACT_VERSION,
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
     TENSOR_LOGITS,
@@ -45,6 +47,7 @@ def export_onnx_model(
     3. 契約仕様に合致する `int64` 型のダミー入力テンソルを生成する。
     4. `torch.onnx.export` を呼び出し、動的軸をバッチ・系列長・候補数に分離してエクスポートする。
     5. `onnx.checker` および `onnx.shape_inference` で静的トポロジーおよび次元伝播を検証する。
+    6. 契約の版を `metadata_props` に記録して保存する。
 
     Args:
         model (JevDecisionModel): エクスポート対象の Jev 決定モデル。
@@ -138,6 +141,11 @@ def export_onnx_model(
 
     logger.info("ONNX 形状推論 (Shape Inference) を実行中...")
     inferred_proto = onnx.shape_inference.infer_shapes(model_proto)
+
+    # 量子化と ORT のグラフ最適化はこの記録を引き継ぐため、後段では入れ直さない。
+    inferred_proto.metadata_props.add(
+        key=METADATA_KEY_CONTRACT_VERSION, value=CONTRACT_VERSION
+    )
     onnx.save_model(inferred_proto, str(export_file))
 
     # 契約仕様 (テンソル名と次元数) の簡易検証

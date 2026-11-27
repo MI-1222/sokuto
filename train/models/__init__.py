@@ -22,7 +22,9 @@ from .decision_head import (
     JevDecisionModel,
     NliNoulHead,
     OptionGatherLayer,
+    PerTypeDecisionHead,
     SetAttentionBlock,
+    TypedDecisionHead,
 )
 from .dual_seq import (
     AnchorPoolingLayer,
@@ -64,10 +66,12 @@ __all__ = [
     "NliNoulHead",
     "OptionGatherLayer",
     "ParallelClauseNoulScanner",
+    "PerTypeDecisionHead",
     "SetAttentionBlock",
     "SokutoQueryEvaluator",
     "SokutoStateEncoder",
     "TopKChunkCrossAttention",
+    "TypedDecisionHead",
     "YaRNScaledRotaryEmbedding",
     "apply_yarn_to_modernbert",
     "initialize_token_embedding_with_normalized_centroid",

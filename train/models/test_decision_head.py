@@ -1,14 +1,20 @@
 """デシジョンヘッドおよび Jev 統合モデルの単体テストモジュール。"""
 
 import inspect
+import warnings
+from pathlib import Path
 from typing import Any
 
+import numpy as np
+import onnx
+import onnxruntime as ort
 import pytest
 import torch
 from torch import Tensor, nn
 from transformers import AutoConfig, AutoModel, ModernBertConfig, ModernBertModel
 
 from data.schema import QuestionType
+from export.exporter import DEFAULT_OPSET_VERSION
 from models.decision_head import (
     DEFAULT_MASK_VALUE,
     NUM_QUESTION_TYPES,
@@ -19,7 +25,9 @@ from models.decision_head import (
     JevDecisionModel,
     NliNoulHead,
     OptionGatherLayer,
+    PerTypeDecisionHead,
     SetAttentionBlock,
+    TypedDecisionHead,
 )
 
 
@@ -451,27 +459,55 @@ def test_jev_decision_model_accepts_question_type_spellings(
             assert torch.allclose(actual, expected, atol=1e-5), spelling
 
 
-FILM_HIDDEN_SIZE = 16
+TYPED_HIDDEN_SIZE = 16
+
+TYPED_HEAD_CLASSES: list[type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead]] = [
+    FiLMTypedDecisionHead,
+    PerTypeDecisionHead,
+]
+"""型の番号を受け取るヘッドの実装。同じ引数で差し替えられることを共通のテストで確かめる。"""
+
+for_each_typed_head = pytest.mark.parametrize(
+    "head_class", TYPED_HEAD_CLASSES, ids=["film", "per_type"]
+)
 
 
 def _make_film_head(seed: int = 0) -> FiLMTypedDecisionHead:
     """乱数の種を固定し、ドロップアウト無しの小さな FiLM ヘッドを評価モードで作る。"""
     torch.manual_seed(seed)
-    head = FiLMTypedDecisionHead(hidden_size=FILM_HIDDEN_SIZE, mlp_hidden_size=8)
+    head = FiLMTypedDecisionHead(hidden_size=TYPED_HIDDEN_SIZE, mlp_hidden_size=8)
     head.eval()
     return head
 
 
-def _randomize_film(head: FiLMTypedDecisionHead, std: float = 0.5) -> None:
-    """型ごとに変調が違うように、FiLM の埋め込みを乱数で埋める。"""
+def _make_per_type_head(seed: int = 0) -> PerTypeDecisionHead:
+    """乱数の種を固定し、ドロップアウト無しの小さな型別 MLP ヘッドを評価モードで作る。"""
+    torch.manual_seed(seed)
+    head = PerTypeDecisionHead(hidden_size=TYPED_HIDDEN_SIZE, mlp_hidden_size=8)
+    head.eval()
+    return head
+
+
+def _make_type_dependent_head(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+) -> TypedDecisionHead:
+    """型ごとに出力が違う状態の小さなヘッドを作る。
+
+    FiLM ヘッドは初期状態では型によらず同じ出力になるため、FiLM の埋め込みを乱数で埋める。
+    型別 MLP ヘッドは、初期化の時点で MLP の重みが型ごとに違う。
+    """
+    if head_class is PerTypeDecisionHead:
+        return _make_per_type_head()
+    head = _make_film_head()
     with torch.no_grad():
-        nn.init.normal_(head.type_film.weight, std=std)
+        nn.init.normal_(head.type_film.weight, std=0.5)
+    return head
 
 
-def _film_inputs() -> tuple[Tensor, Tensor]:
+def _typed_head_inputs() -> tuple[Tensor, Tensor]:
     """候補数の違う 3 件の質問の候補表現と有効候補のマスクを作る。"""
     torch.manual_seed(1)
-    option_vectors = torch.randn(3, 4, FILM_HIDDEN_SIZE)
+    option_vectors = torch.randn(3, 4, TYPED_HIDDEN_SIZE)
     op_mask = torch.tensor(
         [[True, True, True, False], [True, True, False, False], [True] * 4]
     )
@@ -493,10 +529,10 @@ def test_question_type_ids_use_fixed_numbering() -> None:
 def test_film_typed_decision_head_starts_as_identity_modulation() -> None:
     """初期状態の FiLM が型によらず恒等変換 (γ=1、β=0) になることを検証する。"""
     head = _make_film_head()
-    assert head.type_film.weight.shape == (NUM_QUESTION_TYPES, 2 * FILM_HIDDEN_SIZE)
+    assert head.type_film.weight.shape == (NUM_QUESTION_TYPES, 2 * TYPED_HIDDEN_SIZE)
     assert torch.count_nonzero(head.type_film.weight) == 0
 
-    option_vectors, op_mask = _film_inputs()
+    option_vectors, op_mask = _typed_head_inputs()
     with torch.no_grad():
         expected = head.option_scorer(
             head.sab(option_vectors, op_mask=op_mask), op_mask=op_mask
@@ -507,11 +543,13 @@ def test_film_typed_decision_head_starts_as_identity_modulation() -> None:
             assert torch.equal(actual, expected), type_id
 
 
-def test_film_typed_decision_head_output_changes_with_question_type() -> None:
-    """FiLM の重みが学習された状態で、同じ入力でも型ごとにロジットが変わることを検証する。"""
-    head = _make_film_head()
-    _randomize_film(head)
-    option_vectors, op_mask = _film_inputs()
+@for_each_typed_head
+def test_typed_decision_head_output_changes_with_question_type(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+) -> None:
+    """型ごとに出力が違う状態のヘッドで、同じ入力でも型ごとにロジットが変わることを検証する。"""
+    head = _make_type_dependent_head(head_class)
+    option_vectors, op_mask = _typed_head_inputs()
 
     with torch.no_grad():
         logits_by_type = [
@@ -525,11 +563,13 @@ def test_film_typed_decision_head_output_changes_with_question_type() -> None:
             assert diff.max() > 1e-3, (first, second)
 
 
-def test_film_typed_decision_head_mixed_batch_matches_single_rows() -> None:
+@for_each_typed_head
+def test_typed_decision_head_mixed_batch_matches_single_rows(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+) -> None:
     """型が混ざったバッチの各行が、その行を単独で推論した結果と一致することを検証する。"""
-    head = _make_film_head()
-    _randomize_film(head)
-    option_vectors, op_mask = _film_inputs()
+    head = _make_type_dependent_head(head_class)
+    option_vectors, op_mask = _typed_head_inputs()
     question_type_ids = torch.tensor([2, 0, 1], dtype=torch.long)
 
     with torch.no_grad():
@@ -543,14 +583,16 @@ def test_film_typed_decision_head_mixed_batch_matches_single_rows() -> None:
             assert torch.allclose(mixed[row], single[0], atol=1e-6), row
 
 
-def test_film_typed_decision_head_padding_does_not_affect_valid_logits() -> None:
+@for_each_typed_head
+def test_typed_decision_head_padding_does_not_affect_valid_logits(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+) -> None:
     """無効候補の表現と候補数のパディングが、有効候補のロジットを変えないことを検証する。
 
-    FiLM の β は無効候補にも足されるため、SAB のキーから無効候補を外すことで影響を遮断している。
+    無効候補の影響は、SAB のキーから外すことで遮断している (FiLM の β は無効候補にも足される)。
     """
-    head = _make_film_head()
-    _randomize_film(head)
-    option_vectors, op_mask = _film_inputs()
+    head = _make_type_dependent_head(head_class)
+    option_vectors, op_mask = _typed_head_inputs()
     question_type_ids = torch.tensor([0, 1, 2], dtype=torch.long)
 
     # 無効候補に大きな値を入れ、さらに無効な候補を 3 つ足す。
@@ -558,7 +600,7 @@ def test_film_typed_decision_head_padding_does_not_affect_valid_logits() -> None
         op_mask.unsqueeze(-1), option_vectors, torch.full_like(option_vectors, 50.0)
     )
     padded_vectors = torch.cat(
-        [noisy_vectors, torch.randn(3, 3, FILM_HIDDEN_SIZE) * 50.0], dim=1
+        [noisy_vectors, torch.randn(3, 3, TYPED_HIDDEN_SIZE) * 50.0], dim=1
     )
     padded_mask = torch.cat([op_mask, torch.zeros(3, 3, dtype=torch.bool)], dim=1)
 
@@ -570,12 +612,14 @@ def test_film_typed_decision_head_padding_does_not_affect_valid_logits() -> None
     assert torch.all(actual[~padded_mask] == DEFAULT_MASK_VALUE)
 
 
-def test_film_typed_decision_head_is_permutation_equivariant() -> None:
+@for_each_typed_head
+def test_typed_decision_head_is_permutation_equivariant(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+) -> None:
     """候補を並べ替えると、ロジットも同じ並びで入れ替わることを検証する。"""
-    head = _make_film_head()
-    _randomize_film(head)
+    head = _make_type_dependent_head(head_class)
     torch.manual_seed(2)
-    option_vectors = torch.randn(2, 5, FILM_HIDDEN_SIZE)
+    option_vectors = torch.randn(2, 5, TYPED_HIDDEN_SIZE)
     op_mask = torch.ones(2, 5, dtype=torch.bool)
     question_type_ids = torch.tensor([1, 2], dtype=torch.long)
     perm = torch.tensor([3, 0, 4, 1, 2])
@@ -594,7 +638,7 @@ def test_film_typed_decision_head_film_receives_gradient_from_zero_init() -> Non
     """
     head = _make_film_head()
     head.train()
-    option_vectors, op_mask = _film_inputs()
+    option_vectors, op_mask = _typed_head_inputs()
     question_type_ids = torch.tensor([0, 2, 0], dtype=torch.long)
 
     logits = head(option_vectors, op_mask, question_type_ids)
@@ -640,11 +684,11 @@ def test_film_typed_decision_head_computes_in_fp32_under_bf16_autocast(
     head = _make_film_head().to(device)
     score_id = QUESTION_TYPE_IDS[QuestionType.SCORE]
     with torch.no_grad():
-        head.type_film.weight[score_id, :FILM_HIDDEN_SIZE] = delta
+        head.type_film.weight[score_id, :TYPED_HIDDEN_SIZE] = delta
 
     torch.manual_seed(3)
     # autocast の下のバックボーンは bf16 の隠れ状態を返すため、入力も bf16 にする。
-    row = torch.randn(1, 4, FILM_HIDDEN_SIZE).to(torch.bfloat16)
+    row = torch.randn(1, 4, TYPED_HIDDEN_SIZE).to(torch.bfloat16)
     option_vectors = row.expand(2, -1, -1).to(device)
     op_mask = torch.ones(2, 4, dtype=torch.bool, device=device)
     choice_id = QUESTION_TYPE_IDS[QuestionType.CHOICE]
@@ -669,7 +713,7 @@ def test_film_typed_decision_head_backward_in_fp32_under_bf16_autocast(
     学習の 1 ステップと同じく、autocast の中で順伝播と損失を計算してから逆伝播する。
     """
     torch.manual_seed(4)
-    row_vectors = torch.randn(3, 4, FILM_HIDDEN_SIZE).to(torch.bfloat16).to(device)
+    row_vectors = torch.randn(3, 4, TYPED_HIDDEN_SIZE).to(torch.bfloat16).to(device)
     op_mask = torch.ones(3, 4, dtype=torch.bool, device=device)
     question_type_ids = torch.tensor([0, 1, 2], device=device)
 
@@ -695,11 +739,13 @@ def test_film_typed_decision_head_backward_in_fp32_under_bf16_autocast(
     assert torch.allclose(actual, expected, atol=1e-6)
 
 
-def test_film_typed_decision_head_all_invalid_row_returns_mask_value() -> None:
+@for_each_typed_head
+def test_typed_decision_head_all_invalid_row_returns_mask_value(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+) -> None:
     """有効な候補が 1 つも無い行は全候補がマスク値になり、NaN にならず、ほかの行も変えないことを検証する。"""
-    head = _make_film_head()
-    _randomize_film(head)
-    option_vectors, op_mask = _film_inputs()
+    head = _make_type_dependent_head(head_class)
+    option_vectors, op_mask = _typed_head_inputs()
     question_type_ids = torch.tensor([0, 1, 2], dtype=torch.long)
     empty_mask = op_mask.clone()
     empty_mask[1] = False
@@ -714,6 +760,7 @@ def test_film_typed_decision_head_all_invalid_row_returns_mask_value() -> None:
         assert torch.allclose(actual[row], expected[row], atol=1e-6), row
 
 
+@for_each_typed_head
 @pytest.mark.parametrize(
     "question_type_ids",
     [
@@ -723,26 +770,28 @@ def test_film_typed_decision_head_all_invalid_row_returns_mask_value() -> None:
     ],
     ids=["single", "short", "two_dims"],
 )
-def test_film_typed_decision_head_rejects_mismatched_question_type_ids(
+def test_typed_decision_head_rejects_mismatched_question_type_ids(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
     question_type_ids: Tensor,
 ) -> None:
     """型の番号の形が `[batch_size]` でない場合にエラーになることを検証する。
 
     件数が 1 の番号は、検査が無いと全サンプルへ黙ってブロードキャストされる。
     """
-    head = _make_film_head()
-    option_vectors, op_mask = _film_inputs()
+    head = _make_type_dependent_head(head_class)
+    option_vectors, op_mask = _typed_head_inputs()
     with pytest.raises(ValueError, match="batch_size"):
         head(option_vectors, op_mask, question_type_ids)
 
 
+@for_each_typed_head
 @pytest.mark.parametrize(
     ("vectors_shape", "mask_shape", "message"),
     [
-        ((3, 4, FILM_HIDDEN_SIZE), (3, 1), "op_mask"),
-        ((3, 4, FILM_HIDDEN_SIZE), (3, 4, 1), "op_mask"),
-        ((3, 4, FILM_HIDDEN_SIZE), (2, 4), "op_mask"),
-        ((4, FILM_HIDDEN_SIZE), (3, 4), "option_vectors"),
+        ((3, 4, TYPED_HIDDEN_SIZE), (3, 1), "op_mask"),
+        ((3, 4, TYPED_HIDDEN_SIZE), (3, 4, 1), "op_mask"),
+        ((3, 4, TYPED_HIDDEN_SIZE), (2, 4), "op_mask"),
+        ((4, TYPED_HIDDEN_SIZE), (3, 4), "option_vectors"),
     ],
     ids=[
         "mask_single_option",
@@ -751,7 +800,8 @@ def test_film_typed_decision_head_rejects_mismatched_question_type_ids(
         "vectors_two_dims",
     ],
 )
-def test_film_typed_decision_head_rejects_mismatched_option_shapes(
+def test_typed_decision_head_rejects_mismatched_option_shapes(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
     vectors_shape: tuple[int, ...],
     mask_shape: tuple[int, ...],
     message: str,
@@ -760,7 +810,7 @@ def test_film_typed_decision_head_rejects_mismatched_option_shapes(
 
     候補数が 1 のマスクは、検査が無いと全候補へ黙ってブロードキャストされる。
     """
-    head = _make_film_head()
+    head = _make_type_dependent_head(head_class)
     option_vectors = torch.randn(*vectors_shape)
     op_mask = torch.ones(*mask_shape, dtype=torch.bool)
     question_type_ids = torch.zeros(3, dtype=torch.long)
@@ -774,7 +824,7 @@ def _padded_op_indices_inputs() -> tuple[Tensor, Tensor]:
     行ごとのパディングの位置は、順に末尾、先頭と中間、末尾 (系列の位置 0 が有効候補)、全候補である。
     """
     torch.manual_seed(5)
-    hidden_states = torch.randn(4, 8, FILM_HIDDEN_SIZE)
+    hidden_states = torch.randn(4, 8, TYPED_HIDDEN_SIZE)
     op_indices = torch.tensor(
         [
             [1, 4, 6, -1, -1],
@@ -788,7 +838,7 @@ def _padded_op_indices_inputs() -> tuple[Tensor, Tensor]:
 
 
 def _gather_and_score(
-    head: FiLMTypedDecisionHead,
+    head: TypedDecisionHead,
     hidden_states: Tensor,
     op_indices: Tensor,
     question_type_ids: Tensor,
@@ -798,13 +848,14 @@ def _gather_and_score(
     return head(option_vectors, op_indices != -1, question_type_ids)
 
 
+@for_each_typed_head
 @pytest.mark.parametrize("question_type", list(QuestionType), ids=lambda q: q.value)
-def test_film_typed_decision_head_fills_op_indices_padding_with_mask_value(
+def test_typed_decision_head_fills_op_indices_padding_with_mask_value(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
     question_type: QuestionType,
 ) -> None:
     """`op_indices` が -1 の候補だけが、どの型でもロジットのマスク値になることを検証する。"""
-    head = _make_film_head()
-    _randomize_film(head)
+    head = _make_type_dependent_head(head_class)
     hidden_states, op_indices = _padded_op_indices_inputs()
     question_type_ids = torch.full(
         (4,), QUESTION_TYPE_IDS[question_type], dtype=torch.long
@@ -820,10 +871,12 @@ def test_film_typed_decision_head_fills_op_indices_padding_with_mask_value(
     assert torch.all(logits[~padding] > DEFAULT_MASK_VALUE)
 
 
-def test_film_typed_decision_head_op_indices_padding_matches_unpadded_rows() -> None:
+@for_each_typed_head
+def test_typed_decision_head_op_indices_padding_matches_unpadded_rows(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+) -> None:
     """-1 を含む行の有効候補のロジットが、-1 を取り除いた単独の推論と一致することを検証する。"""
-    head = _make_film_head()
-    _randomize_film(head)
+    head = _make_type_dependent_head(head_class)
     hidden_states, op_indices = _padded_op_indices_inputs()
     question_type_ids = torch.tensor([0, 1, 2, 0], dtype=torch.long)
 
@@ -841,14 +894,16 @@ def test_film_typed_decision_head_op_indices_padding_matches_unpadded_rows() -> 
             assert torch.allclose(batched[row][valid], unpadded[0], atol=1e-5), row
 
 
-def test_film_typed_decision_head_op_indices_padding_ignores_position_zero() -> None:
+@for_each_typed_head
+def test_typed_decision_head_op_indices_padding_ignores_position_zero(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+) -> None:
     """-1 を 0 に丸めて読んだ系列の位置 0 が、ロジットにも勾配にも影響しないことを検証する。
 
     位置 0 を有効候補として指す行では、ロジットが変わり勾配も流れる。
     パディングを含む全てのロジットから逆伝播しても、勾配は有限になる。
     """
-    head = _make_film_head()
-    _randomize_film(head)
+    head = _make_type_dependent_head(head_class)
     hidden_states, op_indices = _padded_op_indices_inputs()
     question_type_ids = torch.tensor([0, 1, 2, 0], dtype=torch.long)
     uses_position_zero = (op_indices == 0).any(dim=1)
@@ -880,6 +935,239 @@ def test_film_typed_decision_head_op_indices_padding_ignores_position_zero() -> 
     position_zero_grad = states.grad[:, 0].abs().sum(dim=-1)
     assert torch.all(position_zero_grad[~uses_position_zero] == 0)
     assert torch.all(position_zero_grad[uses_position_zero] > 0)
+
+
+@for_each_typed_head
+@pytest.mark.parametrize(
+    "invalid_id", [NUM_QUESTION_TYPES, -1], ids=["over", "negative"]
+)
+def test_typed_decision_head_rejects_out_of_range_question_type_id(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+    invalid_id: int,
+) -> None:
+    """範囲外の型の番号が、別の型として計算されずにエラーになることを検証する。"""
+    head = _make_type_dependent_head(head_class)
+    option_vectors, op_mask = _typed_head_inputs()
+    question_type_ids = torch.tensor([0, invalid_id, 1], dtype=torch.long)
+    # 例外の型は実装で違う (`IndexError` または `RuntimeError`) ため、メッセージで絞り込む。
+    with pytest.raises((IndexError, RuntimeError), match="out of (range|bounds)"):
+        head(option_vectors, op_mask, question_type_ids)
+
+
+def test_per_type_decision_head_selects_scorer_of_each_row() -> None:
+    """各行のロジットが、その行の型の MLP の出力になることを検証する。"""
+    head = _make_per_type_head()
+    assert len(head.type_scorers) == NUM_QUESTION_TYPES
+    option_vectors, op_mask = _typed_head_inputs()
+    question_type_ids = torch.tensor([2, 0, 1], dtype=torch.long)
+
+    with torch.no_grad():
+        actual = head(option_vectors, op_mask, question_type_ids)
+        mixed = head.sab(option_vectors, op_mask=op_mask)
+        logits_by_type = [
+            scorer(mixed, op_mask=op_mask) for scorer in head.type_scorers
+        ]
+
+    for row, type_id in enumerate(question_type_ids.tolist()):
+        assert torch.equal(actual[row], logits_by_type[type_id][row]), row
+
+
+@pytest.mark.parametrize("question_type", list(QuestionType), ids=lambda q: q.value)
+def test_per_type_decision_head_scorer_change_affects_only_its_type(
+    question_type: QuestionType,
+) -> None:
+    """ある型の MLP の重みを変えても、ほかの型の行のロジットが変わらないことを検証する。"""
+    head = _make_per_type_head()
+    option_vectors, op_mask = _typed_head_inputs()
+    question_type_ids = torch.tensor([0, 1, 2], dtype=torch.long)
+    changed_row = QUESTION_TYPE_IDS[question_type]
+
+    with torch.no_grad():
+        before = head(option_vectors, op_mask, question_type_ids)
+        for parameter in head.type_scorers[changed_row].parameters():
+            parameter.add_(0.5)
+        after = head(option_vectors, op_mask, question_type_ids)
+
+    for row in range(3):
+        if row == changed_row:
+            assert not torch.allclose(after[row], before[row], atol=1e-3), row
+        else:
+            assert torch.equal(after[row], before[row]), row
+
+
+def test_per_type_decision_head_gradient_reaches_only_present_types() -> None:
+    """バッチに現れた型の MLP と共有の SAB にだけ、0 でない勾配が流れることを検証する。"""
+    head = _make_per_type_head()
+    head.train()
+    option_vectors, op_mask = _typed_head_inputs()
+    choice_id = QUESTION_TYPE_IDS[QuestionType.CHOICE]
+    score_id = QUESTION_TYPE_IDS[QuestionType.SCORE]
+    noul_id = QUESTION_TYPE_IDS[QuestionType.NOUL]
+    question_type_ids = torch.tensor([choice_id, noul_id, choice_id])
+
+    logits = head(option_vectors, op_mask, question_type_ids)
+    loss = -torch.log_softmax(logits, dim=-1)[:, 0].sum()
+    loss.backward()
+
+    def grad_norm(module: nn.Module) -> float:
+        total = 0.0
+        for name, parameter in module.named_parameters():
+            assert parameter.grad is not None, name
+            total += float(parameter.grad.abs().sum())
+        return total
+
+    assert grad_norm(head.type_scorers[choice_id]) > 0
+    assert grad_norm(head.type_scorers[noul_id]) > 0
+    assert grad_norm(head.type_scorers[score_id]) == 0
+    assert grad_norm(head.sab) > 0
+
+
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
+def test_per_type_decision_head_computes_in_fp32_under_bf16_autocast(
+    device: str,
+) -> None:
+    """bf16 の autocast の下でも、FiLM ヘッドと同じく FP32 で計算することを検証する。"""
+    head = _make_per_type_head().to(device)
+    torch.manual_seed(3)
+    option_vectors = torch.randn(3, 4, TYPED_HIDDEN_SIZE).to(torch.bfloat16).to(device)
+    op_mask = torch.ones(3, 4, dtype=torch.bool, device=device)
+    question_type_ids = torch.tensor([0, 1, 2], device=device)
+
+    with torch.no_grad():
+        with torch.autocast(device_type=device, dtype=torch.bfloat16):
+            actual = head(option_vectors, op_mask, question_type_ids)
+        expected = head(option_vectors.float(), op_mask, question_type_ids)
+
+    assert actual.dtype == torch.float32
+    assert torch.allclose(actual, expected, atol=1e-6)
+
+
+@for_each_typed_head
+def test_typed_decision_head_uses_custom_mask_value(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+) -> None:
+    """コンストラクタで指定したマスク値が、無効候補のロジットに入ることを検証する。"""
+    torch.manual_seed(0)
+    head = head_class(hidden_size=TYPED_HIDDEN_SIZE, mask_value=-123.0).eval()
+    option_vectors, op_mask = _typed_head_inputs()
+
+    with torch.no_grad():
+        logits = head(option_vectors, op_mask, torch.tensor([0, 1, 2]))
+
+    assert torch.all(logits[~op_mask] == -123.0)
+    assert torch.all(logits[op_mask] != -123.0)
+
+
+def test_typed_decision_head_base_class_requires_score_options() -> None:
+    """ロジットの計算を持たない基底クラスの順伝播が、未実装のエラーになることを検証する。"""
+    head = TypedDecisionHead(hidden_size=TYPED_HIDDEN_SIZE)
+    option_vectors, op_mask = _typed_head_inputs()
+    with pytest.raises(NotImplementedError):
+        head(option_vectors, op_mask, torch.tensor([0, 1, 2]))
+
+
+@for_each_typed_head
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
+def test_typed_decision_head_gradients_match_fp32_under_bf16_autocast(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+    device: str,
+) -> None:
+    """bf16 の autocast の下の逆伝播で得る全パラメータの勾配が、FP32 の計算と一致することを検証する。"""
+    torch.manual_seed(4)
+    row_vectors = torch.randn(3, 4, TYPED_HIDDEN_SIZE).to(torch.bfloat16).to(device)
+    op_mask = torch.ones(3, 4, dtype=torch.bool, device=device)
+    question_type_ids = torch.tensor([0, 1, 2], device=device)
+
+    def parameter_grads(use_autocast: bool) -> dict[str, Tensor]:
+        head = _make_type_dependent_head(head_class).to(device)
+        head.train()
+        with torch.autocast(
+            device_type=device, dtype=torch.bfloat16, enabled=use_autocast
+        ):
+            inputs = row_vectors if use_autocast else row_vectors.float()
+            logits = head(inputs, op_mask, question_type_ids)
+            loss = -torch.log_softmax(logits, dim=-1)[:, 0].sum()
+        loss.backward()
+        grads: dict[str, Tensor] = {}
+        for name, parameter in head.named_parameters():
+            assert parameter.grad is not None, name
+            grads[name] = parameter.grad
+        return grads
+
+    actual = parameter_grads(use_autocast=True)
+    expected = parameter_grads(use_autocast=False)
+
+    assert any(torch.count_nonzero(grad) > 0 for grad in expected.values())
+    for name, grad in expected.items():
+        assert actual[name].dtype == torch.float32, name
+        assert torch.allclose(actual[name], grad, atol=1e-6), name
+
+
+@for_each_typed_head
+def test_typed_decision_head_onnx_export_keeps_contract_and_matches_pytorch(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+    tmp_path: Path,
+) -> None:
+    """ONNX へのエクスポートで入出力が保たれ、別の形の入力でも PyTorch と一致することを検証する。
+
+    型の番号が入力に残ること、制御フローの演算を含まないこと、ヘッドがトレースの警告を出さないことも確かめる。
+    """
+    head = _make_type_dependent_head(head_class)
+    option_vectors, op_mask = _typed_head_inputs()
+    input_names = ["option_vectors", "op_mask", "question_type_ids"]
+    onnx_path = tmp_path / "typed_head.onnx"
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        torch.onnx.export(
+            head,
+            (option_vectors, op_mask, torch.tensor([0, 1, 2])),
+            str(onnx_path),
+            input_names=input_names,
+            output_names=["logits"],
+            dynamic_axes={
+                "option_vectors": {0: "batch_size", 1: "num_options"},
+                "op_mask": {0: "batch_size", 1: "num_options"},
+                "question_type_ids": {0: "batch_size"},
+                "logits": {0: "batch_size", 1: "num_options"},
+            },
+            opset_version=DEFAULT_OPSET_VERSION,
+            dynamo=False,
+        )
+    tracer_warnings = [
+        str(w.message)
+        for w in caught
+        if issubclass(w.category, torch.jit.TracerWarning)
+    ]
+    assert tracer_warnings == []
+
+    graph = onnx.load(str(onnx_path)).graph
+    assert [value.name for value in graph.input] == input_names
+    assert [value.name for value in graph.output] == ["logits"]
+    assert {node.op_type for node in graph.node}.isdisjoint({"If", "Loop", "Scan"})
+
+    session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    torch.manual_seed(6)
+    for batch_size, num_options in [(1, 2), (5, 7)]:
+        vectors = torch.randn(batch_size, num_options, TYPED_HIDDEN_SIZE)
+        mask = torch.ones(batch_size, num_options, dtype=torch.bool)
+        mask[0, -1] = False
+        # 型の番号は末尾の型から並べ、バッチサイズ 1 でも先頭の型以外を通す。
+        type_ids = (torch.arange(batch_size) + 2) % NUM_QUESTION_TYPES
+        with torch.no_grad():
+            expected = head(vectors, mask, type_ids).numpy()
+        actual = np.asarray(
+            session.run(
+                ["logits"],
+                {
+                    "option_vectors": vectors.numpy(),
+                    "op_mask": mask.numpy(),
+                    "question_type_ids": type_ids.numpy(),
+                },
+            )[0]
+        )
+        assert actual.shape == (batch_size, num_options)
+        np.testing.assert_allclose(actual, expected, atol=1e-5)
 
 
 if __name__ == "__main__":

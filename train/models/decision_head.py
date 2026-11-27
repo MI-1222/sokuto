@@ -39,7 +39,7 @@ QUESTION_TYPE_IDS: dict[QuestionType, int] = {
     QuestionType.SCORE: 1,
     QuestionType.NOUL: 2,
 }
-"""質問の型と、`FiLMTypedDecisionHead` に渡す型の番号の対応。"""
+"""質問の型と、`TypedDecisionHead` の各実装に渡す型の番号の対応。"""
 
 NUM_QUESTION_TYPES = len(QUESTION_TYPE_IDS)
 """型の番号の種類数。"""
@@ -276,7 +276,111 @@ DecisionHead = ChoiceHead
 """後方互換性のためのエイリアス。"""
 
 
-class FiLMTypedDecisionHead(nn.Module):
+class TypedDecisionHead(nn.Module):
+    """質問の型の番号を受け取るデシジョンヘッドの共通インターフェース。
+
+    型の情報の使い方が違うヘッドを、同じ引数と戻り値で差し替えるための基底クラスである。
+    入力は候補表現 `[batch_size, num_options, hidden_size]`、有効候補のマスク `[batch_size, num_options]`、
+    型の番号 `[batch_size]` で、出力は FP32 のロジット `[batch_size, num_options]` とする。
+    入力の形の検査と、autocast を切る処理はこのクラスが持ち、派生クラスは `_score_options` を実装する。
+
+    Notes:
+    計算は、どの実装も autocast を切って FP32 で行う。方式を比べるときに、計算の精度の条件をそろえるためである。
+    ヘッドのパラメータは FP32 で持つ前提であり、モデル全体を bf16 に変換した場合は計算できない。
+
+    Attributes:
+        hidden_size (int): バックボーンの隠れ層次元数。
+    """
+
+    def __init__(self, hidden_size: int) -> None:
+        """基底クラスの状態を初期化する。
+
+        Args:
+            hidden_size (int): バックボーンの隠れ層次元数 $H$。
+        """
+        super().__init__()
+        self.hidden_size = hidden_size
+
+    def forward(
+        self,
+        option_vectors: Tensor,
+        op_mask: Tensor,
+        question_type_ids: Tensor,
+    ) -> Tensor:
+        """候補表現と型の番号から、候補ごとのロジットを計算する。
+
+        処理の流れは次のとおり。
+
+        1. 入力の形を検査する。
+        2. autocast を切り、候補表現を FP32 に変換する。
+        3. 派生クラスの `_score_options` でロジットを計算する。
+
+        Args:
+            option_vectors (Tensor): Gather で取り出した候補表現 `[batch_size, num_options, hidden_size]`。
+            op_mask (Tensor): 有効候補のマスク `[batch_size, num_options]` (有効: True、無効: False)。
+            question_type_ids (Tensor): 質問ごとの型の番号 `[batch_size]` (int64)。番号は `QUESTION_TYPE_IDS` に従う。
+
+        Returns:
+            Tensor: 候補ごとの FP32 のロジット `[batch_size, num_options]`。無効候補はマスク値になる。
+
+        Raises:
+            ValueError: `option_vectors` が 3 次元でない場合、`op_mask` の形が `[batch_size, num_options]` でない場合、
+                `question_type_ids` の形が `[batch_size]` でない場合。トレース中は検査しない。
+            IndexError: PyTorch の CPU 実行で、FiLM ヘッドに範囲外の型の番号を渡した場合。
+            RuntimeError: PyTorch で、型別 MLP ヘッドに範囲外の型の番号を渡した場合。
+                MPS では、どちらの実装も `RuntimeError` の派生 (`AcceleratorError`) になり、
+                デバイスと同期する時点で送出される。
+        """
+        # 件数が 1 の型の番号や、候補数が 1 のマスクは、エラーにならず全体へブロードキャストされるため、形を検査する。
+        # トレース中の比較はグラフに残らず警告になるため、検査しない。
+        if not torch.jit.is_tracing():
+            if option_vectors.dim() != 3:
+                raise ValueError(
+                    f"option_vectors の形 {tuple(option_vectors.shape)} が"
+                    "[batch_size, num_options, hidden_size] ではありません。"
+                )
+            if op_mask.shape != option_vectors.shape[:2]:
+                raise ValueError(
+                    f"op_mask の形 {tuple(op_mask.shape)} が"
+                    f"[batch_size, num_options] {tuple(option_vectors.shape[:2])} と一致しません。"
+                )
+            if (
+                question_type_ids.dim() != 1
+                or question_type_ids.shape[0] != option_vectors.shape[0]
+            ):
+                raise ValueError(
+                    f"question_type_ids の形 {tuple(question_type_ids.shape)} が"
+                    f"[batch_size] ({option_vectors.shape[0]}) と一致しません。"
+                )
+
+        with torch.autocast(device_type=option_vectors.device.type, enabled=False):
+            return self._score_options(
+                option_vectors.float(), op_mask, question_type_ids
+            )
+
+    def _score_options(
+        self,
+        option_vectors: Tensor,
+        op_mask: Tensor,
+        question_type_ids: Tensor,
+    ) -> Tensor:
+        """検査済みの FP32 の候補表現からロジットを計算する。派生クラスで実装する。
+
+        Args:
+            option_vectors (Tensor): FP32 の候補表現 `[batch_size, num_options, hidden_size]`。
+            op_mask (Tensor): 有効候補のマスク `[batch_size, num_options]`。
+            question_type_ids (Tensor): 質問ごとの型の番号 `[batch_size]`。
+
+        Returns:
+            Tensor: 候補ごとのロジット `[batch_size, num_options]`。
+
+        Raises:
+            NotImplementedError: 派生クラスが実装していない場合。
+        """
+        raise NotImplementedError
+
+
+class FiLMTypedDecisionHead(TypedDecisionHead):
     """質問の型で候補表現を変調する、3 つの型で共有のデシジョンヘッド。
 
     Gather で取り出した `[OP]` の表現に、型の埋め込みから作る FiLM 変調をかけ、
@@ -291,9 +395,8 @@ class FiLMTypedDecisionHead(nn.Module):
     埋め込みは 0 で初期化し、学習の開始時は型によらず恒等変換 ($\\gamma = 1, \\beta = 0$) になる。
 
     Notes:
-    変調から MLP までは、autocast を切って FP32 で計算する。
     bf16 では 1.0 付近の刻みが $2^{-7} \\approx 0.0078$ のため、$1 + \\Delta$ の小さな $\\Delta$ が丸めで消える。
-    ヘッドのパラメータは FP32 で持つ前提であり、モデル全体を bf16 に変換した場合は計算できない。
+    基底クラスが FP32 で計算するため、この丸めは起きない。
 
     Attributes:
         type_film (nn.Embedding): 型の番号から $[\\Delta; \\beta]$ を引く埋め込み `[NUM_QUESTION_TYPES, 2H]`。
@@ -320,8 +423,7 @@ class FiLMTypedDecisionHead(nn.Module):
             head_dropout (float): MLP のドロップアウト率。
             mask_value (float): 無効候補のロジットに入れる負の値。
         """
-        super().__init__()
-        self.hidden_size = hidden_size
+        super().__init__(hidden_size)
         self.type_film = nn.Embedding(NUM_QUESTION_TYPES, 2 * hidden_size)
         nn.init.zeros_(self.type_film.weight)
         self.sab = SetAttentionBlock(
@@ -336,63 +438,123 @@ class FiLMTypedDecisionHead(nn.Module):
             mask_value=mask_value,
         )
 
-    def forward(
+    def _score_options(
         self,
         option_vectors: Tensor,
         op_mask: Tensor,
         question_type_ids: Tensor,
     ) -> Tensor:
-        """候補表現と型の番号から、候補ごとのロジットを計算する。
+        """型で候補表現を変調してから、候補を比べてロジットにする。
 
         処理の流れは次のとおり。
 
-        1. autocast を切り、候補表現を FP32 に変換する。
-        2. 型の番号から $\\Delta$ と $\\beta$ を引き、$\\gamma = 1 + \\Delta$ として全候補を変調する。
-        3. SAB で候補を比べる。無効候補はキーから外すため、有効候補の結果に影響しない。
-        4. 共有の MLP でロジットにし、無効候補をマスク値で埋める。
+        1. 型の番号から $\\Delta$ と $\\beta$ を引き、$\\gamma = 1 + \\Delta$ として全候補を変調する。
+        2. SAB で候補を比べる。無効候補はキーから外すため、有効候補の結果に影響しない。
+        3. 共有の MLP でロジットにし、無効候補をマスク値で埋める。
 
         Args:
-            option_vectors (Tensor): Gather で取り出した候補表現 `[batch_size, num_options, hidden_size]`。
-            op_mask (Tensor): 有効候補のマスク `[batch_size, num_options]` (有効: True、無効: False)。
-            question_type_ids (Tensor): 質問ごとの型の番号 `[batch_size]` (int64)。番号は `QUESTION_TYPE_IDS` に従う。
+            option_vectors (Tensor): FP32 の候補表現 `[batch_size, num_options, hidden_size]`。
+            op_mask (Tensor): 有効候補のマスク `[batch_size, num_options]`。
+            question_type_ids (Tensor): 質問ごとの型の番号 `[batch_size]`。
 
         Returns:
-            Tensor: 候補ごとの FP32 のロジット `[batch_size, num_options]`。
-
-        Raises:
-            ValueError: `option_vectors` が 3 次元でない場合、`op_mask` の形が `[batch_size, num_options]` でない場合、
-                `question_type_ids` の形が `[batch_size]` でない場合。トレース中は検査しない。
+            Tensor: 候補ごとのロジット `[batch_size, num_options]`。
         """
-        # 件数が 1 の型の番号や、候補数が 1 のマスクは、エラーにならず全体へブロードキャストされるため、形を検査する。
-        # トレース中の比較はグラフに残らず警告になるため、検査しない。
-        if not torch.jit.is_tracing():
-            if option_vectors.dim() != 3:
-                raise ValueError(
-                    f"option_vectors の形 {tuple(option_vectors.shape)} が"
-                    "[batch_size, num_options, hidden_size] ではありません。"
-                )
-            if op_mask.shape != option_vectors.shape[:2]:
-                raise ValueError(
-                    f"op_mask の形 {tuple(op_mask.shape)} が"
-                    f"[batch_size, num_options] {tuple(option_vectors.shape[:2])} と一致しません。"
-                )
-            if (
-                question_type_ids.dim() != 1
-                or question_type_ids.shape[0] != option_vectors.shape[0]
-            ):
-                raise ValueError(
-                    f"question_type_ids の形 {tuple(question_type_ids.shape)} が"
-                    f"[batch_size] ({option_vectors.shape[0]}) と一致しません。"
-                )
+        film_params = self.type_film(question_type_ids).float()
+        gamma_delta, beta = film_params.chunk(2, dim=-1)
+        gamma = 1.0 + gamma_delta
+        modulated = gamma.unsqueeze(1) * option_vectors + beta.unsqueeze(1)
+        mixed = self.sab(modulated, op_mask=op_mask)
+        return self.option_scorer(mixed, op_mask=op_mask)
 
-        with torch.autocast(device_type=option_vectors.device.type, enabled=False):
-            hidden = option_vectors.float()
-            film_params = self.type_film(question_type_ids).float()
-            gamma_delta, beta = film_params.chunk(2, dim=-1)
-            gamma = 1.0 + gamma_delta
-            modulated = gamma.unsqueeze(1) * hidden + beta.unsqueeze(1)
-            mixed = self.sab(modulated, op_mask=op_mask)
-            return self.option_scorer(mixed, op_mask=op_mask)
+
+class PerTypeDecisionHead(TypedDecisionHead):
+    """SAB を 3 つの型で共有し、型ごとに別の MLP でロジットを計算するデシジョンヘッド。
+
+    `FiLMTypedDecisionHead` と比べるための、型ごとに出力層を分ける方式である。
+    全ての型の MLP を全サンプルに適用してから、サンプルの型の結果を 1 つ選ぶ。
+    型ごとの分岐を持たないため、型が混ざったバッチをそのまま計算でき、
+    出力の形も `[batch_size, num_options]` の 1 つで変わらない。
+
+    Mathematical Specification:
+    型の番号 $t$ の MLP を $f_t$ とすると、
+    $$z_i = f_t(\\text{SAB}(H)_i)$$
+    である。型の選択は候補の位置によらないため、置換同変性を保つ。
+
+    Notes:
+    バッチに現れない型の MLP には、0 の勾配が流れる。勾配は `None` ではないため、
+    AdamW は重み減衰と過去のモーメントによる更新を、その型の MLP にも適用する。
+
+    Attributes:
+        sab (SetAttentionBlock): 3 つの型で共有の置換同変アテンション。
+        type_scorers (nn.ModuleList): 型の番号の順に並べた `NUM_QUESTION_TYPES` 個の `ChoiceHead`。
+    """
+
+    def __init__(
+        self,
+        hidden_size: int,
+        mlp_hidden_size: int | None = None,
+        num_attention_heads: int = 4,
+        sab_dropout: float = 0.0,
+        head_dropout: float = 0.0,
+        mask_value: float = DEFAULT_MASK_VALUE,
+    ) -> None:
+        """ヘッドを初期化する。引数は `FiLMTypedDecisionHead` と同じである。
+
+        Args:
+            hidden_size (int): バックボーンの隠れ層次元数 $H$。
+            mlp_hidden_size (int | None): 各 MLP の中間層次元数 (未指定時は `hidden_size // 2`)。
+            num_attention_heads (int): SAB のアテンションヘッド数。
+            sab_dropout (float): SAB のドロップアウト率。
+            head_dropout (float): 各 MLP のドロップアウト率。
+            mask_value (float): 無効候補のロジットに入れる負の値。
+        """
+        super().__init__(hidden_size)
+        self.sab = SetAttentionBlock(
+            hidden_size=hidden_size,
+            num_heads=num_attention_heads,
+            dropout=sab_dropout,
+        )
+        self.type_scorers = nn.ModuleList(
+            ChoiceHead(
+                hidden_size=hidden_size,
+                mlp_hidden_size=mlp_hidden_size,
+                dropout=head_dropout,
+                mask_value=mask_value,
+            )
+            for _ in range(NUM_QUESTION_TYPES)
+        )
+
+    def _score_options(
+        self,
+        option_vectors: Tensor,
+        op_mask: Tensor,
+        question_type_ids: Tensor,
+    ) -> Tensor:
+        """候補を比べてから全型の MLP を適用し、サンプルの型の結果を選ぶ。
+
+        処理の流れは次のとおり。
+
+        1. 共有の SAB で候補を比べる。
+        2. 全ての型の MLP でロジットを計算し、`[batch_size, NUM_QUESTION_TYPES, num_options]` に積む。
+        3. `torch.gather` で、サンプルの型の行を選ぶ。範囲外の型の番号はここでエラーになる。
+
+        Args:
+            option_vectors (Tensor): FP32 の候補表現 `[batch_size, num_options, hidden_size]`。
+            op_mask (Tensor): 有効候補のマスク `[batch_size, num_options]`。
+            question_type_ids (Tensor): 質問ごとの型の番号 `[batch_size]`。
+
+        Returns:
+            Tensor: 候補ごとのロジット `[batch_size, num_options]`。
+        """
+        mixed = self.sab(option_vectors, op_mask=op_mask)
+        logits_by_type = torch.stack(
+            [scorer(mixed, op_mask=op_mask) for scorer in self.type_scorers], dim=1
+        )
+        num_options = logits_by_type.shape[2]
+        type_index = question_type_ids.view(-1, 1, 1).expand(-1, 1, num_options)
+        # `squeeze(1)` は、大きさ 1 が静的に分からない次元のため、ONNX で条件分岐 (`If`) になる。添字で取り出す。
+        return torch.gather(logits_by_type, dim=1, index=type_index)[:, 0]
 
 
 class CoralOrdinalHead(nn.Module):

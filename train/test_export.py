@@ -4,6 +4,7 @@
 数値パリティ (誤差 < 1e-5) を網羅的に検証する。
 """
 
+import hashlib
 import json
 from pathlib import Path
 from typing import cast
@@ -309,6 +310,7 @@ def test_artifact_bundle_creation(
 
     検証項目:
     - model.onnx, tokenizer.json, tokenizer_config.json, config.json, calibration.json, export_metadata.json が存在すること。
+    - calibration.json に契約の版と、配置した model.onnx の SHA-256 が記録されていること。
     - export_metadata.json に環境情報および検証サマリーが正しく記録されていること。
     """
     model, tokenizer = lightweight_model_and_tokenizer
@@ -343,6 +345,15 @@ def test_artifact_bundle_creation(
     for fname in expected_files:
         target_file = bundle_dir / fname
         assert target_file.exists(), f"ファイルが存在しません: {fname}。"
+
+    calibration = json.loads(
+        (bundle_dir / "calibration.json").read_text(encoding="utf-8")
+    )
+    assert calibration["contract_version"] == "2.0"
+    assert (
+        calibration["model_sha256"]
+        == hashlib.sha256((bundle_dir / "model.onnx").read_bytes()).hexdigest()
+    )
 
     metadata_path = bundle_dir / "export_metadata.json"
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))

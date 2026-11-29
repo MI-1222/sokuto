@@ -6,6 +6,7 @@ ONNX モデル、トークナイザー、モデル設定、温度較正設定、
 """
 
 import datetime
+import hashlib
 import json
 import logging
 import platform
@@ -19,7 +20,7 @@ import onnxruntime
 import torch
 from transformers import PreTrainedModel, PreTrainedTokenizerFast
 
-from contract import CalibrationConfig
+from contract import METADATA_KEY_CONTRACT_VERSION, CalibrationConfig
 from export.validator import ValidationResult
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,61 @@ def get_git_info() -> tuple[str, bool]:
         return "unknown", False
 
 
+def write_bundle_calibration(
+    source_path: Path | str | None,
+    model_path: Path | str,
+    dest_path: Path | str,
+) -> None:
+    """対応するモデルの情報を記録した `calibration.json` を書き出す。
+
+    `model_sha256` にはモデルファイルの SHA-256 を記録し、
+    `contract_version` にはモデルのメタデータにある契約の版を記録する。
+    入力に残る値は置き換え、版を持たないモデルでは `contract_version` を出力しない。
+    ほかの項目は変えない。
+
+    Args:
+        source_path (Path | str | None): 元にする `calibration.json`。None は既定の設定。
+        model_path (Path | str): 較正設定と組にする ONNX モデル。
+        dest_path (Path | str): 出力先。`source_path` と同じでもよい。
+
+    Raises:
+        FileNotFoundError: `source_path` か `model_path` が存在しない場合。
+        ValueError: `source_path` の内容が JSON のオブジェクトでない場合。
+    """
+    data: Any
+    if source_path is None:
+        data = CalibrationConfig().to_dict()
+    else:
+        with open(source_path, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"calibration.json は JSON のオブジェクトである必要があります: {source_path}。"
+            )
+
+    with open(model_path, "rb") as f:
+        model_sha256 = hashlib.file_digest(f, "sha256").hexdigest()
+    model = onnx.load(model_path, load_external_data=False)
+    contract_version = next(
+        (
+            prop.value
+            for prop in model.metadata_props
+            if prop.key == METADATA_KEY_CONTRACT_VERSION
+        ),
+        None,
+    )
+
+    # 別のモデルの値が残らないよう、いったん取り除いてから記録する。
+    data.pop("contract_version", None)
+    data.pop("model_sha256", None)
+    if contract_version is not None:
+        data["contract_version"] = contract_version
+    data["model_sha256"] = model_sha256
+
+    with open(dest_path, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
 def create_artifact_bundle(
     output_dir: Path | str,
     onnx_path: Path | str,
@@ -66,7 +122,8 @@ def create_artifact_bundle(
     2. `model.onnx` を指定ディレクトリに配置する。
     3. トークナイザー設定 (`tokenizer.json`, `tokenizer_config.json` 等) を出力する。
     4. バックボーンの `config.json` を出力する。
-    5. `calibration.json` を配置する (未指定時はデフォルト設定を生成)。
+    5. 配置したモデルの契約の版と SHA-256 を記録して、
+       `calibration.json` を配置する (未指定時はデフォルト設定を生成)。
     6. 環境情報と検証結果を記録した `export_metadata.json` を保存する。
 
     Args:
@@ -101,12 +158,13 @@ def create_artifact_bundle(
 
     # 4. calibration.json の配置
     target_calib = dest_dir / "calibration.json"
+    source_calib: Path | None = None
     if calibration_path is not None and Path(calibration_path).exists():
-        shutil.copy2(calibration_path, target_calib)
-        logger.info("既存の calibration.json をコピーしました: %s", calibration_path)
+        source_calib = Path(calibration_path)
+    write_bundle_calibration(source_calib, target_onnx, target_calib)
+    if source_calib is not None:
+        logger.info("既存の calibration.json を配置しました: %s", source_calib)
     else:
-        default_config = CalibrationConfig()
-        default_config.save(target_calib)
         logger.info(
             "デフォルトの calibration.json を生成・配置しました: %s", target_calib
         )

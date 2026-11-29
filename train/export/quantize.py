@@ -35,6 +35,7 @@ from contract import (
     TENSOR_QUESTION_TYPE,
 )
 from data.schema import QuestionType
+from export.bundle import write_bundle_calibration
 from models.decision_head import NUM_QUESTION_TYPES, QUESTION_TYPE_IDS
 
 logger = logging.getLogger(__name__)
@@ -556,7 +557,6 @@ def create_quantized_bundle(
         "tokenizer.json",
         "tokenizer_config.json",
         "special_tokens_map.json",
-        "calibration.json",
         "config.json",
     ]:
         src_file = src_dir / filename
@@ -564,6 +564,12 @@ def create_quantized_bundle(
             dest_file = out_dir / filename
             shutil.copy2(src_file, dest_file)
             logger.info("ファイルを複製しました: %s -> %s", src_file.name, dest_file)
+
+    # 量子化でモデルが変わるため、較正設定は複製せず、量子化後のモデルの情報を記録し直す。
+    src_calib = src_dir / "calibration.json"
+    if src_calib.exists():
+        write_bundle_calibration(src_calib, out_model, out_dir / "calibration.json")
+        logger.info("量子化後のモデルの情報を calibration.json に記録しました。")
 
     # 3. パリティ検証
     if verify:

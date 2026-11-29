@@ -227,6 +227,18 @@ pub struct CalibrationConfig {
     /// ゲーティング判定用閾値設定。
     #[serde(default)]
     pub gating_thresholds: GatingThresholds,
+
+    /// 対応するモデルの契約の版(例: "2.0")。
+    ///
+    /// 版を持たないモデルや、版を記録していないファイルでは `None`。読み込み時の照合は行わない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_version: Option<String>,
+
+    /// 対応する `model.onnx` の SHA-256 (小文字の 16 進表記)。
+    ///
+    /// 記録していないファイルでは `None`。読み込み時の照合は行わない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_sha256: Option<String>,
 }
 
 fn default_temperature() -> f64 {
@@ -240,6 +252,8 @@ impl Default for CalibrationConfig {
             default_temperature: 1.0,
             temperature_map: TemperatureMap::default(),
             gating_thresholds: GatingThresholds::default(),
+            contract_version: None,
+            model_sha256: None,
         }
     }
 }
@@ -252,6 +266,8 @@ impl CalibrationConfig {
             default_temperature: 1.0,
             temperature_map,
             gating_thresholds: GatingThresholds::default(),
+            contract_version: None,
+            model_sha256: None,
         }
     }
 
@@ -609,6 +625,45 @@ mod tests {
                 matches!(err, CoreError::InvalidCalibrationConfig { .. })
                     || matches!(err, CoreError::SerializationError { .. })
             );
+        }
+    }
+
+    #[test]
+    fn test_model_info_round_trip() {
+        let json = r#"{
+            "version": "1.0",
+            "temperature_map": {},
+            "contract_version": "2.0",
+            "model_sha256": "0123456789abcdef"
+        }"#;
+        let config =
+            CalibrationConfig::from_json_str(json).expect("版を含む設定の読み込みに成功。");
+        assert_eq!(config.contract_version.as_deref(), Some("2.0"));
+        assert_eq!(config.model_sha256.as_deref(), Some("0123456789abcdef"));
+
+        let written = config.to_json_string().expect("JSON への変換に成功。");
+        let reloaded = CalibrationConfig::from_json_str(&written).expect("再読み込みに成功。");
+        assert_eq!(reloaded, config);
+    }
+
+    #[test]
+    fn test_model_info_is_optional() {
+        // 版と SHA-256 の欠落と `null` は、どちらも未記録として扱う。
+        let cases = [
+            ("欠落", r#"{"version":"1.0","temperature_map":{}}"#),
+            (
+                "null",
+                r#"{"version":"1.0","temperature_map":{},"contract_version":null,"model_sha256":null}"#,
+            ),
+        ];
+        for (name, json) in cases {
+            let config = CalibrationConfig::from_json_str(json).expect("読み込みに成功。");
+            assert_eq!(config.contract_version, None, "{name}");
+            assert_eq!(config.model_sha256, None, "{name}");
+
+            let written = config.to_json_string().expect("JSON への変換に成功。");
+            assert!(!written.contains("contract_version"), "{name}: {written}");
+            assert!(!written.contains("model_sha256"), "{name}: {written}");
         }
     }
 

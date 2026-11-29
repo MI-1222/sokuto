@@ -4,6 +4,7 @@
 動的軸の保持、および成果物バンドル・メタデータの整合性を網羅的に検証する。
 """
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -387,7 +388,15 @@ def test_create_quantized_bundle_generation(
     )
     tokenizer.save_pretrained(src_dir)
 
-    calib_data = {"temperature_scale": 1.0, "threshold": 0.5}
+    # 量子化前のモデルの SHA-256 が記録された状態から始める。
+    calib_data = {
+        "temperature_scale": 1.0,
+        "threshold": 0.5,
+        "contract_version": "2.0",
+        "model_sha256": hashlib.sha256(
+            (src_dir / "model.onnx").read_bytes()
+        ).hexdigest(),
+    }
     with open(src_dir / "calibration.json", "w", encoding="utf-8") as f:
         json.dump(calib_data, f)
 
@@ -405,6 +414,15 @@ def test_create_quantized_bundle_generation(
     assert (out_bundle_dir / "tokenizer.json").exists()
     assert (out_bundle_dir / "calibration.json").exists()
     assert (out_bundle_dir / "quantize_metadata.json").exists()
+
+    quantized_sha256 = hashlib.sha256(
+        (out_bundle_dir / "model.onnx").read_bytes()
+    ).hexdigest()
+    assert quantized_sha256 != calib_data["model_sha256"]
+    with open(out_bundle_dir / "calibration.json", encoding="utf-8") as f:
+        assert json.load(f) == {**calib_data, "model_sha256": quantized_sha256}
+    with open(src_dir / "calibration.json", encoding="utf-8") as f:
+        assert json.load(f) == calib_data
 
     with open(out_bundle_dir / "quantize_metadata.json", encoding="utf-8") as f:
         metadata = json.load(f)

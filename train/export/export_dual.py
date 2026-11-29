@@ -52,6 +52,7 @@ def export_dual_models(
     1. 両モデルを評価モード (`eval()`) に設定し勾配追跡を無効化する。
     2. バックボーンのアテンション実装を `eager` に設定して未サポートカーネルを回避する。
     3. `state_encoder.onnx` 用のダミー入力を生成し、エクスポートおよびトポロジー検証を実行する。
+       エクスポートは、2 つのグラフとも TorchScript 方式 (`dynamo=False`) で行う。
     4. `query_evaluator.onnx` 用のダミー入力を生成し、エクスポートおよびトポロジー検証を実行する。
     5. `verify_parity=True` の場合、ONNX Runtime で推論を実行し、Eager 実行との絶対誤差が `atol` 以下であることを確認する。
 
@@ -112,6 +113,8 @@ def export_dual_models(
         opset_version,
     )
 
+    # 単一モデルのエクスポート (`export_onnx_model`) と方式をそろえ、2 つのグラフとも
+    # TorchScript 方式 (`dynamo=False`) に固定する。
     torch.onnx.export(
         state_encoder,
         (dummy_state_input_ids, dummy_state_attention_mask),

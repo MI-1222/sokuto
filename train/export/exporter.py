@@ -45,7 +45,7 @@ def export_onnx_model(
     1. モデルを推論評価モード (`model.eval()`) に設定し、勾配計算を無効化する。
     2. バックボーンの未サポートカーネルを回避するため、アテンション実装を `eager` に設定する。
     3. 契約仕様に合致する `int64` 型のダミー入力テンソルを生成する。
-    4. `torch.onnx.export` を呼び出し、動的軸をバッチ・系列長・候補数に分離してエクスポートする。
+    4. `torch.onnx.export` を TorchScript 方式 (`dynamo=False`) で呼び出し、動的軸をバッチ・系列長・候補数に分離してエクスポートする。
     5. `onnx.checker` および `onnx.shape_inference` で静的トポロジーおよび次元伝播を検証する。
     6. 契約の版を `metadata_props` に記録して保存する。
 
@@ -120,7 +120,10 @@ def export_onnx_model(
     logger.info("入力テンソル名: %s, 出力テンソル名: %s", input_names, output_names)
     logger.info("動的軸定義: %s", dynamic_axes)
 
-    # 4. torch.onnx.export の実行 (dynamo=False による決定論的トレーシング)
+    # 4. torch.onnx.export の実行。
+    # TorchScript 方式 (`dynamo=False`) に固定する。`dynamo=True` はノード名の付け方が変わるため、
+    # `export/quantize.py` の除外判定が全ての MatMul を除外し、エラーを出さずに量子化されないモデルになる。
+    # 方式を変える場合は、除外判定の作り替えと、量子化によるバッチ間のずれの再測定が必要である。
     torch.onnx.export(
         model,
         dummy_inputs,

@@ -2,7 +2,7 @@
 
 学習・エクスポート済みの FP32 ONNX モデルに対して動的 INT8 量子化 (Dynamic Quantization) を適用し、
 メモリ帯域の削減と推論高速化を実現する。
-決定ヘッド (OptionGatherLayer, out_proj) を FP32 で保護する Selective Quantization を行い、
+決定ヘッド側の演算を FP32 に残す Selective Quantization を行い、
 成果物バンドルとしての完全性検証および FP32 モデルとのパリティ検証を実施する。
 """
 
@@ -13,6 +13,7 @@ import logging
 import os
 import shutil
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,32 @@ from models.decision_head import NUM_QUESTION_TYPES, QUESTION_TYPE_IDS
 
 logger = logging.getLogger(__name__)
 
+HEAD_INITIALIZER_PREFIX: str = "decision_head."
+"""決定ヘッドの初期化子の名前の接頭辞。`JevDecisionModel` の属性名に対応する。"""
+
+QUANTIZED_OP_TYPES: tuple[str, ...] = ("MatMul", "Gemm")
+"""INT8 化の対象とする演算の種類。"""
+
+SHAPE_ONLY_OP_TYPES: tuple[str, ...] = ("Shape", "Size")
+"""入力の値を読まず、形だけを出力する演算の種類。"""
+
+
+@dataclass
+class QuantizedModel:
+    """量子化したモデルと、ノードごとの扱い。
+
+    ノード名は、どちらも量子化前のグラフの名前で、昇順に並ぶ。
+
+    Attributes:
+        output_path (Path): 出力 INT8 ONNX ファイルパス。
+        excluded_nodes (list[str]): 量子化から除外したノード (対象外の種類の演算を含む)。
+        quantized_nodes (list[str]): INT8 の演算に置き換わったノード。
+    """
+
+    output_path: Path
+    excluded_nodes: list[str]
+    quantized_nodes: list[str]
+
 
 @dataclass
 class QuantizeResult:
@@ -56,6 +83,8 @@ class QuantizeResult:
         top1_agreement_rate (float): FP32 と INT8 の Top-1 決定一致率。
         max_abs_error (float): ロジットの最大絶対誤差。
         mean_abs_error (float): ロジットの平均絶対誤差。
+        excluded_nodes (list[str]): 量子化から除外したノードの名前。
+        quantized_nodes (list[str]): INT8 の演算に置き換わったノードの名前。
     """
 
     input_model_path: Path
@@ -68,6 +97,8 @@ class QuantizeResult:
     top1_agreement_rate: float
     max_abs_error: float
     mean_abs_error: float
+    excluded_nodes: list[str]
+    quantized_nodes: list[str]
 
     def to_dict(self) -> dict[str, Any]:
         """辞書形式に変換する。
@@ -86,116 +117,172 @@ class QuantizeResult:
             "top1_agreement_rate": self.top1_agreement_rate,
             "max_abs_error": self.max_abs_error,
             "mean_abs_error": self.mean_abs_error,
+            "excluded_nodes": self.excluded_nodes,
+            "quantized_nodes": self.quantized_nodes,
         }
 
 
-def is_backbone_node(node_name: str) -> bool:
-    """ノード名がエンコーダバックボーンに属しているかどうかを判定する。
+def _map_producers(graph: onnx.GraphProto) -> dict[str, onnx.NodeProto]:
+    """テンソル名から、それを出力するノードを引く辞書を作る。
 
-    ModernBERT 内部の Linear / MatMul 層 (q_proj, k_proj, v_proj, out_proj, W1, W2 等) は
-    INT8 量子化の主対象とするため、誤って除外リストに入らないよう判定する。
+    省略した任意の出力 (空文字の名前) は、テンソルではないため含めない。
 
     Args:
-        node_name (str): 検査対象の ONNX ノード名。
+        graph (onnx.GraphProto): 対象のグラフ。
 
     Returns:
-        bool: バックボーン内部のノードであれば True、そうでなければ False。
+        dict[str, onnx.NodeProto]: テンソル名と生成元のノード。
     """
-    lower_name = node_name.lower()
-    return lower_name.startswith(
-        (
-            "/backbone/",
-            "backbone.",
-            "/model/encoder/",
-            "model.encoder.",
-            "/bert/",
-            "bert.",
-        )
-    )
+    return {out: node for node in graph.node for out in node.output if out}
+
+
+def _collect_upstream(graph: onnx.GraphProto, tensor_name: str) -> set[str]:
+    """テンソルの計算に使われる全ノードの名前を、生成元を逆にたどって集める。
+
+    Args:
+        graph (onnx.GraphProto): 対象のグラフ。ノード名は空でなく、重複しない。
+        tensor_name (str): 起点のテンソル名。
+
+    Returns:
+        set[str]: 上流のノード名。
+    """
+    producers = _map_producers(graph)
+    visited: set[str] = set()
+    pending = [tensor_name]
+    while pending:
+        node = producers.get(pending.pop())
+        if node is None or node.name in visited:
+            continue
+        visited.add(node.name)
+        pending.extend(node.input)
+    return visited
+
+
+def _collect_downstream(graph: onnx.GraphProto, tensor_name: str) -> set[str]:
+    """テンソルの値に直接または間接に依存する全ノードの名前を集める。
+
+    形だけを読む演算 (`SHAPE_ONLY_OP_TYPES`) より先へはたどらない。エクスポートの方式によっては、
+    バックボーンの形状計算がバッチサイズを `op_indices` や `question_type` の形から求めるためである。
+
+    Args:
+        graph (onnx.GraphProto): 対象のグラフ。ノード名は空でなく、重複しない。
+        tensor_name (str): 起点のテンソル名。
+
+    Returns:
+        set[str]: 下流のノード名。
+    """
+    consumers: dict[str, list[onnx.NodeProto]] = {}
+    for node in graph.node:
+        # 省略した任意の入力 (空文字の名前) は、ほかのノードとつながらない。
+        for inp in filter(None, node.input):
+            consumers.setdefault(inp, []).append(node)
+
+    visited: set[str] = set()
+    pending = [tensor_name]
+    while pending:
+        for node in consumers.get(pending.pop(), []):
+            if node.op_type not in SHAPE_ONLY_OP_TYPES and node.name not in visited:
+                visited.add(node.name)
+                pending.extend(node.output)
+    return visited
+
+
+def _find_head_weight_nodes(graph: onnx.GraphProto) -> set[str]:
+    """決定ヘッドの初期化子の名前から分かる、ヘッドのノードを集める。
+
+    TorchScript のエクスポートでは線形層の重みの初期化子は改名され、バイアスの名前だけが残る。
+    このため、バイアスを加算する Add は、値を渡す側の MatMul もヘッドとみなす。
+
+    Args:
+        graph (onnx.GraphProto): 対象のグラフ。
+
+    Returns:
+        set[str]: ヘッドの初期化子を読むノードと、バイアスを加算される MatMul の名前。
+    """
+    head_initializers = {
+        init.name
+        for init in graph.initializer
+        if init.name.startswith(HEAD_INITIALIZER_PREFIX)
+    }
+    producers = _map_producers(graph)
+
+    head_nodes: set[str] = set()
+    for node in graph.node:
+        read = head_initializers.intersection(node.input)
+        if not read:
+            continue
+        head_nodes.add(node.name)
+        if node.op_type == "Add" and any(name.endswith(".bias") for name in read):
+            head_nodes.update(
+                producers[inp].name
+                for inp in node.input
+                if inp in producers and producers[inp].op_type == "MatMul"
+            )
+    return head_nodes
 
 
 def find_nodes_to_exclude(model_proto: onnx.ModelProto) -> list[str]:
-    """デシジョンヘッドおよび Gather 演算など、量子化から除外すべきノード名を収集する。
+    """量子化から除外するノード (決定ヘッド側の演算) を、グラフの接続から決める。
 
-    ModernBERT の Transformer エンコーダ層の MatMul を INT8 化する一方、
-    候補マーカーを抽出する Gather 層や、最終ロジットを出力する MLP 射影層 (out_proj)、
-    型の FiLM 変調、Set Attention Block (SAB) を FP32 のまま保護することで、
-    ロジットスケールおよび較正温度の歪みを防ぐ。
+    `logits` の計算に使われるノードのうち、次のいずれかを満たすものを除外する。
+    ノード名は、エクスポートの方式で付け方が変わるため、判定に使わない。
 
-    内部ロジック:
-    1. 出力テンソル `logits` からの有向グラフ逆トラバースにより、デシジョンヘッドを構成する全ノードを同定する。
-    2. バックボーン以外のノードに対するスコープ名マッチング (head, gather, sab 等) を併用する。
-    3. バックボーン内部の演算ノードは除外対象から厳格に保護する。
+    1. `op_indices` か `question_type` の値に依存する (バックボーンはこの 2 つの値を読まない)。
+    2. 名前が `decision_head.` で始まる初期化子を読む。
+    3. 2 のバイアスを加算する Add に、値を渡す MatMul である。
+
+    候補の抽出 (Gather)、型の FiLM、Set Attention Block、スカラー MLP は 1 に当たる。
+    `question_type` の入力を持たない旧契約のグラフにも、同じ規則を使う。
 
     Args:
         model_proto (onnx.ModelProto): 対象 ONNX モデルプロトコルバッファ。
 
     Returns:
-        list[str]: 量子化から除外するノード名一覧。
+        list[str]: 量子化から除外するノード名の一覧 (昇順)。
+
+    Raises:
+        ValueError: ノード名が空か重複する場合、入力 `op_indices` か出力 `logits` が無い場合、
+            または `logits` が `op_indices` に依存しない場合。
     """
-    excluded_names: set[str] = set()
+    graph = model_proto.graph
 
-    # 1. テンソル -> 生成元ノードの逆引きマップを構築
-    producer_map: dict[str, onnx.NodeProto] = {}
-    for node in model_proto.graph.node:
-        for out_name in node.output:
-            producer_map[out_name] = node
+    # 除外は名前で指定するため、名前でノードを区別できないグラフは扱えない。
+    names = [node.name for node in graph.node]
+    if not all(names):
+        raise ValueError(
+            "名前の無いノードがあるため、量子化から除外するノードを指定できません。"
+        )
+    duplicated = sorted(name for name, count in Counter(names).items() if count > 1)
+    if duplicated:
+        raise ValueError(
+            f"ノードの名前が重複するため、量子化から除外するノードを指定できません: {duplicated}。"
+        )
 
-    # 2. 出力テンソル logits からの上流依存ノード探索 (逆トラバース)
-    visited_tensors: set[str] = set()
-    queue: list[str] = []
+    input_names = [inp.name for inp in graph.input]
+    if TENSOR_OP_INDICES not in input_names:
+        raise ValueError(
+            f"グラフの入力に '{TENSOR_OP_INDICES}' がありません: {input_names}。"
+        )
+    output_names = [out.name for out in graph.output]
+    if TENSOR_LOGITS not in output_names:
+        raise ValueError(
+            f"グラフの出力に '{TENSOR_LOGITS}' がありません: {output_names}。"
+        )
 
-    for out in model_proto.graph.output:
-        if out.name == TENSOR_LOGITS:
-            queue.append(out.name)
-            visited_tensors.add(out.name)
+    contributing = _collect_upstream(graph, TENSOR_LOGITS)
+    candidate_dependent = _collect_downstream(graph, TENSOR_OP_INDICES)
+    # 依存が無いグラフを通すと、ヘッドが 1 つも除外されないまま量子化される。
+    if not contributing & candidate_dependent:
+        raise ValueError(
+            f"出力 '{TENSOR_LOGITS}' が入力 '{TENSOR_OP_INDICES}' に依存しません。"
+        )
 
-    while queue:
-        tensor_name = queue.pop(0)
-        producer_node = producer_map.get(tensor_name)
-        if producer_node is None:
-            continue
-
-        # バックボーン境界に到達した場合はそれ以上遡らない
-        if is_backbone_node(producer_node.name):
-            continue
-
-        if producer_node.name not in excluded_names:
-            excluded_names.add(producer_node.name)
-            for inp_name in producer_node.input:
-                if inp_name not in visited_tensors:
-                    visited_tensors.add(inp_name)
-                    queue.append(inp_name)
-
-    # 3. スコープ名パターンマッチングおよび Gather 演算子の保護
-    head_keywords = [
-        "head",
-        "gather",
-        "decision",
-        "choice",
-        "score",
-        "noul",
-        "sab",
-        "out_proj",
-    ]
-
-    for node in model_proto.graph.node:
-        node_name = node.name
-        # バックボーン内部ノードは除外しない
-        if is_backbone_node(node_name):
-            continue
-
-        lower_name = node_name.lower()
-        if any(kw in lower_name for kw in head_keywords):
-            excluded_names.add(node_name)
-
-        if "Gather" in node.op_type:
-            excluded_names.add(node_name)
-
-        if any(out == TENSOR_LOGITS for out in node.output):
-            excluded_names.add(node_name)
-
-    return sorted(excluded_names)
+    head_nodes = (
+        candidate_dependent
+        | _collect_downstream(graph, TENSOR_QUESTION_TYPE)
+        | _find_head_weight_nodes(graph)
+    )
+    return sorted(head_nodes & contributing)
 
 
 def quantize_onnx_model(
@@ -203,11 +290,11 @@ def quantize_onnx_model(
     output_model_path: Path | str,
     per_channel: bool = True,
     reduce_range: bool = False,
-) -> Path:
+) -> QuantizedModel:
     """ONNX モデルに対してハイブリッド動的 INT8 量子化を実行する。
 
-    バックボーンの Linear/MatMul 層のみを INT8 化し、デシジョンヘッドおよび
-    Gather 層は FP32 を厳格に保持する。動的軸の完全性検証も併せて実施する。
+    重みが定数の MatMul と Gemm を INT8 化し、`find_nodes_to_exclude` が選ぶ
+    決定ヘッド側のノードは FP32 に残す。出力名と入力の次元数の検証も併せて実施する。
 
     Args:
         input_model_path (Path | str): 入力 FP32 ONNX ファイルパス。
@@ -216,11 +303,12 @@ def quantize_onnx_model(
         reduce_range (bool): 7bit への範囲縮小フラグ (デフォルト: False)。
 
     Returns:
-        Path: 生成された量子化モデルのファイルパス。
+        QuantizedModel: 生成したファイルのパスと、除外したノード、量子化したノードの一覧。
 
     Raises:
         FileNotFoundError: 入力ファイルが存在しない場合。
-        ValueError: 出力テンソル契約または動的軸定義が満たされない場合。
+        ValueError: 除外するノードを決められない場合、
+            または出力テンソル契約か入力の次元数が満たされない場合。
     """
     input_path = Path(input_model_path).resolve()
     output_path = Path(output_model_path).resolve()
@@ -233,19 +321,23 @@ def quantize_onnx_model(
     logger.info("ONNX モデルを読み込み、除外対象ノードを特定中: %s...", input_path)
     model_proto = onnx.load(str(input_path))
     nodes_to_exclude = find_nodes_to_exclude(model_proto)
-    logger.info(
-        "量子化除外ノード数 (デシジョンヘッド・Gather等): %d", len(nodes_to_exclude)
-    )
+    logger.info("量子化から除外するノード数: %d", len(nodes_to_exclude))
+    # ORT の動的量子化は、Gemm を `{名前}_MatMul` の MatMul に置き換えてから除外を判定する。
+    gemm_aliases = [
+        f"{node.name}_MatMul"
+        for node in model_proto.graph.node
+        if node.op_type == "Gemm" and node.name in nodes_to_exclude
+    ]
 
     logger.info("動的 INT8 量子化を実行中 (per_channel=%s)...", per_channel)
     quantize_dynamic(
         model_input=str(input_path),
         model_output=str(output_path),
-        op_types_to_quantize=["MatMul", "Gemm"],
+        op_types_to_quantize=list(QUANTIZED_OP_TYPES),
         per_channel=per_channel,
         reduce_range=reduce_range,
         weight_type=QuantType.QInt8,
-        nodes_to_exclude=nodes_to_exclude,
+        nodes_to_exclude=nodes_to_exclude + gemm_aliases,
     )
 
     # 出力モデルの構造および整合性検証
@@ -268,8 +360,28 @@ def quantize_onnx_model(
                     f"入力テンソル '{inp.name}' の次元数が不正です (期待値: 2, 実際: {len(dims)})。"
                 )
 
+    # 量子化した結果は、出力のグラフにある `MatMulInteger` の名前から、元のノードに対応付ける。
+    # 接尾辞は演算ごとに分ける。分けないと、MatMul `x` の判定が MatMul `x_MatMul` の結果と一致する。
+    integer_nodes = {
+        node.name
+        for node in quantized_proto.graph.node
+        if node.op_type == "MatMulInteger"
+    }
+    integer_suffixes = {"MatMul": "_quant", "Gemm": "_MatMul_quant"}
+    quantized_nodes = sorted(
+        node.name
+        for node in model_proto.graph.node
+        if node.op_type in integer_suffixes
+        and f"{node.name}{integer_suffixes[node.op_type]}" in integer_nodes
+    )
+    logger.info("INT8 化したノード数: %d", len(quantized_nodes))
+
     logger.info("動的 INT8 量子化が完了しました: %s", output_path)
-    return output_path
+    return QuantizedModel(
+        output_path=output_path,
+        excluded_nodes=nodes_to_exclude,
+        quantized_nodes=quantized_nodes,
+    )
 
 
 REPRESENTATIVE_SAMPLES: list[tuple[str, list[str]]] = [
@@ -543,7 +655,7 @@ def create_quantized_bundle(
     original_size = os.path.getsize(src_model)
 
     # 1. 量子化の実行
-    quantize_onnx_model(
+    quantized = quantize_onnx_model(
         input_model_path=src_model,
         output_model_path=out_model,
         per_channel=per_channel,
@@ -592,6 +704,8 @@ def create_quantized_bundle(
         top1_agreement_rate=agreement,
         max_abs_error=max_err,
         mean_abs_error=mean_err,
+        excluded_nodes=quantized.excluded_nodes,
+        quantized_nodes=quantized.quantized_nodes,
     )
 
     # 4. メタデータの保存

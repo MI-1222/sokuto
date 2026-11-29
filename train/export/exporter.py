@@ -160,9 +160,9 @@ def export_onnx_model(
     logger.info("動的軸定義: %s", dynamic_axes)
 
     # 4. torch.onnx.export の実行。
-    # TorchScript 方式 (`dynamo=False`) に固定する。`dynamo=True` はノード名の付け方が変わるため、
-    # `export/quantize.py` の除外判定が全ての MatMul を除外し、エラーを出さずに量子化されないモデルになる。
-    # 方式を変える場合は、除外判定の作り替えと、量子化によるバッチ間のずれの再測定が必要である。
+    # TorchScript 方式 (`dynamo=False`) に固定する。量子化の方式は、この方式のグラフで測った
+    # バッチ間のずれをもとに決めている。方式を変える場合は、ずれの再測定、Rust での読み込みと
+    # 分離構成のエクスポートの確認、依存パッケージ `onnxscript` の追加が必要である。
     torch.onnx.export(
         model,
         dummy_inputs,

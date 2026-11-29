@@ -152,11 +152,7 @@ impl InferenceEngine {
         }
 
         // 必須出力テンソル契約の検証
-        if !output_names.iter().any(|name| name == TENSOR_LOGITS) {
-            return Err(RuntimeError::ModelContractViolation(format!(
-                "モデルに必須出力テンソル '{TENSOR_LOGITS}' が存在しません: 検出={output_names:?}。"
-            )));
-        }
+        ensure_logits_output(&output_names)?;
 
         let contract_version = check_contract_version(&first_session, allow_contract_v1)?;
 
@@ -687,6 +683,26 @@ impl InferenceEngine {
         let logits = self.forward_question(&tokenized)?;
         evaluate_and_gate_answer(question, &logits, Some(state), None, None, calib_config)
     }
+}
+
+/// モデルの出力テンソル名に、必須の [`TENSOR_LOGITS`] があることを確かめる。
+///
+/// ほかの名前の出力は任意のため、あってもエラーにしない。
+///
+/// # Errors
+/// [`TENSOR_LOGITS`] が無い場合は [`RuntimeError::ModelContractViolation`]。
+pub(crate) fn ensure_logits_output<S: AsRef<str> + std::fmt::Debug>(
+    output_names: &[S],
+) -> Result<()> {
+    if output_names
+        .iter()
+        .any(|name| name.as_ref() == TENSOR_LOGITS)
+    {
+        return Ok(());
+    }
+    Err(RuntimeError::ModelContractViolation(format!(
+        "モデルに必須出力テンソル '{TENSOR_LOGITS}' が存在しません: 検出={output_names:?}。"
+    )))
 }
 
 /// セッションの入力テンソル名とメタデータから契約の版を判定し、読み込みの可否を確かめる。

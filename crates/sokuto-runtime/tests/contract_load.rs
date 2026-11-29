@@ -1,14 +1,14 @@
 //! # モデル読み込み時の契約判定テスト
 //!
-//! 入力テンソル名と `metadata_props` だけを変えた最小の ONNX モデルをテスト内で組み立て、
-//! 推論エンジンの読み込みが契約の版を判定することを検証する。実モデルは使わない。
+//! 入出力テンソル名と `metadata_props` だけを変えた最小の ONNX モデルをテスト内で組み立て、
+//! 推論エンジンの読み込みが契約の版と出力を確かめることを検証する。実モデルは使わない。
 
 #[path = "support/minimal_onnx.rs"]
 mod minimal_onnx;
 
 use std::sync::Arc;
 
-use minimal_onnx::{build_model, build_model_with_raw_version};
+use minimal_onnx::{build_model, build_model_with_outputs, build_model_with_raw_version};
 use ort::value::Value;
 
 use sokuto_core::contract::model_spec::{
@@ -43,6 +43,28 @@ fn core_error<T>(result: Result<T, RuntimeError>) -> CoreError {
         Err(RuntimeError::Core(err)) => err,
         Err(other) => panic!("契約以外のエラーで失敗: {other}"),
     }
+}
+
+/// `logits` が無いことを理由に読み込みを拒否したかを確かめる。
+fn assert_logits_rejected<T>(result: Result<T, RuntimeError>) {
+    match result {
+        Err(RuntimeError::ModelContractViolation(message)) => {
+            assert!(
+                message.contains("必須出力テンソル 'logits'"),
+                "拒否の理由の記載に失敗: {message}"
+            );
+        }
+        Err(other) => panic!("出力の不足以外のエラーで失敗: {other}"),
+        Ok(_) => panic!("読み込みの拒否に失敗。"),
+    }
+}
+
+/// 長さ 2、次元 4 のゼロ埋めした State 特徴量を作る。
+fn dummy_state_features() -> CachedStateFeatures {
+    let hidden = Value::from_array(([1usize, 2, 4], vec![0.0f32; 8]))
+        .expect("State 特徴量の作成に成功すること。");
+    CachedStateFeatures::new_raw(1u64, vec![1, 2, 4], hidden.into_dyn(), 32, Vec::new())
+        .expect("キャッシュエントリの作成に成功すること。")
 }
 
 /// CPU だけを使うセッション設定を、互換フラグを指定して作る。
@@ -264,11 +286,7 @@ fn test_dual_engine_runs_v1_query_without_question_type() {
         true,
     )
     .expect("互換フラグでの読み込みに成功すること。");
-    let hidden = Value::from_array(([1usize, 2, 4], vec![0.0f32; 8]))
-        .expect("State 特徴量の作成に成功すること。");
-    let state =
-        CachedStateFeatures::new_raw(1u64, vec![1, 2, 4], hidden.into_dyn(), 32, Vec::new())
-            .expect("キャッシュエントリの作成に成功すること。");
+    let state = dummy_state_features();
 
     let dims = ModelInputDimensions::new(1, 4, 2).unwrap();
     let logits = engine
@@ -302,4 +320,129 @@ fn test_dual_engine_checks_contract_when_loading_from_files() {
     assert!(load(true).is_ok());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 必須の `logits` を持たないモデルは、ほかの出力があっても読み込まない。
+#[test]
+fn test_engine_rejects_model_without_logits_output() {
+    for (inputs, declared) in [(&V1_INPUTS[..], None), (&V2_INPUTS[..], Some(&b"2.1"[..]))] {
+        let model = build_model_with_outputs(inputs, declared, &[("ood_logit", "op_indices")]);
+
+        assert_logits_rejected(InferenceEngine::from_bytes(&model, config(true)));
+    }
+}
+
+/// 任意の出力を持つ版 2.1 のモデルは、ランタイムが知らない出力名を含んでも読み込む。
+#[test]
+fn test_engine_loads_v2_model_with_auxiliary_outputs() {
+    let model = build_model_with_outputs(
+        &V2_INPUTS,
+        Some(b"2.1"),
+        &[
+            ("ood_logit", "op_indices"),
+            ("logits", "op_indices"),
+            ("unknown_output", "input_ids"),
+        ],
+    );
+
+    for allow in [false, true] {
+        let engine = InferenceEngine::from_bytes(&model, config(allow))
+            .expect("任意の出力を持つモデルの読み込みに成功すること。");
+        assert_eq!(engine.contract_version(), ContractVersion::V2);
+        assert_eq!(
+            engine.output_names(),
+            ["ood_logit", "logits", "unknown_output"]
+        );
+    }
+}
+
+/// 版 2.x の推論は `question_type` を渡すまで実行できないため、出力の取り出しは旧構成で確かめる。
+#[test]
+fn test_engine_reads_logits_by_name_when_auxiliary_output_precedes() {
+    let model = build_model_with_outputs(
+        &V1_INPUTS,
+        None,
+        &[("ood_logit", "input_ids"), ("logits", "op_indices")],
+    );
+    let engine = InferenceEngine::from_bytes(&model, config(true))
+        .expect("任意の出力を持つモデルの読み込みに成功すること。");
+
+    let dims = ModelInputDimensions::new(1, 4, 2).unwrap();
+    let logits = engine
+        .forward_raw(&[5, 6, 7, 8], &[1, 1, 1, 1], &[1, 3], dims)
+        .expect("推論に成功すること。");
+    assert_eq!(logits, vec![vec![1.0, 3.0]]);
+}
+
+/// 分離構成も、質問側のモデルに `logits` が無ければ読み込みの時点で拒否する。
+#[test]
+fn test_dual_engine_rejects_query_model_without_logits_output() {
+    let state_model = build_model(&V1_INPUTS, None);
+    let query_model = build_model_with_outputs(&QUERY_INPUTS, None, &[("ood_logit", "op_indices")]);
+
+    assert_logits_rejected(load_dual(&state_model, &query_model, true));
+
+    let dir = std::env::temp_dir().join(format!(
+        "sokuto_dual_output_contract_test_{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("一時ディレクトリの作成に成功すること。");
+    let state_path = dir.join("state_encoder.onnx");
+    let query_path = dir.join("query_evaluator.onnx");
+    std::fs::write(&state_path, &state_model).expect("モデルの書き込みに成功すること。");
+    std::fs::write(&query_path, &query_model).expect("モデルの書き込みに成功すること。");
+    let cache = Arc::new(StateCacheManager::new(
+        1024 * 1024,
+        60,
+        CacheCompressionMode::None,
+    ));
+
+    assert_logits_rejected(DualSessionEngine::new(
+        &state_path,
+        &query_path,
+        config(true),
+        cache,
+    ));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 分離構成の版 2.1 の質問側モデルは、任意の出力があれば読み込み、`logits` が無ければ拒否する。
+#[test]
+fn test_dual_engine_checks_outputs_of_v2_query_model() {
+    let state_model = build_model(&V1_INPUTS, None);
+    let mut query_inputs = QUERY_INPUTS.to_vec();
+    query_inputs.push("question_type");
+    let with_auxiliary = build_model_with_outputs(
+        &query_inputs,
+        Some(b"2.1"),
+        &[("ood_logit", "op_indices"), ("logits", "op_indices")],
+    );
+    let without_logits =
+        build_model_with_outputs(&query_inputs, Some(b"2.1"), &[("ood_logit", "op_indices")]);
+
+    for allow in [false, true] {
+        if let Err(err) = load_dual(&state_model, &with_auxiliary, allow) {
+            panic!("任意の出力を持つ版 2.1 のモデルの読み込みに失敗: {err}");
+        }
+        assert_logits_rejected(load_dual(&state_model, &without_logits, allow));
+    }
+}
+
+#[test]
+fn test_dual_engine_reads_logits_by_name_when_auxiliary_output_precedes() {
+    let query_model = build_model_with_outputs(
+        &QUERY_INPUTS,
+        None,
+        &[("ood_logit", "query_ids"), ("logits", "op_indices")],
+    );
+    let engine = load_dual(&build_model(&V1_INPUTS, None), &query_model, true)
+        .expect("任意の出力を持つモデルの読み込みに成功すること。");
+    let state = dummy_state_features();
+
+    let dims = ModelInputDimensions::new(1, 4, 2).unwrap();
+    let logits = engine
+        .evaluate_query_with_cache(&state, &[1, 1], &[5, 6, 7, 8], &[1, 1, 1, 1], &[1, 3], dims)
+        .expect("推論に成功すること。");
+    assert_eq!(logits, vec![vec![1.0, 3.0]]);
 }

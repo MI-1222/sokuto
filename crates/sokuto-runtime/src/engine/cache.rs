@@ -36,7 +36,9 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use crate::engine::config::{ExecutionProvider, SessionConfig};
 use crate::engine::gating::{evaluate_and_gate_answer, evaluate_and_gate_answer_with_buf};
-use crate::engine::session::{acquire_pooled_session, build_session_pool, check_contract_version};
+use crate::engine::session::{
+    acquire_pooled_session, build_session_pool, check_contract_version, ensure_logits_output,
+};
 use crate::error::{Result, RuntimeError};
 use crate::tokenizer::{JevTokenizer, TokenizedQuestion};
 
@@ -1136,11 +1138,13 @@ impl StateCacheManager {
     }
 }
 
-/// 質問側のセッションプールについて、契約の版を判定して読み込みの可否を確かめる。
+/// 質問側のセッションプールについて、必須の出力と契約の版を確かめ、読み込みの可否を判定する。
 fn check_query_contract(query_sessions: &[Mutex<Session>], allow_contract_v1: bool) -> Result<()> {
     let session = query_sessions[0].lock().map_err(|e| {
         RuntimeError::ModelContractViolation(format!("セッションロック獲得失敗: {e}。"))
     })?;
+    let output_names: Vec<&str> = session.outputs().iter().map(|o| o.name()).collect();
+    ensure_logits_output(&output_names)?;
     check_contract_version(&session, allow_contract_v1)?;
     Ok(())
 }
@@ -1171,6 +1175,8 @@ impl DualSessionEngine {
     /// - `cache_manager`: キャッシュマネージャー。
     ///
     /// # Errors
+    /// - 質問側のモデルに必須出力テンソル `logits` が無い場合は
+    ///   [`RuntimeError::ModelContractViolation`]。
     /// - 質問側のモデルの契約の版を判定できない場合、または旧構成 (v1) で
     ///   [`SessionConfig::allow_contract_v1`] が無効な場合は [`RuntimeError::Core`]。
     ///   `State` 側のモデルの版は調べない。
@@ -1257,7 +1263,7 @@ impl DualSessionEngine {
 
     /// 構築済みのセッションからエンジンインスタンスを生成する。
     ///
-    /// 契約の版は調べない。版の判定が要る場合は [`DualSessionEngine::new`] か
+    /// 出力テンソルと契約の版は調べない。読み込み時の検査が要る場合は [`DualSessionEngine::new`] か
     /// [`DualSessionEngine::from_bytes`] を使う。
     pub fn from_sessions(
         state_session: Session,

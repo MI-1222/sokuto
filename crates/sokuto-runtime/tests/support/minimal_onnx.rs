@@ -1,6 +1,6 @@
 //! # テスト用の最小 ONNX モデル
 //!
-//! 入力テンソル名と `metadata_props` だけを変えた ONNX モデルを、Protocol Buffers の形式で
+//! 入出力テンソル名と `metadata_props` だけを変えた ONNX モデルを、Protocol Buffers の形式で
 //! 直接組み立てる。実モデルや外部のツールを使わずに、モデルの読み込み経路を検査するためのもの。
 //! `#[path]` で複数のテストから取り込む。
 
@@ -50,6 +50,9 @@ fn value_info(name: &str, elem_type: u64, dim_names: &[&str]) -> Vec<u8> {
     info
 }
 
+/// 指定がない場合の出力。`op_indices` を `logits` とする。
+const DEFAULT_OUTPUTS: [(&str, &str); 1] = [("logits", "op_indices")];
+
 /// `op_indices` を `float` に変換して `logits` とするだけの ONNX モデルを組み立てる。
 ///
 /// ほかの入力は宣言だけを持つ。入力は `int64` の 2 次元で、`state_hidden_states` だけは `float` の
@@ -63,6 +66,17 @@ pub fn build_model_with_raw_version(
     input_names: &[&str],
     declared_version: Option<&[u8]>,
 ) -> Vec<u8> {
+    build_model_with_outputs(input_names, declared_version, &DEFAULT_OUTPUTS)
+}
+
+/// [`build_model_with_raw_version`] の出力を、出力名と変換元の入力名の組で指定する。
+///
+/// 出力は指定した順にグラフへ宣言する。各出力は、変換元の `int64` の入力を `float` にした値となる。
+pub fn build_model_with_outputs(
+    input_names: &[&str],
+    declared_version: Option<&[u8]>,
+    outputs: &[(&str, &str)],
+) -> Vec<u8> {
     const FLOAT: u64 = 1;
     const INT64: u64 = 7;
     const ATTRIBUTE_TYPE_INT: u64 = 2;
@@ -72,14 +86,15 @@ pub fn build_model_with_raw_version(
     int_field(&mut attribute, 3, FLOAT);
     int_field(&mut attribute, 20, ATTRIBUTE_TYPE_INT);
 
-    let mut node = Vec::new();
-    bytes_field(&mut node, 1, b"op_indices");
-    bytes_field(&mut node, 2, b"logits");
-    bytes_field(&mut node, 4, b"Cast");
-    bytes_field(&mut node, 5, &attribute);
-
     let mut graph = Vec::new();
-    bytes_field(&mut graph, 1, &node);
+    for (output_name, source_name) in outputs {
+        let mut node = Vec::new();
+        bytes_field(&mut node, 1, source_name.as_bytes());
+        bytes_field(&mut node, 2, output_name.as_bytes());
+        bytes_field(&mut node, 4, b"Cast");
+        bytes_field(&mut node, 5, &attribute);
+        bytes_field(&mut graph, 1, &node);
+    }
     bytes_field(&mut graph, 2, b"contract_test");
     for name in input_names {
         let info = if *name == TENSOR_STATE_HIDDEN_STATES {
@@ -89,8 +104,10 @@ pub fn build_model_with_raw_version(
         };
         bytes_field(&mut graph, 11, &info);
     }
-    let logits = value_info("logits", FLOAT, &["batch_size", "num_options"]);
-    bytes_field(&mut graph, 12, &logits);
+    for (output_name, _) in outputs {
+        let info = value_info(output_name, FLOAT, &["batch_size", "num_options"]);
+        bytes_field(&mut graph, 12, &info);
+    }
 
     let mut opset = Vec::new();
     int_field(&mut opset, 2, 17);

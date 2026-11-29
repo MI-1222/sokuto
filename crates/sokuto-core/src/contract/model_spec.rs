@@ -22,6 +22,10 @@ pub const OP_INDEX_PADDING: i64 = -1;
 pub const TENSOR_QUESTION_TYPE: &str = "question_type";
 
 /// 決定ヘッド出力ロジットテンソル名 (`float32[batch_size, num_options]`)。
+///
+/// モデルに必須の出力。ほかの名前の出力は任意で、ランタイムは出力を名前で取り出す。
+/// 任意の出力の追加は契約の版 2.x の範囲とする。
+/// このテンソルの名前、型、形状、値の意味を変える場合は、メジャー番号を変える。
 pub const TENSOR_LOGITS: &str = "logits";
 
 /// `State` エンコーダが出力し、`Query` 評価器が参照する最終層隠れ状態テンソル名 (`float32[batch_size, state_seq_len, hidden_size]`)。

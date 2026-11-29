@@ -22,19 +22,79 @@ from contract import (
     TENSOR_OP_INDICES,
     TENSOR_QUESTION_TYPE,
 )
-from models.decision_head import JevDecisionModel
+from models.decision_head import NUM_QUESTION_TYPES, JevDecisionModel
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_OPSET_VERSION: int = 17
 """推奨される標準 ONNX Opset バージョン。"""
 
+MIN_DUMMY_NUM_OPTIONS: int = 2
+"""ダミー入力の候補数の下限。有効な候補を残した行に、-1 のパディングを置ける最小の数。"""
+
+
+def build_dummy_inputs(
+    vocab_size: int,
+    batch_size: int,
+    seq_len: int,
+    num_options: int,
+) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    """トレースに使うダミー入力を、型の混在と候補のパディングを含めて作る。
+
+    型の番号は、行の順に Choice、Score、Noul を繰り返す。
+    候補の位置は系列内に等間隔に置き、末尾の行の最後の候補だけを -1 (パディング) にする。
+
+    Args:
+        vocab_size (int): バックボーンの語彙数。トークン ID はこの範囲から選ぶ。
+        batch_size (int): バッチサイズ。型の種類数 (`NUM_QUESTION_TYPES`) 以上。
+        seq_len (int): 系列長。`num_options` より大きい値。
+        num_options (int): 候補数。`MIN_DUMMY_NUM_OPTIONS` 以上。
+
+    Returns:
+        tuple[Tensor, Tensor, Tensor, Tensor]: いずれも int64 で、順に次のテンソル。
+            - `input_ids` `[batch_size, seq_len]`
+            - `attention_mask` `[batch_size, seq_len]` (全て 1)。
+            - `op_indices` `[batch_size, num_options]`
+            - `question_type` `[batch_size]`
+
+    Raises:
+        ValueError: `batch_size` または `num_options` が下限より小さい場合、
+            または `seq_len` が `num_options` 以下の場合。
+    """
+    if batch_size < NUM_QUESTION_TYPES:
+        raise ValueError(
+            f"ダミー入力のバッチサイズは {NUM_QUESTION_TYPES} 以上が必要です (全ての型を混ぜるため): {batch_size}。"
+        )
+    if num_options < MIN_DUMMY_NUM_OPTIONS:
+        raise ValueError(
+            f"ダミー入力の候補数は {MIN_DUMMY_NUM_OPTIONS} 以上が必要です (-1 のパディングを含めるため): {num_options}。"
+        )
+    if seq_len <= num_options:
+        raise ValueError(
+            f"ダミー入力の系列長は {num_options + 1} 以上が必要です (全ての候補の位置を系列内に置くため): {seq_len}。"
+        )
+
+    input_ids = torch.randint(
+        0, min(vocab_size, 1000), (batch_size, seq_len), dtype=torch.long
+    )
+    attention_mask = torch.ones((batch_size, seq_len), dtype=torch.long)
+
+    step = max(1, seq_len // (num_options + 1))
+    op_positions = step * torch.arange(1, num_options + 1, dtype=torch.long)
+    op_indices = op_positions.repeat(batch_size, 1)
+    op_indices[-1, -1] = -1
+
+    # 型の番号はテンソルで渡し、グラフの入力にする。文字列で渡すと、番号が定数としてグラフに入る。
+    question_type = torch.arange(batch_size, dtype=torch.long) % NUM_QUESTION_TYPES
+
+    return input_ids, attention_mask, op_indices, question_type
+
 
 def export_onnx_model(
     model: JevDecisionModel,
     output_path: Path | str,
     opset_version: int = DEFAULT_OPSET_VERSION,
-    dummy_batch_size: int = 1,
+    dummy_batch_size: int = NUM_QUESTION_TYPES,
     dummy_seq_len: int = 16,
     dummy_num_options: int = 3,
     verbose: bool = False,
@@ -44,7 +104,7 @@ def export_onnx_model(
     内部処理手順:
     1. モデルを推論評価モード (`model.eval()`) に設定し、勾配計算を無効化する。
     2. バックボーンの未サポートカーネルを回避するため、アテンション実装を `eager` に設定する。
-    3. 契約仕様に合致する `int64` 型のダミー入力テンソルを生成する。
+    3. `build_dummy_inputs` で、3 つの型と -1 の候補を含む `int64` のダミー入力テンソルを生成する。
     4. `torch.onnx.export` を TorchScript 方式 (`dynamo=False`) で呼び出し、動的軸をバッチ・系列長・候補数に分離してエクスポートする。
     5. `onnx.checker` および `onnx.shape_inference` で静的トポロジーおよび次元伝播を検証する。
     6. 契約の版を `metadata_props` に記録して保存する。
@@ -53,16 +113,18 @@ def export_onnx_model(
         model (JevDecisionModel): エクスポート対象の Jev 決定モデル。
         output_path (Path | str): 出力先 ONNX ファイルパス (`model.onnx`)。
         opset_version (int): ONNX Opset バージョン (デフォルト: 17)。
-        dummy_batch_size (int): トレーシングに使用するダミーバッチサイズ。
-        dummy_seq_len (int): トレーシングに使用するダミー系列長。
-        dummy_num_options (int): トレーシングに使用するダミー候補数。
+        dummy_batch_size (int): トレーシングに使用するダミーバッチサイズ (型の種類数以上)。
+        dummy_seq_len (int): トレーシングに使用するダミー系列長 (`dummy_num_options` より大きい値)。
+        dummy_num_options (int): トレーシングに使用するダミー候補数 (`MIN_DUMMY_NUM_OPTIONS` 以上)。
         verbose (bool): エクスポートログの詳細出力フラグ。
 
     Returns:
         Path: 保存された ONNX ファイルパス。
 
     Raises:
-        ValueError: 出力パスが無効な場合、またはトポロジー検査に失敗した場合。
+        ValueError: 出力パスが無効な場合、トポロジー検査に失敗した場合、
+            ダミー入力のバッチサイズか候補数が下限より小さい場合、
+            または `dummy_seq_len` が `dummy_num_options` 以下の場合。
     """
     export_file = Path(output_path)
     export_file.parent.mkdir(parents=True, exist_ok=True)
@@ -77,34 +139,11 @@ def export_onnx_model(
         model.backbone.config.attn_implementation = "eager"
 
     # 3. ダミー入力の作成 (すべて int64 型)
-    vocab_size = getattr(model.backbone.config, "vocab_size", 50368)
-    dummy_input_ids: Tensor = torch.randint(
-        0,
-        min(vocab_size, 1000),
-        (dummy_batch_size, dummy_seq_len),
-        dtype=torch.long,
-    )
-    dummy_attention_mask: Tensor = torch.ones(
-        (dummy_batch_size, dummy_seq_len),
-        dtype=torch.long,
-    )
-
-    # 候補マーカーインデックスのダミー生成
-    step = max(1, dummy_seq_len // (dummy_num_options + 1))
-    op_pos_list = [step * (i + 1) for i in range(dummy_num_options)]
-    dummy_op_indices: Tensor = torch.tensor(
-        [op_pos_list] * dummy_batch_size,
-        dtype=torch.long,
-    )
-
-    # 型の番号はテンソルで渡し、グラフの入力にする。文字列で渡すと、番号が定数としてグラフに入る。
-    dummy_question_type: Tensor = torch.zeros((dummy_batch_size,), dtype=torch.long)
-
-    dummy_inputs = (
-        dummy_input_ids,
-        dummy_attention_mask,
-        dummy_op_indices,
-        dummy_question_type,
+    dummy_inputs = build_dummy_inputs(
+        vocab_size=getattr(model.backbone.config, "vocab_size", 50368),
+        batch_size=dummy_batch_size,
+        seq_len=dummy_seq_len,
+        num_options=dummy_num_options,
     )
 
     # テンソル契約の取得

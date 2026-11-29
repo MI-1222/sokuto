@@ -25,7 +25,7 @@ from contract import (
     TOKEN_OPTION_MARKER,
 )
 from export.bundle import create_artifact_bundle
-from export.exporter import export_onnx_model
+from export.exporter import build_dummy_inputs, export_onnx_model
 from export.validator import validate_onnx_parity
 from models.decision_head import (
     QUESTION_TYPE_IDS,
@@ -129,6 +129,120 @@ def test_onnx_export_contract_and_topology(
     assert metadata.get("sokuto.contract_version") == "2.0"
 
 
+@pytest.mark.parametrize(
+    ("vocab_size", "batch_size", "seq_len", "num_options"),
+    [
+        (50368, 3, 16, 3),
+        (50368, 5, 32, 4),
+        (50368, 3, 16, 2),
+        (50368, 3, 4, 3),
+        (10, 3, 16, 3),
+    ],
+    ids=[
+        "default",
+        "larger_batch",
+        "min_options",
+        "shortest_sequence",
+        "small_vocab",
+    ],
+)
+def test_build_dummy_inputs_mixes_types_and_pads_options(
+    vocab_size: int, batch_size: int, seq_len: int, num_options: int
+) -> None:
+    """ダミー入力が、複数の行、3 つの型の混在、-1 の候補を含むことを検証する。
+
+    検証項目:
+    - 4 つのテンソルが int64 で、指定した形であること。
+    - 型の番号に 0、1、2 の全てが現れること。
+    - `op_indices` に -1 があり、どの行にも有効な候補が残ること。
+    - 有効な候補の位置が系列の範囲内で、行内で重複しないこと。
+    """
+    input_ids, attention_mask, op_indices, question_type = build_dummy_inputs(
+        vocab_size, batch_size, seq_len, num_options
+    )
+
+    for tensor in (input_ids, attention_mask, op_indices, question_type):
+        assert tensor.dtype == torch.long
+    assert input_ids.shape == (batch_size, seq_len)
+    assert attention_mask.shape == (batch_size, seq_len)
+    assert op_indices.shape == (batch_size, num_options)
+    assert question_type.shape == (batch_size,)
+
+    assert int(input_ids.min()) >= 0
+    assert int(input_ids.max()) < vocab_size
+    assert bool((attention_mask == 1).all())
+    assert set(question_type.tolist()) == {0, 1, 2}
+
+    assert bool((op_indices == -1).any())
+    for row in op_indices.tolist():
+        valid = [position for position in row if position != -1]
+        assert valid, row
+        assert all(0 <= position < seq_len for position in valid), row
+        assert len(set(valid)) == len(valid), row
+
+
+@pytest.mark.parametrize(
+    ("batch_size", "seq_len", "num_options", "message"),
+    [
+        (0, 16, 3, "バッチサイズ"),
+        (1, 16, 3, "バッチサイズ"),
+        (2, 16, 3, "バッチサイズ"),
+        (3, 16, 0, "候補数"),
+        (3, 16, 1, "候補数"),
+        (3, 0, 3, "系列長"),
+        (3, 2, 3, "系列長"),
+        (3, 3, 3, "系列長"),
+    ],
+    ids=[
+        "batch_0",
+        "batch_1",
+        "batch_2",
+        "options_0",
+        "options_1",
+        "sequence_0",
+        "sequence_below_options",
+        "sequence_equal_options",
+    ],
+)
+def test_build_dummy_inputs_rejects_too_small_dimensions(
+    batch_size: int, seq_len: int, num_options: int, message: str
+) -> None:
+    """型の混在や、系列内の候補とパディングを作れない大きさを、エラーにすることを検証する。"""
+    with pytest.raises(ValueError, match=message):
+        build_dummy_inputs(50368, batch_size, seq_len, num_options)
+
+
+def test_export_traces_with_mixed_types_and_padded_options(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """引数を省いたエクスポートが、条件を満たすダミー入力でトレースすることを検証する。
+
+    検証項目:
+    - モデルに渡る型の番号に 0、1、2 の全てがあること。
+    - モデルに渡る `op_indices` に -1 があること。
+    """
+    model, _ = lightweight_model_and_tokenizer
+    received: list[tuple[object, ...]] = []
+
+    def record_inputs(module: torch.nn.Module, args: tuple[object, ...]) -> None:
+        received.append(args)
+
+    handle = model.register_forward_pre_hook(record_inputs)
+    try:
+        export_onnx_model(model=model, output_path=tmp_path / "model.onnx")
+    finally:
+        handle.remove()
+
+    assert received
+    for args in received:
+        op_indices = cast(torch.Tensor, args[2])
+        question_type = cast(torch.Tensor, args[3])
+        assert op_indices.shape[0] > 1
+        assert bool((op_indices == -1).any())
+        assert set(question_type.tolist()) == {0, 1, 2}
+
+
 def test_dynamic_axes_adaptation_and_parity(
     lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
     tmp_path: Path,
@@ -217,8 +331,8 @@ def test_exported_graph_computes_each_question_with_its_input_type(
         model.decision_head.type_film.weight.normal_(std=0.5)
 
     onnx_file = tmp_path / "typed_model.onnx"
-    # 型の番号 0 の 1 件でトレースし、入力の値が定数としてグラフに入らないことを確かめる。
-    export_onnx_model(model=model, output_path=onnx_file, dummy_batch_size=1)
+    # 型の並びと件数をトレース時と変えて推論し、入力の値が定数としてグラフに入らないことを確かめる。
+    export_onnx_model(model=model, output_path=onnx_file)
 
     graph = onnx.load_model(str(onnx_file)).graph
     initializer_names = [i.name for i in graph.initializer]
@@ -229,14 +343,14 @@ def test_exported_graph_computes_each_question_with_its_input_type(
         if any(old in name for old in ("choice_head", "score_head", "noul_head"))
     ]
 
-    input_ids = torch.randint(0, 1000, (3, 24))
-    attention_mask = torch.ones((3, 24), dtype=torch.long)
-    op_indices = torch.tensor([[2, 8, 14], [3, 9, -1], [4, 10, 16]])
+    input_ids = torch.randint(0, 1000, (4, 24))
+    attention_mask = torch.ones((4, 24), dtype=torch.long)
+    op_indices = torch.tensor([[2, 8, 14], [3, 9, -1], [4, 10, 16], [5, 11, 17]])
     session = ort.InferenceSession(str(onnx_file), providers=["CPUExecutionProvider"])
     type_names = {type_id: q.value for q, type_id in QUESTION_TYPE_IDS.items()}
 
     outputs: dict[tuple[int, ...], np.ndarray] = {}
-    for type_ids in [(0, 0, 0), (0, 1, 2), (1, 2, 0), (2, 0, 1)]:
+    for type_ids in [(0, 0, 0, 0), (0, 1, 2, 0), (1, 2, 0, 1), (2, 0, 1, 2)]:
         onnx_logits = session.run(
             [TENSOR_LOGITS],
             {
@@ -258,9 +372,12 @@ def test_exported_graph_computes_each_question_with_its_input_type(
         np.testing.assert_allclose(onnx_logits, expected, rtol=0.0, atol=1e-5)
         outputs[type_ids] = onnx_logits
 
-    for row in range(3):
+    for row in range(4):
         assert not np.allclose(
-            outputs[(0, 1, 2)][row], outputs[(1, 2, 0)][row], rtol=0.0, atol=1e-3
+            outputs[(0, 1, 2, 0)][row],
+            outputs[(1, 2, 0, 1)][row],
+            rtol=0.0,
+            atol=1e-3,
         ), row
 
 

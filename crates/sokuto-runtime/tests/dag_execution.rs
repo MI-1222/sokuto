@@ -311,8 +311,11 @@ async fn test_end_to_end_dag_with_onnx_model() {
     let tokenizer =
         Arc::new(JevTokenizer::from_file(&tokenizer_path).expect("トークナイザー初期化失敗。"));
     let engine = Arc::new(
-        InferenceEngine::new(&model_path, SessionConfig::cpu_only())
-            .expect("推論エンジン初期化失敗。"),
+        InferenceEngine::new(
+            &model_path,
+            SessionConfig::cpu_only().with_allow_contract_v1(true),
+        )
+        .expect("推論エンジン初期化失敗。"),
     );
 
     let calib_config = CalibrationConfig::default();
@@ -412,8 +415,11 @@ async fn test_dag_timeout_enforcement() {
     let tokenizer =
         Arc::new(JevTokenizer::from_file(&tokenizer_path).expect("トークナイザー初期化失敗。"));
     let engine = Arc::new(
-        InferenceEngine::new(&model_path, SessionConfig::cpu_only())
-            .expect("推論エンジン初期化失敗。"),
+        InferenceEngine::new(
+            &model_path,
+            SessionConfig::cpu_only().with_allow_contract_v1(true),
+        )
+        .expect("推論エンジン初期化失敗。"),
     );
 
     let calib_config = CalibrationConfig::default();
@@ -510,8 +516,11 @@ async fn test_escalation_diagnostics_aggregation() {
     let tokenizer =
         Arc::new(JevTokenizer::from_file(&tokenizer_path).expect("トークナイザー初期化失敗。"));
     let engine = Arc::new(
-        InferenceEngine::new(&model_path, SessionConfig::cpu_only())
-            .expect("推論エンジン初期化失敗。"),
+        InferenceEngine::new(
+            &model_path,
+            SessionConfig::cpu_only().with_allow_contract_v1(true),
+        )
+        .expect("推論エンジン初期化失敗。"),
     );
 
     let calib_config = CalibrationConfig::default();
@@ -577,8 +586,11 @@ async fn test_escalation_via_branch_diagnostics_aggregation() {
     let tokenizer =
         Arc::new(JevTokenizer::from_file(&tokenizer_path).expect("トークナイザー初期化失敗。"));
     let engine = Arc::new(
-        InferenceEngine::new(&model_path, SessionConfig::cpu_only())
-            .expect("推論エンジン初期化失敗。"),
+        InferenceEngine::new(
+            &model_path,
+            SessionConfig::cpu_only().with_allow_contract_v1(true),
+        )
+        .expect("推論エンジン初期化失敗。"),
     );
 
     let calib_config = CalibrationConfig::default();

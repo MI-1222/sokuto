@@ -153,6 +153,8 @@ pub struct SessionConfig {
     pub pool_size: usize,
     /// 最適化済みモデルグラフのディスク保存・キャッシュパス (任意)。
     pub optimized_model_path: Option<PathBuf>,
+    /// 契約 v1 (旧構成) のモデルの読み込みを許可する互換フラグ。既定は `false` (拒否)。
+    pub allow_contract_v1: bool,
 }
 
 impl Default for SessionConfig {
@@ -176,6 +178,7 @@ impl Default for SessionConfig {
             enable_mem_arena: true,
             pool_size: 1,
             optimized_model_path: None,
+            allow_contract_v1: false,
         }
     }
 }
@@ -199,6 +202,7 @@ impl SessionConfig {
             enable_mem_arena: true,
             pool_size: 1,
             optimized_model_path: None,
+            allow_contract_v1: false,
         }
     }
 
@@ -255,6 +259,12 @@ impl SessionConfig {
     /// セッションプールサイズを指定したビルダーメソッド。
     pub fn with_pool_size(mut self, size: usize) -> Self {
         self.pool_size = size.max(1);
+        self
+    }
+
+    /// 契約 v1 (旧構成) のモデルの読み込みの可否を指定したビルダーメソッド。
+    pub fn with_allow_contract_v1(mut self, allow: bool) -> Self {
+        self.allow_contract_v1 = allow;
         self
     }
 

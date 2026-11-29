@@ -204,7 +204,7 @@ async fn test_counterfactual_dag_execution_with_model_if_available() {
         }
     };
 
-    let session_config = SessionConfig::cpu_only();
+    let session_config = SessionConfig::cpu_only().with_allow_contract_v1(true);
     let engine = match InferenceEngine::new(&model_path, session_config) {
         Ok(e) => Arc::new(e),
         Err(e) => {

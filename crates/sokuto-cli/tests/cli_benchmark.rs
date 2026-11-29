@@ -28,6 +28,7 @@ fn test_run_benchmark_fast_smoke() {
             intra_threads: None,
             inter_threads: None,
             no_mem_arena: false,
+            allow_contract_v1: true,
         },
         json: false,
     };
@@ -55,6 +56,7 @@ fn test_run_benchmark_json_output() {
             intra_threads: None,
             inter_threads: None,
             no_mem_arena: false,
+            allow_contract_v1: true,
         },
         json: true,
     };

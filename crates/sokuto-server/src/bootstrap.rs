@@ -205,6 +205,7 @@ impl ServerBootstrapConfig {
     /// | `SOKUTO_INTRA_THREADS`, `SOKUTO_INTER_THREADS` | ONNX Runtime のスレッド数 |
     /// | `SOKUTO_PROVIDER` | 優先 Execution Provider |
     /// | `SOKUTO_NO_MEM_ARENA` | 真でメモリアリーナを無効化 |
+    /// | `SOKUTO_ALLOW_CONTRACT_V1` | 真で契約 v1 (旧構成) のモデルの読み込みを許可 (既定は拒否) |
     /// | `SOKUTO_CORS_ALLOWED_ORIGINS` | CORS 許可オリジン (カンマ区切り) |
     /// | `SOKUTO_AUTO_HIERARCHICAL` | 透過的粗密ルーティングの有効化 |
     /// | `SOKUTO_STATE_CACHE_*` | [`StateCacheConfig::from_env`] を参照 |
@@ -373,6 +374,17 @@ pub fn resolve_attach_reference_time(raw: Option<&str>) -> bool {
     !parse_env_bool("SOKUTO_NO_ATTACH_REFERENCE_TIME", raw).unwrap_or(false)
 }
 
+/// 環境変数 `SOKUTO_ALLOW_CONTRACT_V1` の値から、契約 v1 (旧構成) のモデルの読み込みを許可するかを決める。
+///
+/// `sokuto-server` と `sokuto serve`, `sokuto benchmark` が同じ解釈を使うための関数である。
+/// 値の解釈は [`parse_env_bool`] に従う。未指定または解釈できない値の場合は許可しない。
+///
+/// # 引数
+/// - `raw`: 指定された値。未指定の場合は `None`。
+pub fn resolve_allow_contract_v1(raw: Option<&str>) -> bool {
+    parse_env_bool("SOKUTO_ALLOW_CONTRACT_V1", raw).unwrap_or(false)
+}
+
 /// モデルディレクトリと必須成果物 (`model.onnx`, `tokenizer.json`) の存在を検証する。
 ///
 /// ONNX セッションプールの構築は高コストなため、構築前に欠落を検知して Fast-Fail する。
@@ -415,6 +427,9 @@ impl AppState {
     ///
     /// # エラー
     /// - 必須成果物の欠落、エンジンやトークナイザーの構築失敗、`calibration.json` の不正。
+    /// - モデルの契約の版を判定できない場合、または旧構成 (v1) のモデルで
+    ///   [`SessionConfig::allow_contract_v1`] が無効な場合。分離構成のモデルだけが該当する場合は、
+    ///   警告を出して単一モデル構成で起動する。
     /// - 起動設定から組み立てた前処理ガードレール設定の不正。
     pub fn from_model_dir(config: &ServerBootstrapConfig) -> Result<Self, BootstrapError> {
         let model_dir = config.model_dir.as_path();
@@ -561,6 +576,8 @@ fn session_config_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Sessi
     {
         config.enable_mem_arena = false;
     }
+    config.allow_contract_v1 =
+        resolve_allow_contract_v1(lookup("SOKUTO_ALLOW_CONTRACT_V1").as_deref());
 
     config
 }
@@ -765,6 +782,31 @@ mod tests {
         assert!(!config.session_config.enable_mem_arena);
         assert_eq!(config.cors_config.allowed_origins(), ["https://a.example"]);
         assert!(config.auto_hierarchical);
+    }
+
+    /// 旧構成のモデルの互換フラグは、真とみなせる値を指定した場合に限り有効になる。
+    #[test]
+    fn test_from_lookup_allow_contract_v1_requires_true_value() {
+        let unset = ServerBootstrapConfig::from_lookup(lookup_from(&[])).unwrap();
+        assert!(!unset.session_config.allow_contract_v1);
+
+        for (raw, expected) in [
+            ("1", true),
+            ("true", true),
+            ("YES", true),
+            ("on", true),
+            ("0", false),
+            ("false", false),
+            ("", false),
+            ("maybe", false),
+        ] {
+            let pairs = [("SOKUTO_ALLOW_CONTRACT_V1", raw)];
+            let config = ServerBootstrapConfig::from_lookup(lookup_from(&pairs)).unwrap();
+            assert_eq!(
+                config.session_config.allow_contract_v1, expected,
+                "値 `{raw}` の解釈が不一致。"
+            );
+        }
     }
 
     #[test]

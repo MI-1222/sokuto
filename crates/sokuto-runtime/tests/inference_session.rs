@@ -47,7 +47,7 @@ fn test_session_init_and_contract_verification() {
         return;
     }
 
-    let config = SessionConfig::cpu_only();
+    let config = SessionConfig::cpu_only().with_allow_contract_v1(true);
     let engine = InferenceEngine::new(&model_path, config).expect("モデルロードに失敗しました。");
 
     assert_eq!(engine.active_provider(), ExecutionProvider::CPU);
@@ -66,8 +66,11 @@ fn test_forward_raw_and_buffer_reuse() {
         return;
     }
 
-    let engine =
-        InferenceEngine::new(&model_path, SessionConfig::cpu_only()).expect("モデルロード失敗。");
+    let engine = InferenceEngine::new(
+        &model_path,
+        SessionConfig::cpu_only().with_allow_contract_v1(true),
+    )
+    .expect("モデルロード失敗。");
 
     let batch_size = 1;
     let seq_len = 16;
@@ -120,8 +123,11 @@ fn test_end_to_end_question_inference_and_decision() {
     }
 
     let tokenizer = JevTokenizer::from_file(&tokenizer_path).expect("トークナイザーロード失敗。");
-    let engine =
-        InferenceEngine::new(&model_path, SessionConfig::cpu_only()).expect("モデルロード失敗。");
+    let engine = InferenceEngine::new(
+        &model_path,
+        SessionConfig::cpu_only().with_allow_contract_v1(true),
+    )
+    .expect("モデルロード失敗。");
 
     // 1. Choice 型質問のエンドツーエンド推論
     let mut criteria_map = IndexMap::new();
@@ -244,8 +250,11 @@ fn test_guard_against_out_of_bounds_op_indices() {
         return;
     }
 
-    let engine =
-        InferenceEngine::new(&model_path, SessionConfig::cpu_only()).expect("モデルロード失敗。");
+    let engine = InferenceEngine::new(
+        &model_path,
+        SessionConfig::cpu_only().with_allow_contract_v1(true),
+    )
+    .expect("モデルロード失敗。");
 
     let batch_size = 1;
     let seq_len = 16;
@@ -278,8 +287,11 @@ fn test_guard_against_shape_mismatches() {
         return;
     }
 
-    let engine =
-        InferenceEngine::new(&model_path, SessionConfig::cpu_only()).expect("モデルロード失敗。");
+    let engine = InferenceEngine::new(
+        &model_path,
+        SessionConfig::cpu_only().with_allow_contract_v1(true),
+    )
+    .expect("モデルロード失敗。");
 
     let dims = ModelInputDimensions::new(1, 16, 2).unwrap();
     let input_ids = vec![0i64; 16];
@@ -305,7 +317,9 @@ fn test_concurrent_inference_with_session_pool() {
 
     let tokenizer =
         Arc::new(JevTokenizer::from_file(&tokenizer_path).expect("トークナイザーロード失敗。"));
-    let config = SessionConfig::cpu_only().with_pool_size(2);
+    let config = SessionConfig::cpu_only()
+        .with_allow_contract_v1(true)
+        .with_pool_size(2);
     let engine = Arc::new(InferenceEngine::new(&model_path, config).expect("モデルロード失敗。"));
 
     assert_eq!(engine.pool_size(), 2);
@@ -349,7 +363,9 @@ fn test_optimized_model_cache_and_tier_presets() {
     let _ = std::fs::create_dir_all(&cache_dir);
     let cache_path = cache_dir.join("optimized_model.onnx");
 
-    let config = SessionConfig::for_tier1().with_optimized_model_path(&cache_path);
+    let config = SessionConfig::for_tier1()
+        .with_allow_contract_v1(true)
+        .with_optimized_model_path(&cache_path);
 
     let engine = InferenceEngine::new(&model_path, config).expect("Tier 1 セッション初期化失敗。");
     assert_eq!(engine.pool_size(), 1);

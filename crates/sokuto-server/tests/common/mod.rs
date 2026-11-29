@@ -70,7 +70,9 @@ pub fn load_model_parts_from(model_dir: &Path, pool_size: usize) -> Option<Model
         return None;
     }
 
+    // 配布モデルは旧構成 (契約 v1) のため、互換フラグを指定する。
     let session_config = SessionConfig {
+        allow_contract_v1: true,
         pool_size: pool_size.max(1),
         ..Default::default()
     };

@@ -720,6 +720,8 @@ async fn test_from_model_dir_applies_reference_time_settings() {
         parse_reference_time(Some("2026-01-01T00:00:00Z")).expect("基準時刻の解釈に成功すること。");
 
     let mut config = ServerBootstrapConfig::new(&model_dir);
+    // 配布モデルは旧構成 (契約 v1) のため、互換フラグを指定する。
+    config.session_config.allow_contract_v1 = true;
     config.reference_time = fixed;
     let (attached_tokens, attached_time) = input_tokens_from_model_dir(&config).await;
     assert_eq!(attached_time, fixed, "固定した基準時刻の反映に失敗。");

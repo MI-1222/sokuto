@@ -68,7 +68,10 @@ fn test_run_quantize_bundle_generation() {
     );
 
     // Rust 推論エンジンでのロード可能性スモークテスト
-    let engine = InferenceEngine::new(&quant_model, SessionConfig::cpu_only());
+    let engine = InferenceEngine::new(
+        &quant_model,
+        SessionConfig::cpu_only().with_allow_contract_v1(true),
+    );
     assert!(
         engine.is_ok(),
         "量子化モデルが InferenceEngine で初期化可能であること。"

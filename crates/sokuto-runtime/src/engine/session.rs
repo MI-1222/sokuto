@@ -11,8 +11,8 @@ use indexmap::IndexMap;
 
 use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::contract::model_spec::{
-    ModelInputDimensions, OP_INDEX_PADDING, TENSOR_ATTENTION_MASK, TENSOR_INPUT_IDS, TENSOR_LOGITS,
-    TENSOR_OP_INDICES,
+    ContractVersion, METADATA_KEY_CONTRACT_VERSION, ModelInputDimensions, OP_INDEX_PADDING,
+    TENSOR_ATTENTION_MASK, TENSOR_INPUT_IDS, TENSOR_LOGITS, TENSOR_OP_INDICES,
 };
 use sokuto_core::decision::evaluate_question;
 use sokuto_core::gating::GatingConfig;
@@ -51,6 +51,8 @@ pub struct InferenceEngine {
     input_names: Vec<String>,
     /// モデルが出力するテンソル名一覧。
     output_names: Vec<String>,
+    /// 読み込み時に判定したモデルの契約の版。
+    contract_version: ContractVersion,
 }
 
 impl InferenceEngine {
@@ -59,6 +61,12 @@ impl InferenceEngine {
     /// # 引数
     /// - `model_path`: ONNX モデルファイルのパス。
     /// - `config`: セッション構築設定。
+    ///
+    /// # Errors
+    /// - ファイルまたは必須の入出力テンソルが無い場合は [`RuntimeError::ModelContractViolation`]。
+    /// - 契約の版を判定できない場合、または旧構成 (v1) のモデルで
+    ///   [`SessionConfig::allow_contract_v1`] が無効な場合は [`RuntimeError::Core`]。
+    /// - セッションの構築に失敗した場合は [`RuntimeError::Ort`] など。
     pub fn new(model_path: impl AsRef<Path>, config: SessionConfig) -> Result<Self> {
         let model_path_ref = model_path.as_ref();
         if !model_path_ref.exists() {
@@ -79,7 +87,7 @@ impl InferenceEngine {
         let (sessions, active_provider) =
             build_session_pool(&config, |mut b| b.commit_from_file(model_path_ref))?;
 
-        Self::init_with_sessions(sessions, active_provider)
+        Self::init_with_sessions(sessions, active_provider, config.allow_contract_v1)
     }
 
     /// メモリ上のバイト列からモデルを読み込み、推論エンジンを初期化する。
@@ -87,6 +95,9 @@ impl InferenceEngine {
     /// # 引数
     /// - `model_bytes`: ONNX モデルバイナリデータ。
     /// - `config`: セッション構築設定。
+    ///
+    /// # Errors
+    /// 条件は [`InferenceEngine::new`] と同じ。ファイルの有無は調べない。
     pub fn from_bytes(model_bytes: &[u8], config: SessionConfig) -> Result<Self> {
         let pool_size = config.pool_size.max(1);
 
@@ -99,13 +110,14 @@ impl InferenceEngine {
         let (sessions, active_provider) =
             build_session_pool(&config, |mut b| b.commit_from_memory(model_bytes))?;
 
-        Self::init_with_sessions(sessions, active_provider)
+        Self::init_with_sessions(sessions, active_provider, config.allow_contract_v1)
     }
 
     /// 構築済みセッション群から契約を検証し、エンジンインスタンスを完成させる。
     fn init_with_sessions(
         sessions: Vec<Mutex<Session>>,
         active_provider: ExecutionProvider,
+        allow_contract_v1: bool,
     ) -> Result<Self> {
         let first_session = sessions[0].lock().map_err(|e| {
             RuntimeError::ModelContractViolation(format!("セッションロック獲得失敗: {e}。"))
@@ -146,10 +158,12 @@ impl InferenceEngine {
             )));
         }
 
+        let contract_version = check_contract_version(&first_session, allow_contract_v1)?;
+
         drop(first_session);
 
         tracing::info!(
-            "モデル契約検証が完了しました: 入力={input_names:?}, 出力={output_names:?}, アクティブEP={}",
+            "モデル契約検証が完了しました: 版={contract_version:?}, 入力={input_names:?}, 出力={output_names:?}, アクティブEP={}",
             active_provider.name()
         );
 
@@ -159,6 +173,7 @@ impl InferenceEngine {
             active_provider,
             input_names,
             output_names,
+            contract_version,
         })
     }
 
@@ -177,6 +192,11 @@ impl InferenceEngine {
         &self.output_names
     }
 
+    /// 読み込んだモデルの契約の版を取得する。
+    pub fn contract_version(&self) -> ContractVersion {
+        self.contract_version
+    }
+
     /// セッションプールサイズを取得する。
     pub fn pool_size(&self) -> usize {
         self.sessions.len()
@@ -191,6 +211,7 @@ impl InferenceEngine {
             active_provider: ExecutionProvider::CPU,
             input_names: Vec::new(),
             output_names: Vec::new(),
+            contract_version: ContractVersion::V1,
         }
     }
 
@@ -666,6 +687,46 @@ impl InferenceEngine {
         let logits = self.forward_question(&tokenized)?;
         evaluate_and_gate_answer(question, &logits, Some(state), None, None, calib_config)
     }
+}
+
+/// セッションの入力テンソル名とメタデータから契約の版を判定し、読み込みの可否を確かめる。
+///
+/// 単一モデル構成ではそのモデルを、分離構成では質問側のモデルを渡す。
+///
+/// # Errors
+/// - メタデータを取得できない場合は [`RuntimeError::Ort`]。
+/// - 版の宣言の値を文字列として読み取れない場合は [`RuntimeError::ModelContractViolation`]。
+/// - 版を判定できない場合、または旧構成 (v1) で `allow_contract_v1` が無効な場合は [`RuntimeError::Core`]。
+pub(crate) fn check_contract_version(
+    session: &Session,
+    allow_contract_v1: bool,
+) -> Result<ContractVersion> {
+    let input_names: Vec<&str> = session.inputs().iter().map(|input| input.name()).collect();
+    let metadata = session.metadata()?;
+    // `custom` はキーが無い場合も空文字を返すため、宣言の有無はキー一覧で確かめる。
+    let has_declaration = metadata
+        .custom_keys()?
+        .iter()
+        .any(|key| key == METADATA_KEY_CONTRACT_VERSION);
+    let declared = if has_declaration {
+        let value = metadata
+            .custom(METADATA_KEY_CONTRACT_VERSION)
+            .ok_or_else(|| {
+                RuntimeError::ModelContractViolation(format!(
+                    "メタデータ '{METADATA_KEY_CONTRACT_VERSION}' の値を読み取れません。"
+                ))
+            })?;
+        Some(value)
+    } else {
+        None
+    };
+
+    let version = ContractVersion::detect(&input_names, declared.as_deref())?;
+    version.ensure_loadable(allow_contract_v1)?;
+    if version == ContractVersion::V1 {
+        tracing::warn!("互換フラグにより、契約 v1 (旧構成) のモデルを読み込みます。");
+    }
+    Ok(version)
 }
 
 /// 指定された設定とプールサイズに基づいて `SessionBuilder` を構成する内部共通ヘルパー関数。

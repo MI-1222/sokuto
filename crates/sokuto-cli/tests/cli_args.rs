@@ -50,6 +50,7 @@ fn test_parse_serve_defaults() {
             assert_eq!(args.session.intra_threads, None);
             assert_eq!(args.session.inter_threads, None);
             assert!(!args.session.no_mem_arena);
+            assert!(!args.session.allow_contract_v1);
             assert_eq!(args.reference_time, None);
             assert!(!args.no_attach_reference_time);
         }
@@ -139,6 +140,76 @@ fn test_serve_no_attach_reference_time_values_follow_server_rule() {
     }
 }
 
+/// 旧構成のモデルの互換フラグは、`serve` と `benchmark` の両方で指定でき、セッション設定に反映される。
+#[test]
+fn test_parse_allow_contract_v1_flag_reaches_session_config() {
+    for subcommand in ["serve", "benchmark"] {
+        let args = ["sokuto", subcommand, "--allow-contract-v1"];
+        let cli = Cli::try_parse_from(args)
+            .unwrap_or_else(|err| panic!("{subcommand} の引数パースに失敗: {err}"));
+        let session = match cli.command {
+            Commands::Serve(args) => args.session,
+            Commands::Benchmark(args) => args.session,
+            _ => panic!("serve または benchmark としてパースされること。"),
+        };
+        assert!(session.allow_contract_v1, "{subcommand}");
+        assert!(session.build_config().allow_contract_v1, "{subcommand}");
+    }
+}
+
+/// `SOKUTO_ALLOW_CONTRACT_V1` の値は、`sokuto-server` と同じ規則で解釈する。
+#[test]
+fn test_serve_allow_contract_v1_values_follow_server_rule() {
+    for (raw, expected) in [
+        ("1", true),
+        ("true", true),
+        ("YES", true),
+        ("on", true),
+        ("0", false),
+        ("false", false),
+        ("no", false),
+        ("OFF", false),
+        // 真偽値として解釈できない値は、既定 (拒否) になる。
+        ("", false),
+        ("maybe", false),
+        ("y", false),
+    ] {
+        let command = Cli::command().mut_subcommand("serve", |serve| {
+            serve.mut_arg("allow_contract_v1", |arg| {
+                arg.env(Resettable::Reset).default_value(raw)
+            })
+        });
+        let matches = command
+            .try_get_matches_from(["sokuto", "serve"])
+            .unwrap_or_else(|err| panic!("値 `{raw}` の解釈に失敗: {err}"));
+        let allow = matches
+            .subcommand_matches("serve")
+            .expect("serve サブコマンドの解析結果があること。")
+            .get_flag("allow_contract_v1");
+        assert_eq!(allow, expected, "値 `{raw}` の解釈が不一致。");
+    }
+}
+
+/// 互換フラグの環境変数名が、引数の定義と一致する。
+#[test]
+fn test_allow_contract_v1_arg_reads_expected_env() {
+    let command = Cli::command();
+    for subcommand in ["serve", "benchmark"] {
+        let arg = command
+            .find_subcommand(subcommand)
+            .and_then(|sub| {
+                sub.get_arguments()
+                    .find(|arg| arg.get_id() == "allow_contract_v1")
+            })
+            .unwrap_or_else(|| panic!("{subcommand} に互換フラグの引数があること。"));
+        assert_eq!(
+            arg.get_env().and_then(|env| env.to_str()),
+            Some("SOKUTO_ALLOW_CONTRACT_V1"),
+            "{subcommand}"
+        );
+    }
+}
+
 #[test]
 fn test_parse_serve_custom_options() {
     let args = [
@@ -193,6 +264,7 @@ fn test_parse_benchmark_defaults() {
             assert_eq!(args.session.intra_threads, None);
             assert_eq!(args.session.inter_threads, None);
             assert!(!args.session.no_mem_arena);
+            assert!(!args.session.allow_contract_v1);
             assert!(!args.json);
         }
         _ => panic!("Benchmark コマンドのパースに失敗。"),

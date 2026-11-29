@@ -39,7 +39,9 @@ fn init_test_engine() -> Option<(InferenceEngine, JevTokenizer, CalibrationConfi
         return None;
     }
 
+    // 配布モデルは旧構成 (契約 v1) のため、互換フラグを指定する。
     let session_config = SessionConfig {
+        allow_contract_v1: true,
         pool_size: 1,
         ..Default::default()
     };

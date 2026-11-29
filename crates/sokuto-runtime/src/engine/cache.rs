@@ -36,7 +36,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use crate::engine::config::{ExecutionProvider, SessionConfig};
 use crate::engine::gating::{evaluate_and_gate_answer, evaluate_and_gate_answer_with_buf};
-use crate::engine::session::{acquire_pooled_session, build_session_pool};
+use crate::engine::session::{acquire_pooled_session, build_session_pool, check_contract_version};
 use crate::error::{Result, RuntimeError};
 use crate::tokenizer::{JevTokenizer, TokenizedQuestion};
 
@@ -1136,6 +1136,15 @@ impl StateCacheManager {
     }
 }
 
+/// 質問側のセッションプールについて、契約の版を判定して読み込みの可否を確かめる。
+fn check_query_contract(query_sessions: &[Mutex<Session>], allow_contract_v1: bool) -> Result<()> {
+    let session = query_sessions[0].lock().map_err(|e| {
+        RuntimeError::ModelContractViolation(format!("セッションロック獲得失敗: {e}。"))
+    })?;
+    check_contract_version(&session, allow_contract_v1)?;
+    Ok(())
+}
+
 /// 2セッション分割型推論エンジン (`DualSessionEngine`)。
 ///
 /// `state_session` で `State` をエンコードし、得られた隠れ状態をキャッシュした上で、
@@ -1160,6 +1169,12 @@ impl DualSessionEngine {
     /// - `query_model_path`: `query_evaluator.onnx` ファイルパス。
     /// - `config`: セッション構築設定。
     /// - `cache_manager`: キャッシュマネージャー。
+    ///
+    /// # Errors
+    /// - 質問側のモデルの契約の版を判定できない場合、または旧構成 (v1) で
+    ///   [`SessionConfig::allow_contract_v1`] が無効な場合は [`RuntimeError::Core`]。
+    ///   `State` 側のモデルの版は調べない。
+    /// - セッションの構築に失敗した場合は [`RuntimeError::Ort`] など。
     pub fn new(
         state_model_path: impl AsRef<Path>,
         query_model_path: impl AsRef<Path>,
@@ -1172,6 +1187,7 @@ impl DualSessionEngine {
             build_session_pool(&config, |mut b| b.commit_from_file(state_path))?;
         let (query_sessions, query_provider) =
             build_session_pool(&config, |mut b| b.commit_from_file(query_path))?;
+        check_query_contract(&query_sessions, config.allow_contract_v1)?;
 
         Ok(Self::init_with_pools(
             state_sessions,
@@ -1189,6 +1205,9 @@ impl DualSessionEngine {
     /// - `query_model_bytes`: `query_evaluator.onnx` バイナリ。
     /// - `config`: セッション構築設定。
     /// - `cache_manager`: キャッシュマネージャー。
+    ///
+    /// # Errors
+    /// 条件は [`DualSessionEngine::new`] と同じ。
     pub fn from_bytes(
         state_model_bytes: &[u8],
         query_model_bytes: &[u8],
@@ -1199,6 +1218,7 @@ impl DualSessionEngine {
             build_session_pool(&config, |mut b| b.commit_from_memory(state_model_bytes))?;
         let (query_sessions, query_provider) =
             build_session_pool(&config, |mut b| b.commit_from_memory(query_model_bytes))?;
+        check_query_contract(&query_sessions, config.allow_contract_v1)?;
 
         Ok(Self::init_with_pools(
             state_sessions,
@@ -1236,6 +1256,9 @@ impl DualSessionEngine {
     }
 
     /// 構築済みのセッションからエンジンインスタンスを生成する。
+    ///
+    /// 契約の版は調べない。版の判定が要る場合は [`DualSessionEngine::new`] か
+    /// [`DualSessionEngine::from_bytes`] を使う。
     pub fn from_sessions(
         state_session: Session,
         query_session: Session,

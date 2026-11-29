@@ -313,8 +313,11 @@ fn test_end_to_end_coarse_to_fine_with_onnx_model() {
         None => return,
     };
 
-    let engine = InferenceEngine::new(&model_path, SessionConfig::cpu_only())
-        .expect("推論エンジンの初期化に失敗しました。");
+    let engine = InferenceEngine::new(
+        &model_path,
+        SessionConfig::cpu_only().with_allow_contract_v1(true),
+    )
+    .expect("推論エンジンの初期化に失敗しました。");
 
     let calib_config = init_default_calibration();
     let coarse_config = CoarseToFineConfig {
@@ -383,8 +386,11 @@ fn test_batch_coarse_to_fine_mixed_questions() {
         None => return,
     };
 
-    let engine = InferenceEngine::new(&model_path, SessionConfig::cpu_only())
-        .expect("推論エンジンの初期化に失敗しました。");
+    let engine = InferenceEngine::new(
+        &model_path,
+        SessionConfig::cpu_only().with_allow_contract_v1(true),
+    )
+    .expect("推論エンジンの初期化に失敗しました。");
 
     let calib_config = init_default_calibration();
     let coarse_config = CoarseToFineConfig {

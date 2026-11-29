@@ -156,7 +156,9 @@ pub fn run_quantize(args: QuantizeArgs) -> Result<(), CliError> {
 
     // 5. Rust ランタイムによるロード可能性の検証 (スモークテスト)
     eprintln!("Rust ランタイムによる量子化モデルの整合性チェックを実行中...");
-    let test_engine = InferenceEngine::new(&paths.model_onnx, SessionConfig::cpu_only())?;
+    // 推論はせず読み込めることだけを確かめるため、旧構成 (契約 v1) のモデルの量子化結果も受け付ける。
+    let smoke_config = SessionConfig::cpu_only().with_allow_contract_v1(true);
+    let test_engine = InferenceEngine::new(&paths.model_onnx, smoke_config)?;
     let _test_tok = JevTokenizer::from_file(&paths.tokenizer_json)?;
     drop(test_engine);
 

@@ -40,7 +40,7 @@ fn init_engine(model_dir: &Path) -> Option<(InferenceEngine, JevTokenizer, Calib
         return None;
     }
 
-    let session_config = SessionConfig::cpu_only();
+    let session_config = SessionConfig::cpu_only().with_allow_contract_v1(true);
     let engine = InferenceEngine::new(&onnx_path, session_config).ok()?;
     let tokenizer = JevTokenizer::from_file(&tok_path).ok()?;
     let calib_config = if calib_path.exists() {

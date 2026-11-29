@@ -561,6 +561,7 @@ mod tests {
                 intra_threads: None,
                 inter_threads: None,
                 no_mem_arena: false,
+                allow_contract_v1: false,
             },
             json: false,
         };

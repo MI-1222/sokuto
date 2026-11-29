@@ -44,6 +44,7 @@ from data.benchmarks.niah_long import (
     NIAHEvaluationResult,
     UnifiedSample,
 )
+from data.schema import QuestionType
 from models.dual_seq import (
     DualSeqDecisionModel,
     SokutoQueryEvaluator,
@@ -360,7 +361,14 @@ def verify_latency_reduction(
         with torch.no_grad():
             for _ in range(warmup):
                 sh = state_encoder(state_ids, state_mask)
-                _ = query_evaluator(query_ids, query_mask, op_indices, sh, state_mask)
+                _ = query_evaluator(
+                    query_ids,
+                    query_mask,
+                    op_indices,
+                    QuestionType.CHOICE,
+                    sh,
+                    state_mask,
+                )
 
         # 1. State エンコード実測 (1 回)。
         t_state_start = time.perf_counter()
@@ -373,7 +381,14 @@ def verify_latency_reduction(
         t_query_start = time.perf_counter()
         with torch.no_grad():
             for _ in range(iterations):
-                _ = query_evaluator(query_ids, query_mask, op_indices, sh, state_mask)
+                _ = query_evaluator(
+                    query_ids,
+                    query_mask,
+                    op_indices,
+                    QuestionType.CHOICE,
+                    sh,
+                    state_mask,
+                )
         t_query_per_iter = (time.perf_counter() - t_query_start) / iterations
 
         # 質問ごとに毎回 State を再エンコードする Joint 方式。
@@ -463,6 +478,7 @@ def verify_numerical_parity(
                 query_ids=query_ids,
                 query_mask=query_mask,
                 op_indices=op_indices,
+                question_type=QuestionType.CHOICE,
             )
 
             # 2. キャッシュ再利用フォワード (StateEncoder -> Cache -> QueryEvaluator)。
@@ -473,6 +489,7 @@ def verify_numerical_parity(
                 query_ids=query_ids,
                 query_mask=query_mask,
                 op_indices=op_indices,
+                question_type=QuestionType.CHOICE,
                 state_hidden_states=state_hidden,
                 state_mask=state_mask,
             )
@@ -593,6 +610,7 @@ def run_niah_model_inference(
                 query_ids=q_ids,
                 query_mask=q_mask,
                 op_indices=op_indices,
+                question_type=s.question_type,
                 state_hidden_states=cached_sh,
                 state_mask=s_mask,
             )

@@ -210,6 +210,60 @@ pub fn build_type_scaled_model(input_names: &[&str], declared_version: Option<&s
     )
 }
 
+/// `logits` が、1 回の実行に渡したバッチの行数で変わるモデルを組み立てる。
+///
+/// 行数を `N` として、`logits[b][k] = op_indices[b][k] * (question_type[b] + N)` となる。
+/// 各行が何行の実行に入ったかを、出力から読み取れる。実行の回数は読み取れない。
+/// 行数は候補の間の差を変えるため、softmax の後の確率にも現れる。
+/// `input_names` の扱いは [`build_type_scaled_model`] と同じである。
+// このファイルを取り込むほかのテストは、実行のまとまりを調べないため、使わない。
+#[allow(dead_code)]
+pub fn build_batch_counting_model(input_names: &[&str], declared_version: Option<&str>) -> Vec<u8> {
+    const FLOAT: u64 = 1;
+    const ATTRIBUTE_TYPE_INT: u64 = 2;
+
+    let plain_node = |inputs: &[&str], output: &str, op_type: &str| {
+        let mut node = Vec::new();
+        for input in inputs {
+            bytes_field(&mut node, 1, input.as_bytes());
+        }
+        bytes_field(&mut node, 2, output.as_bytes());
+        bytes_field(&mut node, 4, op_type.as_bytes());
+        node
+    };
+
+    let mut attribute = Vec::new();
+    bytes_field(&mut attribute, 1, b"to");
+    int_field(&mut attribute, 3, FLOAT);
+    int_field(&mut attribute, 20, ATTRIBUTE_TYPE_INT);
+    let mut cast = plain_node(&["scaled_options"], "logits", "Cast");
+    bytes_field(&mut cast, 5, &attribute);
+
+    assemble_model(
+        input_names,
+        declared_version.map(str::as_bytes),
+        &[
+            // 行ごとの演算は、`[batch_size]` の型を末尾の軸に合わせるため、転置してから行う。
+            plain_node(&["op_indices"], "options_by_batch", "Transpose"),
+            // `question_type` の要素数は、バッチの行数に等しい。
+            plain_node(&[TENSOR_QUESTION_TYPE], "row_count", "Size"),
+            plain_node(
+                &[TENSOR_QUESTION_TYPE, "row_count"],
+                "scale_by_batch",
+                "Add",
+            ),
+            plain_node(
+                &["options_by_batch", "scale_by_batch"],
+                "scaled_by_batch",
+                "Mul",
+            ),
+            plain_node(&["scaled_by_batch"], "scaled_options", "Transpose"),
+            cast,
+        ],
+        &["logits"],
+    )
+}
+
 /// ノードの列と入出力の宣言から、ONNX モデルのバイト列を組み立てる。
 ///
 /// 出力は `float` の `[batch_size, num_options]` として宣言する。

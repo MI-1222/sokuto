@@ -2,7 +2,10 @@
 //!
 //! State キャッシュ、粗密探索、階層ルーティング、DAG 実行の各経路が、
 //! 質問の型をモデルまで渡すことを検証する。
-//! 型で候補間の差が変わる最小の ONNX モデルと、最小のトークナイザーを使う。実モデルは使わない。
+//! 型が混ざった複数の質問が、型で分けられずに同じバッチにまとまることも検証する。
+//! 各行が入る実行の行数を調べ、実行の回数は数えない。
+//! 型や実行のまとまりで候補間の差が変わる最小の ONNX モデルと、最小のトークナイザーを使う。
+//! 実モデルは使わない。
 
 #[path = "support/minimal_onnx.rs"]
 mod minimal_onnx;
@@ -10,7 +13,7 @@ mod minimal_onnx;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use minimal_onnx::{build_model, build_type_scaled_model};
+use minimal_onnx::{build_batch_counting_model, build_model, build_type_scaled_model};
 use ort::value::Value;
 
 use sokuto_core::contract::calibration::{CalibrationConfig, TemperatureMap};
@@ -69,19 +72,21 @@ fn tokenizer() -> JevTokenizer {
     JevTokenizer::from_tokenizer_with_max_length(inner, 512).expect("トークナイザーの生成に失敗。")
 }
 
-/// 型で候補間の差が変わる単一モデルのエンジンを生成する。
-fn single_engine() -> InferenceEngine {
-    InferenceEngine::from_bytes(
-        &build_type_scaled_model(&SINGLE_INPUTS, Some("2.0")),
-        SessionConfig::cpu_only(),
-    )
-    .expect("単一モデルの読み込みに失敗。")
+/// 指定した単一モデルを読み込んだエンジンを生成する。
+fn load_single_engine(model: &[u8]) -> InferenceEngine {
+    InferenceEngine::from_bytes(model, SessionConfig::cpu_only())
+        .expect("単一モデルの読み込みに失敗。")
 }
 
-/// 型で候補間の差が変わる質問側モデルを持つ、分離構成のエンジンを生成する。
+/// 型で候補間の差が変わる単一モデルのエンジンを生成する。
+fn single_engine() -> InferenceEngine {
+    load_single_engine(&build_type_scaled_model(&SINGLE_INPUTS, Some("2.0")))
+}
+
+/// 指定した質問側モデルを持つ、分離構成のエンジンを生成する。
 ///
 /// State 側のモデルは読み込みにだけ使う。State の特徴量は [`cached_state`] で直接作る。
-fn dual_engine() -> DualSessionEngine {
+fn load_dual_engine(query_model: &[u8]) -> DualSessionEngine {
     let cache = Arc::new(StateCacheManager::new(
         1024 * 1024,
         60,
@@ -89,11 +94,16 @@ fn dual_engine() -> DualSessionEngine {
     ));
     DualSessionEngine::from_bytes(
         &build_model(&["input_ids", "attention_mask", "op_indices"], None),
-        &build_type_scaled_model(&QUERY_INPUTS, Some("2.0")),
+        query_model,
         SessionConfig::cpu_only(),
         cache,
     )
     .expect("分離モデルの読み込みに失敗。")
+}
+
+/// 型で候補間の差が変わる質問側モデルを持つ、分離構成のエンジンを生成する。
+fn dual_engine() -> DualSessionEngine {
+    load_dual_engine(&build_type_scaled_model(&QUERY_INPUTS, Some("2.0")))
 }
 
 /// 長さ 2、次元 4 のゼロ埋めした State 特徴量を作る。
@@ -369,10 +379,16 @@ fn test_coarse_to_fine_bypass_passes_question_type() {
     }
 }
 
-/// 絞り込みの対象になった Choice の回答が、Choice の型で推論した値であることを確かめる。
+/// 絞り込みの対象になった Choice の回答が、期待する判定と一致することを確かめる。
 ///
 /// 外れた候補の確率は 0 で、残った候補の確率は絞り込み後の質問を推論した値になる。
-fn assert_coarse_choice_answer(answer: &Answer, question: &Question, tokenizer: &JevTokenizer) {
+/// `expected_of` は、絞り込み後の質問とそのトークナイズ結果から、期待する判定を返す。
+fn assert_coarse_choice_answer(
+    answer: &Answer,
+    question: &Question,
+    tokenizer: &JevTokenizer,
+    expected_of: impl Fn(&Question, &TokenizedQuestion) -> AnswerPayload,
+) {
     let criteria = question
         .criteria
         .as_ref()
@@ -389,7 +405,7 @@ fn assert_coarse_choice_answer(answer: &Answer, question: &Question, tokenizer: 
     let AnswerPayload::Choice {
         probabilities: expected,
         ..
-    } = expected_payload(&sub_question, &tokenized)
+    } = expected_of(&sub_question, &tokenized)
     else {
         panic!("Choice の期待値の計算に失敗。");
     };
@@ -425,7 +441,7 @@ fn test_coarse_to_fine_fine_pass_passes_choice_type() {
         )
         .expect("推論に失敗。");
 
-    assert_coarse_choice_answer(&answer, &question, &tokenizer);
+    assert_coarse_choice_answer(&answer, &question, &tokenizer, expected_payload);
 }
 
 /// 粗密探索を有効にした複数問の推論は、分割の大きさによらず、質問ごとの型を渡す。
@@ -457,7 +473,7 @@ fn test_batch_coarse_to_fine_passes_each_question_type() {
         assert_eq!(answers.len(), questions.len());
         for (id, question) in &questions {
             if config.is_applicable(question) {
-                assert_coarse_choice_answer(&answers[id], question, &tokenizer);
+                assert_coarse_choice_answer(&answers[id], question, &tokenizer, expected_payload);
                 continue;
             }
             let tokenized = tokenizer
@@ -467,6 +483,241 @@ fn test_batch_coarse_to_fine_passes_each_question_type() {
                 answers[id].payload,
                 expected_payload(question, &tokenized),
                 "分割 {chunk_size:?} の質問 {id} の型の受け渡しに失敗。"
+            );
+        }
+    }
+}
+
+/// 実行の行数に応じるモデルが、指定した行数の実行で質問に返すロジット。
+fn counted_logits(tokenized: &TokenizedQuestion, row_count: usize) -> Vec<f64> {
+    let scale = question_type_id(tokenized.question_type) + row_count as i64;
+    tokenized
+        .op_indices
+        .iter()
+        .map(|&index| (index * scale) as f64)
+        .collect()
+}
+
+/// 実行の行数に応じるモデルが、指定した行数の実行で質問に返す判定。
+fn counted_payload(
+    question: &Question,
+    tokenized: &TokenizedQuestion,
+    row_count: usize,
+) -> AnswerPayload {
+    evaluate_question(
+        question,
+        &counted_logits(tokenized, row_count),
+        &calibration(),
+    )
+    .expect("期待値の計算に失敗。")
+    .payload
+}
+
+/// 質問を先頭から `chunk_size` 件ずつ実行する場合に、`index` 番目の質問が入る実行の行数。
+fn rows_in_chunk(index: usize, total: usize, chunk_size: usize) -> usize {
+    let start = index / chunk_size * chunk_size;
+    chunk_size.min(total - start)
+}
+
+/// 回答の並びが、質問の並びと同じであることを確かめる。
+fn assert_question_order<V>(answers: &IndexMap<String, V>, questions: &IndexMap<String, Question>) {
+    assert!(
+        answers.keys().eq(questions.keys()),
+        "回答の並びの確認に失敗: {:?}。",
+        answers.keys().collect::<Vec<_>>()
+    );
+}
+
+/// 3 つの型が混ざる質問群は、型で分けずに、全ての行を同じ実行に渡す。
+#[test]
+fn test_single_batch_runs_mixed_types_in_one_batch() {
+    let engine = load_single_engine(&build_batch_counting_model(&SINGLE_INPUTS, Some("2.0")));
+    let tokenizer = tokenizer();
+    let questions = mixed_questions();
+
+    let logits = engine
+        .forward_batch_questions(&tokenizer, STATE, &questions)
+        .expect("推論に失敗。");
+
+    assert_question_order(&logits, &questions);
+    for (id, question) in &questions {
+        let tokenized = tokenizer
+            .encode_question(STATE, question)
+            .expect("エンコードに失敗。");
+        assert_eq!(
+            logits[id],
+            counted_logits(&tokenized, questions.len()),
+            "質問 {id} の一括実行の確認に失敗。"
+        );
+    }
+}
+
+/// 生ロジットの分割推論は、型が混ざっていても、分割の大きさだけで実行を分ける。
+#[test]
+fn test_single_raw_logits_split_mixed_types_only_by_chunk_size() {
+    let engine = load_single_engine(&build_batch_counting_model(&SINGLE_INPUTS, Some("2.0")));
+    let tokenizer = tokenizer();
+    let questions = mixed_questions();
+    let total = questions.len();
+
+    for chunk_size in [total, total + 1, 3, 2, 1] {
+        let logits = engine
+            .forward_batch_questions_chunked(&tokenizer, STATE, &questions, chunk_size)
+            .unwrap_or_else(|e| panic!("分割 {chunk_size} の推論に失敗: {e}"));
+
+        assert_question_order(&logits, &questions);
+        for (index, (id, question)) in questions.iter().enumerate() {
+            let tokenized = tokenizer
+                .encode_question(STATE, question)
+                .expect("エンコードに失敗。");
+            let rows = rows_in_chunk(index, total, chunk_size);
+            assert_eq!(
+                logits[id],
+                counted_logits(&tokenized, rows),
+                "分割 {chunk_size} の質問 {id} の実行のまとまりの確認に失敗。"
+            );
+        }
+    }
+}
+
+/// 複数問の推論は、型が混ざっていても、分割の大きさだけで実行を分ける。
+///
+/// 分割の大きさ 3 では、[`mixed_questions`] を型の順に並べ替えてから分けると、
+/// 型の順がどれでも、行数の変わる質問が出る。
+#[test]
+fn test_single_batch_splits_mixed_types_only_by_chunk_size() {
+    let engine = load_single_engine(&build_batch_counting_model(&SINGLE_INPUTS, Some("2.0")));
+    let tokenizer = tokenizer();
+    let questions = mixed_questions();
+    let total = questions.len();
+    let calib = calibration();
+
+    for chunk_size in [
+        None,
+        Some(total),
+        Some(total + 1),
+        Some(3),
+        Some(2),
+        Some(1),
+    ] {
+        let mut options = BatchInferenceOptions::default().with_include_logits(true);
+        if let Some(size) = chunk_size {
+            options = options.with_chunk_size(size);
+        }
+
+        let answers = engine
+            .evaluate_batch_questions_with_options(&tokenizer, STATE, &questions, &calib, options)
+            .unwrap_or_else(|e| panic!("分割 {chunk_size:?} の推論に失敗: {e}"));
+
+        assert_question_order(&answers, &questions);
+        for (index, (id, question)) in questions.iter().enumerate() {
+            let tokenized = tokenizer
+                .encode_question(STATE, question)
+                .expect("エンコードに失敗。");
+            let rows = rows_in_chunk(index, total, chunk_size.unwrap_or(total));
+            assert_eq!(
+                answers[id].logits,
+                Some(counted_logits(&tokenized, rows)),
+                "分割 {chunk_size:?} の質問 {id} の実行のまとまりの確認に失敗。"
+            );
+        }
+    }
+}
+
+/// 粗密探索を有効にした複数問の推論は、型が混ざっていても、分割の大きさだけで実行を分ける。
+///
+/// 絞り込む Choice も、ほかの型の質問と同じ分割に入る。
+#[test]
+fn test_batch_coarse_to_fine_splits_mixed_types_only_by_chunk_size() {
+    let engine = load_single_engine(&build_batch_counting_model(&SINGLE_INPUTS, Some("2.0")));
+    let tokenizer = tokenizer();
+    let questions = mixed_questions();
+    let total = questions.len();
+    let calib = calibration();
+    let config = coarse_config();
+    assert!(config.is_applicable(&questions["action"]));
+
+    for chunk_size in [None, Some(3), Some(2), Some(1)] {
+        let mut options = BatchInferenceOptions::default()
+            .with_coarse_to_fine(&config)
+            .with_coarse_scorer(&LaterFirstScorer)
+            .with_include_logits(true);
+        if let Some(size) = chunk_size {
+            options = options.with_chunk_size(size);
+        }
+
+        let answers = engine
+            .evaluate_batch_questions_with_options(&tokenizer, STATE, &questions, &calib, options)
+            .unwrap_or_else(|e| panic!("分割 {chunk_size:?} の推論に失敗: {e}"));
+
+        assert_question_order(&answers, &questions);
+        for (index, (id, question)) in questions.iter().enumerate() {
+            let rows = rows_in_chunk(index, total, chunk_size.unwrap_or(total));
+            // 絞り込んだ質問の回答はロジットを持たないため、確率で行数を確かめる。
+            if config.is_applicable(question) {
+                assert_coarse_choice_answer(
+                    &answers[id],
+                    question,
+                    &tokenizer,
+                    |sub_question, tokenized| counted_payload(sub_question, tokenized, rows),
+                );
+                continue;
+            }
+            let tokenized = tokenizer
+                .encode_question(STATE, question)
+                .expect("エンコードに失敗。");
+            assert_eq!(
+                answers[id].logits,
+                Some(counted_logits(&tokenized, rows)),
+                "分割 {chunk_size:?} の質問 {id} の実行のまとまりの確認に失敗。"
+            );
+        }
+    }
+}
+
+/// State キャッシュを使う複数問の推論は、型が混ざっていても、分割の大きさだけで実行を分ける。
+///
+/// この経路の回答はロジットを持たないため、判定の値で実行の行数を確かめる。
+#[test]
+fn test_dual_batch_splits_mixed_types_only_by_chunk_size() {
+    let engine = load_dual_engine(&build_batch_counting_model(&QUERY_INPUTS, Some("2.0")));
+    let tokenizer = tokenizer();
+    let state = cached_state();
+    let questions = mixed_questions();
+    let total = questions.len();
+    let calib = calibration();
+
+    for chunk_size in [total, total + 1, 3, 2, 1] {
+        let answers = engine
+            .evaluate_batch_questions_with_cache(
+                &tokenizer,
+                &state,
+                Some(STATE),
+                &questions,
+                &calib,
+                None,
+                chunk_size,
+            )
+            .unwrap_or_else(|e| panic!("分割 {chunk_size} の推論に失敗: {e}"));
+
+        assert_question_order(&answers, &questions);
+        for (index, (id, question)) in questions.iter().enumerate() {
+            let tokenized = tokenizer
+                .encode_query(question)
+                .expect("エンコードに失敗。");
+            let evaluate = |rows| counted_payload(question, &tokenized, rows);
+            let rows = rows_in_chunk(index, total, chunk_size);
+            let expected = evaluate(rows);
+            for other_rows in (1..=total).filter(|&other| other != rows) {
+                assert_ne!(
+                    expected,
+                    evaluate(other_rows),
+                    "行数 {rows} と {other_rows} の判定の区別に失敗。"
+                );
+            }
+            assert_eq!(
+                answers[id].payload, expected,
+                "分割 {chunk_size} の質問 {id} の実行のまとまりの確認に失敗。"
             );
         }
     }

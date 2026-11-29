@@ -214,6 +214,9 @@ impl ModelInputDimensions {
     }
 
     /// 各入力テンソルの形状スライスを検証し、一致する次元情報を返却する。
+    ///
+    /// 対象は `input_ids`、`attention_mask`、`op_indices` の 3 つである。
+    /// 契約 v2 の `question_type` は含めず、長さと番号の範囲は推論を行う側で検査する。
     pub fn validate_tensor_shapes(
         input_ids_shape: &[usize],
         attention_mask_shape: &[usize],

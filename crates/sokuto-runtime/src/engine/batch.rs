@@ -189,6 +189,7 @@ impl InferenceEngine {
             &batch.input_ids,
             &batch.attention_mask,
             &batch.op_indices,
+            &batch.question_types,
             batch.dims,
             out_logits,
         )
@@ -1188,7 +1189,9 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use super::*;
-    use sokuto_core::contract::model_spec::{MAX_NUM_OPTIONS, ModelInputDimensions};
+    use sokuto_core::contract::model_spec::{
+        MAX_NUM_OPTIONS, ModelInputDimensions, question_type_id,
+    };
     use sokuto_core::gating::DecisionRoute;
 
     #[test]
@@ -1282,6 +1285,10 @@ mod tests {
             input_ids: vec![],
             attention_mask: vec![],
             op_indices: vec![],
+            question_types: vec![
+                question_type_id(QuestionType::Choice),
+                question_type_id(QuestionType::Noul),
+            ],
             dims: ModelInputDimensions {
                 batch_size: 2,
                 sequence_length: 1,
@@ -1503,6 +1510,10 @@ mod tests {
             input_ids: vec![],
             attention_mask: vec![],
             op_indices: vec![],
+            question_types: vec![
+                question_type_id(QuestionType::Choice),
+                question_type_id(QuestionType::Noul),
+            ],
             dims: ModelInputDimensions {
                 batch_size: 2,
                 sequence_length: 1,

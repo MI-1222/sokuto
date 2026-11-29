@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
-use sokuto_core::contract::{CalibrationConfig, OP_INDEX_PADDING};
+use sokuto_core::contract::{CalibrationConfig, OP_INDEX_PADDING, question_type_id};
 use sokuto_core::schema::Question;
 use sokuto_runtime::engine::{BatchScratchpad, InferenceEngine, SessionConfig};
 use sokuto_runtime::tokenizer::JevTokenizer;
@@ -243,6 +243,7 @@ fn collect_parity_logits(model_dir: &Path) -> Option<Vec<ParityLogits>> {
                     &tokenized.input_ids,
                     &tokenized.attention_mask,
                     &tokenized.op_indices,
+                    &[question_type_id(tokenized.question_type)],
                     dims,
                 )
                 .expect("単一推論失敗。")[0]

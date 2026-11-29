@@ -5,7 +5,7 @@
 //! ならびに ONNX Runtime 入力テンソル平坦化バッファの生成を提供する。
 
 use indexmap::IndexMap;
-use sokuto_core::contract::model_spec::{ModelInputDimensions, OP_INDEX_PADDING};
+use sokuto_core::contract::model_spec::{ModelInputDimensions, OP_INDEX_PADDING, question_type_id};
 use sokuto_core::schema::Question;
 
 use crate::error::{Result, RuntimeError};
@@ -21,6 +21,8 @@ pub struct PackedTokenizedBatch {
     /// 平坦化された候補出現位置インデックステンソル用データ (`[batch_size * num_options]`)。
     /// パディング領域には未選択スロットを表す -1 (`OP_INDEX_PADDING`) が設定される。
     pub op_indices: Vec<i64>,
+    /// 各質問の型の番号 (`[batch_size]`)。番号は `question_type_id` が定める。
+    pub question_types: Vec<i64>,
     /// バッチテンソルの次元情報 (`batch_size`, `sequence_length`, `num_options`)。
     pub dims: ModelInputDimensions,
 }
@@ -35,6 +37,8 @@ pub struct BatchTokenizedQuestions {
     /// 平坦化された候補出現位置インデックステンソル用データ (`[batch_size * num_options]`)。
     /// パディング領域には未選択スロットを表す -1 (`OP_INDEX_PADDING`) が設定される。
     pub op_indices: Vec<i64>,
+    /// 各質問の型の番号 (`[batch_size]`)。番号は `question_type_id` が定める。
+    pub question_types: Vec<i64>,
     /// バッチテンソルの次元情報 (`batch_size`, `sequence_length`, `num_options`)。
     pub dims: ModelInputDimensions,
     /// バッチ内に含まれる質問識別子キーの整列リスト。
@@ -134,6 +138,7 @@ impl JevTokenizer {
             input_ids: packed.input_ids,
             attention_mask: packed.attention_mask,
             op_indices: packed.op_indices,
+            question_types: packed.question_types,
             dims: packed.dims,
             question_keys,
             candidate_counts,
@@ -146,6 +151,7 @@ impl JevTokenizer {
     /// バッチ内の最大系列長 $L_{\max}$ および最大候補数 $K_{\max}$ を算出し、
     /// パディングトークン ID (`pad_token_id`)、アテンションマスク (`0`)、
     /// および未選択スロット (`OP_INDEX_PADDING`) で埋めた連続メモリバッファを構築する。
+    /// 各要素の質問の型は、`question_types` に同じ順で番号として入れる。
     ///
     /// # 引数
     /// - `items`: トークナイズ済み質問参照のイテレータ。
@@ -183,6 +189,11 @@ impl JevTokenizer {
         // パディング候補スロットは未選択スロットとして -1 で埋める。
         let mut op_indices = vec![OP_INDEX_PADDING; total_options];
 
+        let question_types = items
+            .iter()
+            .map(|t| question_type_id(t.question_type))
+            .collect();
+
         for (i, t) in items.iter().enumerate() {
             let token_offset = i * max_seq_len;
             let seq_len = t.input_ids.len();
@@ -198,6 +209,7 @@ impl JevTokenizer {
             input_ids,
             attention_mask,
             op_indices,
+            question_types,
             dims,
         })
     }
@@ -206,6 +218,7 @@ impl JevTokenizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sokuto_core::schema::QuestionType;
     use std::path::PathBuf;
 
     fn default_tokenizer_path() -> PathBuf {
@@ -364,5 +377,75 @@ mod tests {
         assert_ne!(packed.op_indices[3], OP_INDEX_PADDING);
         assert_ne!(packed.op_indices[4], OP_INDEX_PADDING);
         assert_ne!(packed.op_indices[5], OP_INDEX_PADDING);
+    }
+
+    /// 型の番号は、質問の型から `question_type_id` で作り、質問と同じ順に並ぶ。
+    #[test]
+    fn test_encode_batch_questions_records_question_type_ids_in_question_order() {
+        let tokenizer_path = default_tokenizer_path();
+        if !tokenizer_path.exists() {
+            eprintln!("スキップ: tokenizer.json が存在しません。");
+            return;
+        }
+        let tokenizer = JevTokenizer::from_file(&tokenizer_path).unwrap();
+
+        let mut criteria = IndexMap::new();
+        criteria.insert("refund".to_string(), "返金".to_string());
+        criteria.insert("exchange".to_string(), "交換".to_string());
+        let mut questions = IndexMap::new();
+        questions.insert(
+            "urgency".to_string(),
+            Question::new_score(
+                "緊急度を評価してください。",
+                vec!["低".to_string(), "中".to_string(), "高".to_string()],
+            ),
+        );
+        questions.insert(
+            "action".to_string(),
+            Question::new_choice("対応を選んでください。", criteria),
+        );
+        questions.insert(
+            "wants_refund".to_string(),
+            Question::new_noul("返金を求めていますか?"),
+        );
+        questions.insert(
+            "is_angry".to_string(),
+            Question::new_noul("怒っていますか?"),
+        );
+
+        let batch = tokenizer
+            .encode_batch_questions("商品が壊れていました。", &questions)
+            .expect("バッチエンコードに失敗。");
+
+        assert_eq!(batch.question_types, vec![1, 0, 2, 2]);
+        assert_eq!(batch.question_types.len(), batch.dims.batch_size);
+    }
+
+    /// パッキングは、各要素の型を渡した順に番号へ変換する。
+    ///
+    /// パッキングはトークナイズを呼ばないため、実ファイルなしで手組みの要素を使う。
+    #[test]
+    fn test_pack_tokenized_questions_converts_question_types_in_item_order() {
+        let tokenizer = JevTokenizer::empty_for_test();
+        let item = |question_type, num_options: usize| TokenizedQuestion {
+            input_ids: vec![5, 6, 7, 8],
+            attention_mask: vec![1; 4],
+            op_indices: (1..=num_options as i64).collect(),
+            option_keys: (0..num_options).map(|i| format!("option_{i}")).collect(),
+            question_type,
+        };
+        let noul = item(QuestionType::Noul, 1);
+        let choice = item(QuestionType::Choice, 3);
+        let score = item(QuestionType::Score, 2);
+
+        let single = tokenizer
+            .pack_tokenized_questions([&score])
+            .expect("パッキングに失敗。");
+        assert_eq!(single.question_types, vec![1]);
+
+        let packed = tokenizer
+            .pack_tokenized_questions([&noul, &choice, &score, &noul])
+            .expect("パッキングに失敗。");
+        assert_eq!(packed.question_types, vec![2, 0, 1, 2]);
     }
 }

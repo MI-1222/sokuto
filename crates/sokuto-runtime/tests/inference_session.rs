@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use indexmap::IndexMap;
-use sokuto_core::contract::model_spec::ModelInputDimensions;
+use sokuto_core::contract::model_spec::{ModelInputDimensions, question_type_id};
 use sokuto_core::decision::evaluate_question;
 use sokuto_core::schema::{Criteria, Question, QuestionType, SystemOneResponse};
 use sokuto_runtime::engine::{ExecutionProvider, InferenceEngine, SessionConfig};
@@ -82,10 +82,17 @@ fn test_forward_raw_and_buffer_reuse() {
     ];
     let attention_mask = vec![1i64; seq_len];
     let op_indices = vec![2i64, 5, 8];
+    let question_types = [question_type_id(QuestionType::Choice)];
 
     // forward_raw の検証
     let logits = engine
-        .forward_raw(&input_ids, &attention_mask, &op_indices, dims)
+        .forward_raw(
+            &input_ids,
+            &attention_mask,
+            &op_indices,
+            &question_types,
+            dims,
+        )
         .expect("forward_raw に失敗しました。");
 
     assert_eq!(logits.len(), 1);
@@ -100,7 +107,14 @@ fn test_forward_raw_and_buffer_reuse() {
     // forward_raw_into (バッファ再利用) の検証
     let mut out_buf = vec![0.0f64; num_options];
     engine
-        .forward_raw_into(&input_ids, &attention_mask, &op_indices, dims, &mut out_buf)
+        .forward_raw_into(
+            &input_ids,
+            &attention_mask,
+            &op_indices,
+            &question_types,
+            dims,
+            &mut out_buf,
+        )
         .expect("forward_raw_into に失敗しました。");
 
     for (a, b) in logits[0].iter().zip(out_buf.iter()) {
@@ -267,7 +281,13 @@ fn test_guard_against_out_of_bounds_op_indices() {
     // 系列長 16 に対してインデックス 16 (範囲外 0..16) を指定
     let invalid_op_indices = vec![5i64, 16];
 
-    let result = engine.forward_raw(&input_ids, &attention_mask, &invalid_op_indices, dims);
+    let result = engine.forward_raw(
+        &input_ids,
+        &attention_mask,
+        &invalid_op_indices,
+        &[question_type_id(QuestionType::Choice)],
+        dims,
+    );
     assert!(
         result.is_err(),
         "範囲外の op_indices が拒絶されませんでした。"
@@ -298,7 +318,13 @@ fn test_guard_against_shape_mismatches() {
     let attention_mask = vec![1i64; 15]; // 長さ不一致 (15 != 16)
     let op_indices = vec![2i64, 4];
 
-    let result = engine.forward_raw(&input_ids, &attention_mask, &op_indices, dims);
+    let result = engine.forward_raw(
+        &input_ids,
+        &attention_mask,
+        &op_indices,
+        &[question_type_id(QuestionType::Choice)],
+        dims,
+    );
     assert!(result.is_err(), "形状不一致が拒絶されませんでした。");
 }
 

@@ -8,18 +8,23 @@ mod minimal_onnx;
 
 use std::sync::Arc;
 
-use minimal_onnx::{build_model, build_model_with_outputs, build_model_with_raw_version};
+use minimal_onnx::{
+    build_model, build_model_with_outputs, build_model_with_raw_version, build_typed_model,
+};
 use ort::value::Value;
 
 use sokuto_core::contract::model_spec::{
-    ContractVersion, METADATA_KEY_CONTRACT_VERSION, ModelInputDimensions,
+    ContractVersion, METADATA_KEY_CONTRACT_VERSION, ModelInputDimensions, OP_INDEX_PADDING,
+    question_type_id,
 };
 use sokuto_core::error::CoreError;
+use sokuto_core::schema::QuestionType;
 use sokuto_runtime::engine::{
     CacheCompressionMode, CachedStateFeatures, DualSessionEngine, InferenceEngine, SessionConfig,
     StateCacheManager,
 };
 use sokuto_runtime::error::RuntimeError;
+use sokuto_runtime::tokenizer::{BatchTokenizedQuestions, TokenizedQuestion};
 
 /// 旧構成の入力テンソル名一覧。
 const V1_INPUTS: [&str; 3] = ["input_ids", "attention_mask", "op_indices"];
@@ -92,6 +97,9 @@ fn test_engine_rejects_v1_model_without_compat_flag() {
 }
 
 /// 互換フラグで読み込んだ旧構成のモデルは、`question_type` を渡さずに推論できる。
+///
+/// モデルに無い入力を渡すと ONNX Runtime がエラーにするため、どの型でも推論が成功すれば、
+/// 型のテンソルを渡していないことになる。
 #[test]
 fn test_engine_loads_v1_model_with_compat_flag_and_runs_without_question_type() {
     let model = build_model(&V1_INPUTS, None);
@@ -101,10 +109,206 @@ fn test_engine_loads_v1_model_with_compat_flag_and_runs_without_question_type() 
     assert_eq!(engine.contract_version(), ContractVersion::V1);
 
     let dims = ModelInputDimensions::new(1, 4, 2).unwrap();
+    for question_type in ALL_QUESTION_TYPES {
+        let logits = engine
+            .forward_raw(
+                &[1, 2, 3, 4],
+                &[1, 1, 1, 1],
+                &[1, 3],
+                &[question_type_id(question_type)],
+                dims,
+            )
+            .unwrap_or_else(|e| panic!("{question_type:?} の推論に失敗: {e}"));
+        assert_eq!(
+            logits,
+            vec![vec![1.0, 3.0]],
+            "{question_type:?} の出力の確認に失敗。"
+        );
+    }
+}
+
+/// すべての質問の型。
+const ALL_QUESTION_TYPES: [QuestionType; 3] = [
+    QuestionType::Choice,
+    QuestionType::Score,
+    QuestionType::Noul,
+];
+
+/// 型の入力を持つ v2 のモデルを、互換フラグ無しで読み込む。
+fn load_typed_v2_engine() -> InferenceEngine {
+    let engine = InferenceEngine::from_bytes(&build_typed_model(Some("2.0")), config(false))
+        .expect("v2 のモデルの読み込みに失敗。");
+    assert_eq!(engine.contract_version(), ContractVersion::V2);
+    engine
+}
+
+/// v2 のモデルには、行ごとの型の番号をそのまま `question_type` として渡す。
+///
+/// 組み立てたモデルの `logits` は `op_indices` にその行の型の番号を足した値になる。
+/// パディングの候補 (-1) にも同じ番号が足される。
+#[test]
+fn test_engine_passes_question_type_of_each_row_to_v2_model() {
+    let engine = load_typed_v2_engine();
+    let dims = ModelInputDimensions::new(3, 4, 2).unwrap();
+    let input_ids = [1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 0, 0];
+    let attention_mask = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0];
+    let op_indices = [1, 3, 1, 3, 1, OP_INDEX_PADDING];
+    let question_types = [
+        question_type_id(QuestionType::Noul),
+        question_type_id(QuestionType::Choice),
+        question_type_id(QuestionType::Score),
+    ];
+    let expected = vec![vec![3.0, 5.0], vec![1.0, 3.0], vec![2.0, 0.0]];
+
     let logits = engine
-        .forward_raw(&[1, 2, 3, 4], &[1, 1, 1, 1], &[1, 3], dims)
+        .forward_raw(
+            &input_ids,
+            &attention_mask,
+            &op_indices,
+            &question_types,
+            dims,
+        )
         .expect("推論に成功すること。");
-    assert_eq!(logits, vec![vec![1.0, 3.0]]);
+    assert_eq!(logits, expected);
+
+    let mut out_logits = [0.0f64; 6];
+    engine
+        .forward_raw_into(
+            &input_ids,
+            &attention_mask,
+            &op_indices,
+            &question_types,
+            dims,
+            &mut out_logits,
+        )
+        .expect("バッファへの推論に失敗。");
+    assert_eq!(out_logits, [3.0, 5.0, 1.0, 3.0, 2.0, 0.0]);
+}
+
+/// 1 問の推論は、トークナイズ結果に記録した型を渡す。
+#[test]
+fn test_engine_forward_question_passes_tokenized_question_type_to_v2_model() {
+    let engine = load_typed_v2_engine();
+
+    for question_type in ALL_QUESTION_TYPES {
+        let tokenized = TokenizedQuestion {
+            input_ids: vec![1, 2, 3, 4],
+            attention_mask: vec![1, 1, 1, 1],
+            op_indices: vec![1, 3],
+            option_keys: vec!["a".to_string(), "b".to_string()],
+            question_type,
+        };
+        let id = question_type_id(question_type) as f64;
+
+        let logits = engine
+            .forward_question(&tokenized)
+            .unwrap_or_else(|e| panic!("{question_type:?} の推論に失敗: {e}"));
+        assert_eq!(
+            logits,
+            vec![1.0 + id, 3.0 + id],
+            "{question_type:?} の型の受け渡しに失敗。"
+        );
+    }
+}
+
+/// 複数問の推論は、バッチに記録した質問ごとの型の番号を渡す。
+#[test]
+fn test_engine_forward_batch_tokenized_passes_question_types_to_v2_model() {
+    let engine = load_typed_v2_engine();
+    let batch = BatchTokenizedQuestions {
+        input_ids: vec![1, 2, 3, 4, 1, 2, 3, 0],
+        attention_mask: vec![1, 1, 1, 1, 1, 1, 1, 0],
+        op_indices: vec![1, 2, 3, 1, 2, OP_INDEX_PADDING],
+        question_types: vec![
+            question_type_id(QuestionType::Score),
+            question_type_id(QuestionType::Noul),
+        ],
+        dims: ModelInputDimensions::new(2, 4, 3).unwrap(),
+        question_keys: vec!["urgency".to_string(), "wants_refund".to_string()],
+        candidate_counts: vec![3, 2],
+        option_keys_per_q: vec![
+            vec!["0".to_string(), "1".to_string(), "2".to_string()],
+            vec!["true".to_string(), "false".to_string()],
+        ],
+    };
+
+    let logits = engine
+        .forward_batch_tokenized(&batch)
+        .expect("推論に失敗。");
+    assert_eq!(logits["urgency"], vec![2.0, 3.0, 4.0]);
+    assert_eq!(logits["wants_refund"], vec![3.0, 4.0]);
+}
+
+/// 推論のエラーが、入力の検査によるものかを確かめる。
+fn assert_invalid_tensor_data(result: Result<Vec<Vec<f64>>, RuntimeError>, case: &str) {
+    match result {
+        Err(RuntimeError::InvalidTensorData(message)) => assert!(
+            message.contains("question_type"),
+            "{case}: 拒否の理由の記載に失敗: {message}"
+        ),
+        Err(other) => panic!("{case}: 入力の検査以外のエラーで失敗: {other}"),
+        Ok(logits) => panic!("{case}: 拒否に失敗。出力: {logits:?}"),
+    }
+}
+
+/// 型の番号の数がバッチサイズと違う入力は、版によらず推論の前に拒否する。
+#[test]
+fn test_engine_rejects_question_types_whose_length_differs_from_batch_size() {
+    let engines = [
+        (
+            "v1",
+            InferenceEngine::from_bytes(&build_model(&V1_INPUTS, None), config(true)).unwrap(),
+        ),
+        ("v2", load_typed_v2_engine()),
+    ];
+    let dims = ModelInputDimensions::new(1, 4, 2).unwrap();
+
+    for (version, engine) in &engines {
+        for question_types in [&[][..], &[0, 0][..]] {
+            let case = format!("{version} で長さ {}", question_types.len());
+            assert_invalid_tensor_data(
+                engine.forward_raw(&[1, 2, 3, 4], &[1, 1, 1, 1], &[1, 3], question_types, dims),
+                &case,
+            );
+        }
+    }
+}
+
+/// `question_type_id` が返さない番号は、版によらず推論の前に拒否する。
+///
+/// グラフは番号の範囲を検査せず、-1 を末尾の型として計算するため、ランタイムで止める。
+#[test]
+fn test_engine_rejects_unknown_question_type_id() {
+    let engines = [
+        (
+            "v1",
+            InferenceEngine::from_bytes(&build_model(&V1_INPUTS, None), config(true)).unwrap(),
+        ),
+        ("v2", load_typed_v2_engine()),
+    ];
+    let dims = ModelInputDimensions::new(2, 4, 2).unwrap();
+    let input_ids = [1, 2, 3, 4, 1, 2, 3, 4];
+    let attention_mask = [1; 8];
+    let op_indices = [1, 3, 1, 3];
+
+    for (version, engine) in &engines {
+        for invalid in [-1, 3, i64::MIN, i64::MAX] {
+            // 正しい番号の前と後のどちらに置いても、拒否されることを確かめる。
+            for question_types in [[invalid, 0], [0, invalid]] {
+                let case = format!("{version} で番号の列 {question_types:?}");
+                assert_invalid_tensor_data(
+                    engine.forward_raw(
+                        &input_ids,
+                        &attention_mask,
+                        &op_indices,
+                        &question_types,
+                        dims,
+                    ),
+                    &case,
+                );
+            }
+        }
+    }
 }
 
 /// 版の宣言の有無から、組み立てたモデルに期待する版を返す。
@@ -356,22 +560,39 @@ fn test_engine_loads_v2_model_with_auxiliary_outputs() {
     }
 }
 
-/// 版 2.x の推論は `question_type` を渡すまで実行できないため、出力の取り出しは旧構成で確かめる。
+/// 出力の取り出しは旧構成と、版 2.1 の型の入力を持つ構成の両方で確かめる。
 #[test]
 fn test_engine_reads_logits_by_name_when_auxiliary_output_precedes() {
-    let model = build_model_with_outputs(
-        &V1_INPUTS,
-        None,
-        &[("ood_logit", "input_ids"), ("logits", "op_indices")],
-    );
-    let engine = InferenceEngine::from_bytes(&model, config(true))
-        .expect("任意の出力を持つモデルの読み込みに成功すること。");
+    let outputs = [("ood_logit", "input_ids"), ("logits", "op_indices")];
+    let cases = [
+        (
+            "v1",
+            build_model_with_outputs(&V1_INPUTS, None, &outputs),
+            true,
+        ),
+        (
+            "v2",
+            build_model_with_outputs(&V2_INPUTS, Some(b"2.1"), &outputs),
+            false,
+        ),
+    ];
 
-    let dims = ModelInputDimensions::new(1, 4, 2).unwrap();
-    let logits = engine
-        .forward_raw(&[5, 6, 7, 8], &[1, 1, 1, 1], &[1, 3], dims)
-        .expect("推論に成功すること。");
-    assert_eq!(logits, vec![vec![1.0, 3.0]]);
+    for (version, model, allow) in cases {
+        let engine = InferenceEngine::from_bytes(&model, config(allow))
+            .expect("任意の出力を持つモデルの読み込みに失敗。");
+
+        let dims = ModelInputDimensions::new(1, 4, 2).unwrap();
+        let logits = engine
+            .forward_raw(
+                &[5, 6, 7, 8],
+                &[1, 1, 1, 1],
+                &[1, 3],
+                &[question_type_id(QuestionType::Score)],
+                dims,
+            )
+            .unwrap_or_else(|e| panic!("{version} の推論に失敗: {e}"));
+        assert_eq!(logits, vec![vec![1.0, 3.0]], "{version} の取り出しに失敗。");
+    }
 }
 
 /// 分離構成も、質問側のモデルに `logits` が無ければ読み込みの時点で拒否する。

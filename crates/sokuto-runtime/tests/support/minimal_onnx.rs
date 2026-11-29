@@ -5,7 +5,7 @@
 //! `#[path]` で複数のテストから取り込む。
 
 use sokuto_core::contract::model_spec::{
-    METADATA_KEY_CONTRACT_VERSION, TENSOR_STATE_HIDDEN_STATES,
+    METADATA_KEY_CONTRACT_VERSION, TENSOR_QUESTION_TYPE, TENSOR_STATE_HIDDEN_STATES,
 };
 
 /// Protocol Buffers の可変長整数を書き込む。
@@ -56,7 +56,8 @@ const DEFAULT_OUTPUTS: [(&str, &str); 1] = [("logits", "op_indices")];
 /// `op_indices` を `float` に変換して `logits` とするだけの ONNX モデルを組み立てる。
 ///
 /// ほかの入力は宣言だけを持つ。入力は `int64` の 2 次元で、`state_hidden_states` だけは `float` の
-/// 3 次元とする。`declared_version` を指定した場合は `metadata_props` に版を書く。
+/// 3 次元、`question_type` だけは `int64` の 1 次元 (`[batch_size]`) とする。
+/// `declared_version` を指定した場合は `metadata_props` に版を書く。
 pub fn build_model(input_names: &[&str], declared_version: Option<&str>) -> Vec<u8> {
     build_model_with_raw_version(input_names, declared_version.map(str::as_bytes))
 }
@@ -78,7 +79,6 @@ pub fn build_model_with_outputs(
     outputs: &[(&str, &str)],
 ) -> Vec<u8> {
     const FLOAT: u64 = 1;
-    const INT64: u64 = 7;
     const ATTRIBUTE_TYPE_INT: u64 = 2;
 
     let mut attribute = Vec::new();
@@ -86,25 +86,98 @@ pub fn build_model_with_outputs(
     int_field(&mut attribute, 3, FLOAT);
     int_field(&mut attribute, 20, ATTRIBUTE_TYPE_INT);
 
-    let mut graph = Vec::new();
+    let mut nodes = Vec::new();
     for (output_name, source_name) in outputs {
         let mut node = Vec::new();
         bytes_field(&mut node, 1, source_name.as_bytes());
         bytes_field(&mut node, 2, output_name.as_bytes());
         bytes_field(&mut node, 4, b"Cast");
         bytes_field(&mut node, 5, &attribute);
-        bytes_field(&mut graph, 1, &node);
+        nodes.push(node);
+    }
+    let output_names: Vec<&str> = outputs.iter().map(|(name, _)| *name).collect();
+    assemble_model(input_names, declared_version, &nodes, &output_names)
+}
+
+/// `logits` を、`op_indices` の各行にその行の `question_type` の値を足した値とするモデルを組み立てる。
+///
+/// 入力は `input_ids`、`attention_mask`、`op_indices`、`question_type` の 4 つで、
+/// `logits[b][k] = op_indices[b][k] + question_type[b]` となる。行ごとに渡した型の番号を、
+/// 出力から読み取れる。`declared_version` を指定した場合は `metadata_props` に版を書く。
+// このファイルを取り込む `sokuto-server` の `contract_startup` は推論しないため、使わない。
+#[allow(dead_code)]
+pub fn build_typed_model(declared_version: Option<&str>) -> Vec<u8> {
+    const FLOAT: u64 = 1;
+    const ATTRIBUTE_TYPE_INT: u64 = 2;
+
+    // 行ごとの加算は、`[batch_size]` の型を末尾の軸に合わせるため、転置してから行う。
+    let mut transpose_options = Vec::new();
+    bytes_field(&mut transpose_options, 1, b"op_indices");
+    bytes_field(&mut transpose_options, 2, b"options_by_batch");
+    bytes_field(&mut transpose_options, 4, b"Transpose");
+
+    let mut add_type = Vec::new();
+    bytes_field(&mut add_type, 1, b"options_by_batch");
+    bytes_field(&mut add_type, 1, TENSOR_QUESTION_TYPE.as_bytes());
+    bytes_field(&mut add_type, 2, b"typed_by_batch");
+    bytes_field(&mut add_type, 4, b"Add");
+
+    let mut transpose_back = Vec::new();
+    bytes_field(&mut transpose_back, 1, b"typed_by_batch");
+    bytes_field(&mut transpose_back, 2, b"typed_options");
+    bytes_field(&mut transpose_back, 4, b"Transpose");
+
+    let mut attribute = Vec::new();
+    bytes_field(&mut attribute, 1, b"to");
+    int_field(&mut attribute, 3, FLOAT);
+    int_field(&mut attribute, 20, ATTRIBUTE_TYPE_INT);
+    let mut cast = Vec::new();
+    bytes_field(&mut cast, 1, b"typed_options");
+    bytes_field(&mut cast, 2, b"logits");
+    bytes_field(&mut cast, 4, b"Cast");
+    bytes_field(&mut cast, 5, &attribute);
+
+    assemble_model(
+        &[
+            "input_ids",
+            "attention_mask",
+            "op_indices",
+            TENSOR_QUESTION_TYPE,
+        ],
+        declared_version.map(str::as_bytes),
+        &[transpose_options, add_type, transpose_back, cast],
+        &["logits"],
+    )
+}
+
+/// ノードの列と入出力の宣言から、ONNX モデルのバイト列を組み立てる。
+///
+/// 出力は `float` の `[batch_size, num_options]` として宣言する。
+fn assemble_model(
+    input_names: &[&str],
+    declared_version: Option<&[u8]>,
+    nodes: &[Vec<u8>],
+    output_names: &[&str],
+) -> Vec<u8> {
+    const FLOAT: u64 = 1;
+    const INT64: u64 = 7;
+
+    let mut graph = Vec::new();
+    for node in nodes {
+        bytes_field(&mut graph, 1, node);
     }
     bytes_field(&mut graph, 2, b"contract_test");
     for name in input_names {
         let info = if *name == TENSOR_STATE_HIDDEN_STATES {
             value_info(name, FLOAT, &["batch_size", "state_length", "hidden_size"])
+        } else if *name == TENSOR_QUESTION_TYPE {
+            value_info(name, INT64, &["batch_size"])
         } else {
             value_info(name, INT64, &["batch_size", "length"])
         };
         bytes_field(&mut graph, 11, &info);
     }
-    for (output_name, _) in outputs {
+    for output_name in output_names {
         let info = value_info(output_name, FLOAT, &["batch_size", "num_options"]);
         bytes_field(&mut graph, 12, &info);
     }

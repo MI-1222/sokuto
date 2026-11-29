@@ -12,7 +12,7 @@ pub use batch::{BatchTokenizedQuestions, PackedTokenizedBatch};
 use std::path::Path;
 
 use sokuto_core::contract::model_spec::{MAX_SEQUENCE_LENGTH, TOKEN_OPTION_MARKER};
-use sokuto_core::schema::Question;
+use sokuto_core::schema::{Question, QuestionType};
 
 use crate::error::{Result, RuntimeError};
 use prompt::format_prompt;
@@ -28,6 +28,8 @@ pub struct TokenizedQuestion {
     pub op_indices: Vec<i64>,
     /// プロンプト出現順に整列した候補識別子キー列。
     pub option_keys: Vec<String>,
+    /// エンコード元の質問の型。単一モデルの推論では、契約 v2 のモデルに `question_type` テンソルとして渡す。
+    pub question_type: QuestionType,
 }
 
 /// Jev システム用高速トークナイザー。
@@ -341,13 +343,14 @@ impl JevTokenizer {
             attention_mask,
             op_indices,
             option_keys: formatted.option_keys,
+            question_type: question.question_type,
         })
     }
 
     /// 単一の質問定義から `QueryEvaluator` 入力用トークン列および `[OP]` マーカー位置を生成する。
     ///
     /// # 戻り値
-    /// - `TokenizedQuestion`: Query 部分の `input_ids`、`attention_mask`、`op_indices`、`option_keys`。
+    /// - `TokenizedQuestion`: Query 部分の `input_ids`、`attention_mask`、`op_indices`、`option_keys` と、質問の `question_type`。
     pub fn encode_query(&self, question: &Question) -> Result<TokenizedQuestion> {
         self.encode_query_with_max_len(question, self.max_sequence_length)
     }
@@ -401,6 +404,7 @@ impl JevTokenizer {
             attention_mask,
             op_indices,
             option_keys: formatted.option_keys,
+            question_type: question.question_type,
         })
     }
 
@@ -720,5 +724,52 @@ mod tests {
             res,
             Err(RuntimeError::PromptExceedsMaxLength { .. })
         ));
+    }
+
+    /// 型ごとの質問を 1 つずつ作る。
+    fn questions_of_each_type() -> [Question; 3] {
+        let mut criteria = IndexMap::new();
+        criteria.insert("refund".to_string(), "返金".to_string());
+        criteria.insert("exchange".to_string(), "交換".to_string());
+        [
+            Question::new_choice("対応を選んでください。", criteria),
+            Question::new_score(
+                "緊急度を評価してください。",
+                vec!["低".to_string(), "中".to_string(), "高".to_string()],
+            ),
+            Question::new_noul("返金を求めていますか?"),
+        ]
+    }
+
+    /// 単一モデル用と分離構成用のエンコードは、どちらも質問の型を結果に残す。
+    #[test]
+    fn test_encode_records_question_type_of_each_question() {
+        let Some(path) = default_tokenizer_path() else {
+            return;
+        };
+        let tokenizer = JevTokenizer::from_file(&path).unwrap();
+        let state_ids = tokenizer.encode_state("商品が壊れていました。").unwrap();
+
+        for question in questions_of_each_type() {
+            let expected = question.question_type;
+            let encoded = [
+                (
+                    "encode_question",
+                    tokenizer.encode_question("商品が壊れていました。", &question),
+                ),
+                (
+                    "encode_with_pretokenized_state",
+                    tokenizer.encode_with_pretokenized_state(&state_ids, &question, 8192),
+                ),
+                ("encode_query", tokenizer.encode_query(&question)),
+            ];
+            for (name, result) in encoded {
+                let tokenized = result.unwrap_or_else(|e| panic!("{name} のエンコードに失敗: {e}"));
+                assert_eq!(
+                    tokenized.question_type, expected,
+                    "{name} の質問の型の記録に失敗。"
+                );
+            }
+        }
     }
 }

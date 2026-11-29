@@ -28,7 +28,7 @@ pub struct TokenizedQuestion {
     pub op_indices: Vec<i64>,
     /// プロンプト出現順に整列した候補識別子キー列。
     pub option_keys: Vec<String>,
-    /// エンコード元の質問の型。単一モデルの推論では、契約 v2 のモデルに `question_type` テンソルとして渡す。
+    /// エンコード元の質問の型。推論では、契約 v2 のモデルに `question_type` テンソルとして渡す。
     pub question_type: QuestionType,
 }
 

@@ -150,6 +150,66 @@ pub fn build_typed_model(declared_version: Option<&str>) -> Vec<u8> {
     )
 }
 
+/// `logits` を、`op_indices` の各行にその行の `question_type + 1` を掛けた値とするモデルを組み立てる。
+///
+/// `logits[b][k] = op_indices[b][k] * (question_type[b] + 1)` となる。[`build_typed_model`] の加算と違い、
+/// 型が変わると候補の間の差も変わるため、softmax の後の確率からも型の取り違えを検出できる。
+/// `input_names` には `op_indices` と `question_type` を含める。ほかの入力は宣言だけを持つため、
+/// 単一モデルと分離構成の質問側モデルの両方を組み立てられる。
+// このファイルを取り込む `sokuto-server` の `contract_startup` は推論しないため、使わない。
+#[allow(dead_code)]
+pub fn build_type_scaled_model(input_names: &[&str], declared_version: Option<&str>) -> Vec<u8> {
+    const FLOAT: u64 = 1;
+    const ATTRIBUTE_TYPE_INT: u64 = 2;
+
+    // 行ごとの演算は、`[batch_size]` の型を末尾の軸に合わせるため、転置してから行う。
+    let mut transpose_options = Vec::new();
+    bytes_field(&mut transpose_options, 1, b"op_indices");
+    bytes_field(&mut transpose_options, 2, b"options_by_batch");
+    bytes_field(&mut transpose_options, 4, b"Transpose");
+
+    let mut multiply_type = Vec::new();
+    bytes_field(&mut multiply_type, 1, b"options_by_batch");
+    bytes_field(&mut multiply_type, 1, TENSOR_QUESTION_TYPE.as_bytes());
+    bytes_field(&mut multiply_type, 2, b"multiplied_by_batch");
+    bytes_field(&mut multiply_type, 4, b"Mul");
+
+    // `x * t + x` とすることで、定数を持たずに `x * (t + 1)` にする。
+    let mut add_options = Vec::new();
+    bytes_field(&mut add_options, 1, b"multiplied_by_batch");
+    bytes_field(&mut add_options, 1, b"options_by_batch");
+    bytes_field(&mut add_options, 2, b"scaled_by_batch");
+    bytes_field(&mut add_options, 4, b"Add");
+
+    let mut transpose_back = Vec::new();
+    bytes_field(&mut transpose_back, 1, b"scaled_by_batch");
+    bytes_field(&mut transpose_back, 2, b"scaled_options");
+    bytes_field(&mut transpose_back, 4, b"Transpose");
+
+    let mut attribute = Vec::new();
+    bytes_field(&mut attribute, 1, b"to");
+    int_field(&mut attribute, 3, FLOAT);
+    int_field(&mut attribute, 20, ATTRIBUTE_TYPE_INT);
+    let mut cast = Vec::new();
+    bytes_field(&mut cast, 1, b"scaled_options");
+    bytes_field(&mut cast, 2, b"logits");
+    bytes_field(&mut cast, 4, b"Cast");
+    bytes_field(&mut cast, 5, &attribute);
+
+    assemble_model(
+        input_names,
+        declared_version.map(str::as_bytes),
+        &[
+            transpose_options,
+            multiply_type,
+            add_options,
+            transpose_back,
+            cast,
+        ],
+        &["logits"],
+    )
+}
+
 /// ノードの列と入出力の宣言から、ONNX モデルのバイト列を組み立てる。
 ///
 /// 出力は `float` の `[batch_size, num_options]` として宣言する。

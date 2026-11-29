@@ -9,8 +9,10 @@ mod minimal_onnx;
 use std::sync::Arc;
 
 use minimal_onnx::{
-    build_model, build_model_with_outputs, build_model_with_raw_version, build_typed_model,
+    build_model, build_model_with_outputs, build_model_with_raw_version, build_type_scaled_model,
+    build_typed_model,
 };
+use ort::session::Session;
 use ort::value::Value;
 
 use sokuto_core::contract::model_spec::{
@@ -20,8 +22,8 @@ use sokuto_core::contract::model_spec::{
 use sokuto_core::error::CoreError;
 use sokuto_core::schema::QuestionType;
 use sokuto_runtime::engine::{
-    CacheCompressionMode, CachedStateFeatures, DualSessionEngine, InferenceEngine, SessionConfig,
-    StateCacheManager,
+    CacheCompressionMode, CachedStateFeatures, DualSessionEngine, ExecutionProvider,
+    InferenceEngine, SessionConfig, StateCacheManager,
 };
 use sokuto_runtime::error::RuntimeError;
 use sokuto_runtime::tokenizer::{BatchTokenizedQuestions, TokenizedQuestion};
@@ -493,10 +495,24 @@ fn test_dual_engine_runs_v1_query_without_question_type() {
     let state = dummy_state_features();
 
     let dims = ModelInputDimensions::new(1, 4, 2).unwrap();
-    let logits = engine
-        .evaluate_query_with_cache(&state, &[1, 1], &[1, 2, 3, 4], &[1, 1, 1, 1], &[1, 3], dims)
-        .expect("推論に成功すること。");
-    assert_eq!(logits, vec![vec![1.0, 3.0]]);
+    for question_type in ALL_QUESTION_TYPES {
+        let logits = engine
+            .evaluate_query_with_cache(
+                &state,
+                &[1, 1],
+                &[1, 2, 3, 4],
+                &[1, 1, 1, 1],
+                &[1, 3],
+                &[question_type_id(question_type)],
+                dims,
+            )
+            .unwrap_or_else(|e| panic!("{question_type:?} の推論に失敗: {e}"));
+        assert_eq!(
+            logits,
+            vec![vec![1.0, 3.0]],
+            "{question_type:?} の出力の確認に失敗。"
+        );
+    }
 }
 
 /// ファイルパスから読み込む分離構成でも、質問側のモデルの版を判定する。
@@ -650,20 +666,347 @@ fn test_dual_engine_checks_outputs_of_v2_query_model() {
     }
 }
 
+/// 分離構成の出力の取り出しも、旧構成と、版 2.1 の型の入力を持つ構成の両方で確かめる。
 #[test]
 fn test_dual_engine_reads_logits_by_name_when_auxiliary_output_precedes() {
-    let query_model = build_model_with_outputs(
-        &QUERY_INPUTS,
-        None,
-        &[("ood_logit", "query_ids"), ("logits", "op_indices")],
-    );
-    let engine = load_dual(&build_model(&V1_INPUTS, None), &query_model, true)
-        .expect("任意の出力を持つモデルの読み込みに成功すること。");
+    let outputs = [("ood_logit", "query_ids"), ("logits", "op_indices")];
+    let v2_inputs = query_v2_inputs();
+    let cases = [
+        (
+            "v1",
+            build_model_with_outputs(&QUERY_INPUTS, None, &outputs),
+            true,
+        ),
+        (
+            "v2",
+            build_model_with_outputs(&v2_inputs, Some(b"2.1"), &outputs),
+            false,
+        ),
+    ];
+
+    for (version, query_model, allow) in cases {
+        let engine = load_dual(&build_model(&V1_INPUTS, None), &query_model, allow)
+            .expect("任意の出力を持つモデルの読み込みに失敗。");
+        let state = dummy_state_features();
+
+        let dims = ModelInputDimensions::new(1, 4, 2).unwrap();
+        let logits = engine
+            .evaluate_query_with_cache(
+                &state,
+                &[1, 1],
+                &[5, 6, 7, 8],
+                &[1, 1, 1, 1],
+                &[1, 3],
+                &[question_type_id(QuestionType::Score)],
+                dims,
+            )
+            .unwrap_or_else(|e| panic!("{version} の推論に失敗: {e}"));
+        assert_eq!(logits, vec![vec![1.0, 3.0]], "{version} の取り出しに失敗。");
+    }
+}
+
+/// 型の入力を持つ、分離構成の質問側モデルの入力テンソル名一覧を返す。
+fn query_v2_inputs() -> Vec<&'static str> {
+    let mut inputs = QUERY_INPUTS.to_vec();
+    inputs.push("question_type");
+    inputs
+}
+
+/// 型で候補間の差が変わる質問側モデル (版 2.0) を、互換フラグ無しで読み込む。
+fn load_typed_v2_dual_engine() -> DualSessionEngine {
+    load_dual(
+        &build_model(&V1_INPUTS, None),
+        &build_type_scaled_model(&query_v2_inputs(), Some("2.0")),
+        false,
+    )
+    .expect("v2 の分離モデルの読み込みに失敗。")
+}
+
+/// 3 行のバッチの入力。型は Noul、Choice、Score の順で、末尾の行は候補が 1 つ足りない。
+const BATCH_QUERY_IDS: [i64; 12] = [1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 0, 0];
+const BATCH_QUERY_MASK: [i64; 12] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0];
+const BATCH_STATE_MASK: [i64; 6] = [1; 6];
+const BATCH_OP_INDICES: [i64; 6] = [1, 3, 1, 3, 1, OP_INDEX_PADDING];
+
+/// [`BATCH_OP_INDICES`] の各行の型の番号を返す。
+fn batch_question_types() -> [i64; 3] {
+    [
+        question_type_id(QuestionType::Noul),
+        question_type_id(QuestionType::Choice),
+        question_type_id(QuestionType::Score),
+    ]
+}
+
+/// [`build_type_scaled_model`] が [`batch_question_types`] の入力に返すロジット。
+fn batch_expected_logits() -> Vec<Vec<f64>> {
+    vec![vec![3.0, 9.0], vec![1.0, 3.0], vec![2.0, -2.0]]
+}
+
+/// 型の入力を持たない質問側モデルが、[`BATCH_OP_INDICES`] の入力に返すロジット。
+fn batch_untyped_logits() -> Vec<Vec<f64>> {
+    vec![vec![1.0, 3.0], vec![1.0, 3.0], vec![1.0, -1.0]]
+}
+
+/// 3 行のバッチを分離構成で推論する。
+fn run_dual_batch(engine: &DualSessionEngine) -> Result<Vec<Vec<f64>>, RuntimeError> {
+    engine.evaluate_query_with_cache(
+        &dummy_state_features(),
+        &BATCH_STATE_MASK,
+        &BATCH_QUERY_IDS,
+        &BATCH_QUERY_MASK,
+        &BATCH_OP_INDICES,
+        &batch_question_types(),
+        ModelInputDimensions::new(3, 4, 2).unwrap(),
+    )
+}
+
+/// ファイルパスから読み込んだ分離構成も、判定した版に従って型を渡す。
+#[test]
+fn test_dual_engine_loaded_from_files_passes_question_type_only_to_v2_query_model() {
+    let dir = std::env::temp_dir().join(format!(
+        "sokuto_dual_question_type_test_{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("一時ディレクトリの作成に失敗。");
+    let state_path = dir.join("state_encoder.onnx");
+    std::fs::write(&state_path, build_model(&V1_INPUTS, None)).expect("モデルの書き込みに失敗。");
+
+    let cases = [
+        (
+            "v1",
+            build_model(&QUERY_INPUTS, None),
+            true,
+            batch_untyped_logits(),
+        ),
+        (
+            "v2",
+            build_type_scaled_model(&query_v2_inputs(), Some("2.0")),
+            false,
+            batch_expected_logits(),
+        ),
+    ];
+    for (version, query_model, allow, expected) in cases {
+        let query_path = dir.join(format!("query_evaluator_{version}.onnx"));
+        std::fs::write(&query_path, query_model).expect("モデルの書き込みに失敗。");
+        let cache = Arc::new(StateCacheManager::new(
+            1024 * 1024,
+            60,
+            CacheCompressionMode::None,
+        ));
+        let engine = DualSessionEngine::new(&state_path, &query_path, config(allow), cache)
+            .unwrap_or_else(|e| panic!("{version} の読み込みに失敗: {e}"));
+
+        let logits =
+            run_dual_batch(&engine).unwrap_or_else(|e| panic!("{version} の推論に失敗: {e}"));
+        assert_eq!(logits, expected, "{version} の出力の確認に失敗。");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// v2 の分離モデルには、行ごとの型の番号をそのまま `question_type` として渡す。
+///
+/// キャッシュから State を展開する経路と、構築済みの State テンソルを使う経路の両方で確かめる。
+#[test]
+fn test_dual_engine_passes_question_type_of_each_row_to_v2_query_model() {
+    let engine = load_typed_v2_dual_engine();
+    let state = dummy_state_features();
+    let dims = ModelInputDimensions::new(3, 4, 2).unwrap();
+
+    let logits = engine
+        .evaluate_query_with_cache(
+            &state,
+            &BATCH_STATE_MASK,
+            &BATCH_QUERY_IDS,
+            &BATCH_QUERY_MASK,
+            &BATCH_OP_INDICES,
+            &batch_question_types(),
+            dims,
+        )
+        .expect("キャッシュを使う推論に失敗。");
+    assert_eq!(logits, batch_expected_logits());
+
+    let state_value = state
+        .as_ort_value_for_batch(3)
+        .expect("State テンソルの展開に失敗。");
+    let logits = engine
+        .evaluate_query_with_state_value(
+            state_value.as_ref(),
+            state.seq_len(),
+            &BATCH_STATE_MASK,
+            &BATCH_QUERY_IDS,
+            &BATCH_QUERY_MASK,
+            &BATCH_OP_INDICES,
+            &batch_question_types(),
+            dims,
+        )
+        .expect("State テンソルを使う推論に失敗。");
+    assert_eq!(logits, batch_expected_logits());
+}
+
+/// 非同期の推論も、行ごとの型の番号を渡す。
+#[tokio::test]
+async fn test_dual_engine_async_query_passes_question_types_to_v2_query_model() {
+    let engine = Arc::new(load_typed_v2_dual_engine());
+
+    let logits = DualSessionEngine::evaluate_query_async(
+        engine,
+        Arc::new(dummy_state_features()),
+        BATCH_STATE_MASK.to_vec(),
+        BATCH_QUERY_IDS.to_vec(),
+        BATCH_QUERY_MASK.to_vec(),
+        BATCH_OP_INDICES.to_vec(),
+        batch_question_types().to_vec(),
+        ModelInputDimensions::new(3, 4, 2).unwrap(),
+    )
+    .await
+    .expect("推論タスクの終了待ちに失敗。")
+    .expect("非同期の推論に失敗。");
+    assert_eq!(logits, batch_expected_logits());
+}
+
+/// 分離構成の 1 問の推論は、トークナイズ結果に記録した型を渡す。
+#[test]
+fn test_dual_engine_forward_query_raw_passes_tokenized_question_type_to_v2_query_model() {
+    let engine = load_typed_v2_dual_engine();
     let state = dummy_state_features();
 
+    for question_type in ALL_QUESTION_TYPES {
+        let tokenized = TokenizedQuestion {
+            input_ids: vec![1, 2, 3, 4],
+            attention_mask: vec![1, 1, 1, 1],
+            op_indices: vec![1, 3],
+            option_keys: vec!["a".to_string(), "b".to_string()],
+            question_type,
+        };
+        let scale = (question_type_id(question_type) + 1) as f64;
+
+        let logits = engine
+            .forward_query_raw(&state, &tokenized)
+            .unwrap_or_else(|e| panic!("{question_type:?} の推論に失敗: {e}"));
+        assert_eq!(
+            logits,
+            vec![scale, 3.0 * scale],
+            "{question_type:?} の型の受け渡しに失敗。"
+        );
+    }
+}
+
+/// 旧構成と型の入力を持つ構成の分離エンジンを、版の名前を付けて返す。
+fn dual_engines_of_both_versions() -> [(&'static str, DualSessionEngine); 2] {
+    let v1 = load_dual(
+        &build_model(&V1_INPUTS, None),
+        &build_model(&QUERY_INPUTS, None),
+        true,
+    )
+    .expect("旧構成の分離モデルの読み込みに失敗。");
+    [("v1", v1), ("v2", load_typed_v2_dual_engine())]
+}
+
+/// 分離構成でも、型の番号の数がバッチサイズと違う入力は、版によらず推論の前に拒否する。
+#[test]
+fn test_dual_engine_rejects_question_types_whose_length_differs_from_batch_size() {
+    let state = dummy_state_features();
     let dims = ModelInputDimensions::new(1, 4, 2).unwrap();
-    let logits = engine
-        .evaluate_query_with_cache(&state, &[1, 1], &[5, 6, 7, 8], &[1, 1, 1, 1], &[1, 3], dims)
-        .expect("推論に成功すること。");
-    assert_eq!(logits, vec![vec![1.0, 3.0]]);
+
+    for (version, engine) in &dual_engines_of_both_versions() {
+        for question_types in [&[][..], &[0, 0][..]] {
+            let case = format!("{version} で長さ {}", question_types.len());
+            assert_invalid_tensor_data(
+                engine.evaluate_query_with_cache(
+                    &state,
+                    &[1, 1],
+                    &[1, 2, 3, 4],
+                    &[1, 1, 1, 1],
+                    &[1, 3],
+                    question_types,
+                    dims,
+                ),
+                &case,
+            );
+        }
+    }
+}
+
+/// 分離構成でも、`question_type_id` が返さない番号は、版によらず推論の前に拒否する。
+#[test]
+fn test_dual_engine_rejects_unknown_question_type_id() {
+    let state = dummy_state_features();
+    let dims = ModelInputDimensions::new(2, 4, 2).unwrap();
+
+    for (version, engine) in &dual_engines_of_both_versions() {
+        for invalid in [-1, 3, i64::MIN, i64::MAX] {
+            // 正しい番号の前と後のどちらに置いても、拒否されることを確かめる。
+            for question_types in [[invalid, 0], [0, invalid]] {
+                let case = format!("{version} で番号の列 {question_types:?}");
+                assert_invalid_tensor_data(
+                    engine.evaluate_query_with_cache(
+                        &state,
+                        &[1; 4],
+                        &[1, 2, 3, 4, 1, 2, 3, 4],
+                        &[1; 8],
+                        &[1, 3, 1, 3],
+                        &question_types,
+                        dims,
+                    ),
+                    &case,
+                );
+            }
+        }
+    }
+}
+
+/// モデルのバイト列から、読み込みの検査を通さずに ONNX Runtime のセッションを作る。
+fn raw_session(model: &[u8]) -> Session {
+    Session::builder()
+        .expect("セッションビルダーの生成に失敗。")
+        .commit_from_memory(model)
+        .expect("セッションの構築に失敗。")
+}
+
+/// 構築済みのセッションから作るエンジンも、質問側モデルに型の入力があるときだけ型を渡す。
+///
+/// 版の宣言は判定に使わないため、宣言と入力が食い違うモデルでも入力の有無に従う。
+#[test]
+fn test_dual_engine_from_sessions_passes_question_type_only_to_model_with_the_input() {
+    let v2_inputs = query_v2_inputs();
+    let cases = [
+        (
+            "型の入力あり、版の宣言あり",
+            build_type_scaled_model(&v2_inputs, Some("2.0")),
+            batch_expected_logits(),
+        ),
+        (
+            "型の入力あり、版の宣言なし",
+            build_type_scaled_model(&v2_inputs, None),
+            batch_expected_logits(),
+        ),
+        (
+            "型の入力なし、版の宣言なし",
+            build_model(&QUERY_INPUTS, None),
+            batch_untyped_logits(),
+        ),
+        (
+            "型の入力なし、版の宣言あり",
+            build_model(&QUERY_INPUTS, Some("2.0")),
+            batch_untyped_logits(),
+        ),
+    ];
+
+    for (case, query_model, expected) in cases {
+        let cache = Arc::new(StateCacheManager::new(
+            1024 * 1024,
+            60,
+            CacheCompressionMode::None,
+        ));
+        let engine = DualSessionEngine::from_sessions(
+            raw_session(&build_model(&V1_INPUTS, None)),
+            raw_session(&query_model),
+            ExecutionProvider::CPU,
+            cache,
+        );
+
+        let logits = run_dual_batch(&engine).unwrap_or_else(|e| panic!("{case}: 推論に失敗: {e}"));
+        assert_eq!(logits, expected, "{case}: 出力の確認に失敗。");
+    }
 }

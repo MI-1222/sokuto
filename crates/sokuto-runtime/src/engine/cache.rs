@@ -25,9 +25,9 @@ use ort::session::Session;
 use ort::value::{Tensor, Value};
 use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::contract::model_spec::{
-    ModelInputDimensions, TENSOR_ATTENTION_MASK, TENSOR_INPUT_IDS, TENSOR_LOGITS,
-    TENSOR_OP_INDICES, TENSOR_QUERY_IDS, TENSOR_QUERY_MASK, TENSOR_STATE_HIDDEN_STATES,
-    TENSOR_STATE_MASK,
+    ContractVersion, ModelInputDimensions, TENSOR_ATTENTION_MASK, TENSOR_INPUT_IDS, TENSOR_LOGITS,
+    TENSOR_OP_INDICES, TENSOR_QUERY_IDS, TENSOR_QUERY_MASK, TENSOR_QUESTION_TYPE,
+    TENSOR_STATE_HIDDEN_STATES, TENSOR_STATE_MASK, question_type_id,
 };
 use sokuto_core::gating::GatingConfig;
 use sokuto_core::schema::{Answer, Question};
@@ -38,6 +38,7 @@ use crate::engine::config::{ExecutionProvider, SessionConfig};
 use crate::engine::gating::{evaluate_and_gate_answer, evaluate_and_gate_answer_with_buf};
 use crate::engine::session::{
     acquire_pooled_session, build_session_pool, check_contract_version, ensure_logits_output,
+    validate_op_indices, validate_question_types,
 };
 use crate::error::{Result, RuntimeError};
 use crate::tokenizer::{JevTokenizer, TokenizedQuestion};
@@ -1139,14 +1140,18 @@ impl StateCacheManager {
 }
 
 /// 質問側のセッションプールについて、必須の出力と契約の版を確かめ、読み込みの可否を判定する。
-fn check_query_contract(query_sessions: &[Mutex<Session>], allow_contract_v1: bool) -> Result<()> {
+///
+/// 読み込める場合は、判定した版を返す。
+fn check_query_contract(
+    query_sessions: &[Mutex<Session>],
+    allow_contract_v1: bool,
+) -> Result<ContractVersion> {
     let session = query_sessions[0].lock().map_err(|e| {
         RuntimeError::ModelContractViolation(format!("セッションロック獲得失敗: {e}。"))
     })?;
     let output_names: Vec<&str> = session.outputs().iter().map(|o| o.name()).collect();
     ensure_logits_output(&output_names)?;
-    check_contract_version(&session, allow_contract_v1)?;
-    Ok(())
+    check_contract_version(&session, allow_contract_v1)
 }
 
 /// 2セッション分割型推論エンジン (`DualSessionEngine`)。
@@ -1163,6 +1168,11 @@ pub struct DualSessionEngine {
     next_query_idx: AtomicUsize,
     cache_manager: Arc<StateCacheManager>,
     active_provider: ExecutionProvider,
+    /// 質問側のモデルの契約の版。v2 の場合にだけ質問の型を渡す。
+    ///
+    /// [`DualSessionEngine::new`] と [`DualSessionEngine::from_bytes`] は読み込み時に判定した版を持つ。
+    /// [`DualSessionEngine::from_sessions`] は版の宣言を調べず、`question_type` の入力があれば v2 とする。
+    contract_version: ContractVersion,
 }
 
 impl DualSessionEngine {
@@ -1193,7 +1203,7 @@ impl DualSessionEngine {
             build_session_pool(&config, |mut b| b.commit_from_file(state_path))?;
         let (query_sessions, query_provider) =
             build_session_pool(&config, |mut b| b.commit_from_file(query_path))?;
-        check_query_contract(&query_sessions, config.allow_contract_v1)?;
+        let contract_version = check_query_contract(&query_sessions, config.allow_contract_v1)?;
 
         Ok(Self::init_with_pools(
             state_sessions,
@@ -1201,6 +1211,7 @@ impl DualSessionEngine {
             state_provider,
             query_provider,
             cache_manager,
+            contract_version,
         ))
     }
 
@@ -1224,7 +1235,7 @@ impl DualSessionEngine {
             build_session_pool(&config, |mut b| b.commit_from_memory(state_model_bytes))?;
         let (query_sessions, query_provider) =
             build_session_pool(&config, |mut b| b.commit_from_memory(query_model_bytes))?;
-        check_query_contract(&query_sessions, config.allow_contract_v1)?;
+        let contract_version = check_query_contract(&query_sessions, config.allow_contract_v1)?;
 
         Ok(Self::init_with_pools(
             state_sessions,
@@ -1232,6 +1243,7 @@ impl DualSessionEngine {
             state_provider,
             query_provider,
             cache_manager,
+            contract_version,
         ))
     }
 
@@ -1242,6 +1254,7 @@ impl DualSessionEngine {
         state_provider: ExecutionProvider,
         query_provider: ExecutionProvider,
         cache_manager: Arc<StateCacheManager>,
+        contract_version: ContractVersion,
     ) -> Self {
         if state_provider != query_provider {
             tracing::warn!(
@@ -1258,6 +1271,7 @@ impl DualSessionEngine {
             next_query_idx: AtomicUsize::new(0),
             cache_manager,
             active_provider: state_provider,
+            contract_version,
         }
     }
 
@@ -1265,12 +1279,23 @@ impl DualSessionEngine {
     ///
     /// 出力テンソルと契約の版は調べない。読み込み時の検査が要る場合は [`DualSessionEngine::new`] か
     /// [`DualSessionEngine::from_bytes`] を使う。
+    ///
+    /// 質問の型は、質問側のモデルに `question_type` の入力がある場合にだけ渡す。
     pub fn from_sessions(
         state_session: Session,
         query_session: Session,
         active_provider: ExecutionProvider,
         cache_manager: Arc<StateCacheManager>,
     ) -> Self {
+        let has_question_type = query_session
+            .inputs()
+            .iter()
+            .any(|input| input.name() == TENSOR_QUESTION_TYPE);
+        let contract_version = if has_question_type {
+            ContractVersion::V2
+        } else {
+            ContractVersion::V1
+        };
         Self {
             state_sessions: vec![Mutex::new(state_session)],
             query_sessions: vec![Mutex::new(query_session)],
@@ -1278,6 +1303,7 @@ impl DualSessionEngine {
             next_query_idx: AtomicUsize::new(0),
             cache_manager,
             active_provider,
+            contract_version,
         }
     }
 
@@ -1461,16 +1487,24 @@ impl DualSessionEngine {
 
     /// キャッシュされた `State` 特徴量をゼロコピーバインドして質問を推論する。
     ///
-    /// # 引数
+    /// # Arguments
     /// - `cached_state`: キャッシュされた `State` 特徴量。
     /// - `state_mask`: `State` マスク列 (`[batch_size, state_seq_len]`)。
     /// - `query_ids`: 質問トークンID列 (`[batch_size, query_seq_len]`)。
     /// - `query_mask`: 質問アテンションマスク列 (`[batch_size, query_seq_len]`)。
     /// - `op_indices`: 候補アンカーインデックス (`[batch_size, num_options]`)。
+    /// - `question_types`: 各サンプルの質問の型の番号 (`[batch_size]`)。番号は `question_type_id` で作る。
     /// - `query_dims`: 質問側の入力次元情報。
     ///
-    /// # 戻り値
+    /// # Returns
     /// 各バッチサンプルのロジット配列 (`Vec<Vec<f64>>`)。
+    ///
+    /// # Errors
+    /// - キャッシュされた特徴量を `query_dims.batch_size` に展開できない場合は、
+    ///   [`CachedStateFeatures::as_ort_value_for_batch`] のエラー。
+    /// - ほかの条件は [`DualSessionEngine::evaluate_query_with_state_value`] と同じ。
+    // 引数は ONNX の入力テンソルと 1 対 1 に対応するため、構造体にまとめない。
+    #[allow(clippy::too_many_arguments)]
     pub fn evaluate_query_with_cache(
         &self,
         cached_state: &CachedStateFeatures,
@@ -1478,6 +1512,7 @@ impl DualSessionEngine {
         query_ids: &[i64],
         query_mask: &[i64],
         op_indices: &[i64],
+        question_types: &[i64],
         query_dims: ModelInputDimensions,
     ) -> Result<Vec<Vec<f64>>> {
         let state_val = cached_state.as_ort_value_for_batch(query_dims.batch_size)?;
@@ -1488,6 +1523,7 @@ impl DualSessionEngine {
             query_ids,
             query_mask,
             op_indices,
+            question_types,
             query_dims,
         )
     }
@@ -1496,6 +1532,33 @@ impl DualSessionEngine {
     ///
     /// 複数チャンクのバッチ推論において、同一チャンク長の `state_val` を再利用して
     /// リピートテンソルの再生成アロケーションをスキップするために使用する。
+    ///
+    /// 質問の型は、契約 v2 の質問側モデルにだけ `question_type` テンソルとして渡す。
+    /// v1 (旧構成) のモデルは型の入力を持たないため渡さないが、`question_types` の検査は版によらず行う。
+    ///
+    /// # Arguments
+    /// - `state_val`: バッチサイズに展開した `State` 特徴量 (`[batch_size, state_seq_len, hidden_size]`)。
+    /// - `state_seq_len`: `State` の系列長。
+    /// - `state_mask`: `State` マスク列 (`[batch_size, state_seq_len]`)。
+    /// - `query_ids`: 質問トークンID列 (`[batch_size, query_seq_len]`)。
+    /// - `query_mask`: 質問アテンションマスク列 (`[batch_size, query_seq_len]`)。
+    /// - `op_indices`: 候補アンカーインデックス (`[batch_size, num_options]`)。
+    /// - `question_types`: 各サンプルの質問の型の番号 (`[batch_size]`)。番号は `question_type_id` で作る。
+    /// - `query_dims`: 質問側の入力次元情報。
+    ///
+    /// # Returns
+    /// 各バッチサンプルのロジット配列 (`Vec<Vec<f64>>`)。
+    ///
+    /// # Errors
+    /// - `state_mask` の長さが合わない場合は [`RuntimeError::CacheDimensionMismatch`]。
+    /// - ほかの入力の長さが `query_dims` と合わない場合は [`RuntimeError::InvalidTensorData`]。
+    /// - `op_indices` が系列の範囲外を指す場合は [`RuntimeError::InvalidTensorData`]。
+    /// - `question_types` に `question_type_id` の戻り値以外の番号がある場合は [`RuntimeError::InvalidTensorData`]。
+    /// - セッションのロック獲得に失敗した場合は [`RuntimeError::ModelContractViolation`]。
+    /// - 推論に失敗した場合は [`RuntimeError::Ort`]。
+    /// - 出力 `logits` が無い場合、または 2 次元でない場合は [`RuntimeError::ModelContractViolation`]。
+    /// - 出力の次元の大きさが `query_dims` と合わない場合は [`RuntimeError::Core`]。
+    /// - 出力に NaN または無限大がある場合は [`RuntimeError::InvalidTensorData`]。
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_query_with_state_value(
         &self,
@@ -1505,6 +1568,7 @@ impl DualSessionEngine {
         query_ids: &[i64],
         query_mask: &[i64],
         op_indices: &[i64],
+        question_types: &[i64],
         query_dims: ModelInputDimensions,
     ) -> Result<Vec<Vec<f64>>> {
         let batch_size = query_dims.batch_size;
@@ -1540,8 +1604,9 @@ impl DualSessionEngine {
             )));
         }
 
-        // 2. `op_indices` の範囲外検証（クエリ系列長基準、パディング -1 は許容）。
-        crate::engine::session::validate_op_indices(op_indices, query_seq_len)?;
+        // 2. `op_indices` の範囲外検証（クエリ系列長基準、パディング -1 は許容）と、型の番号の検証。
+        validate_op_indices(op_indices, query_seq_len)?;
+        validate_question_types(question_types, batch_size)?;
 
         let mut session = self.acquire_query_session()?;
 
@@ -1575,6 +1640,20 @@ impl DualSessionEngine {
         binding
             .bind_input(TENSOR_OP_INDICES, &op_idx_val)
             .map_err(RuntimeError::Ort)?;
+
+        // 質問の型は、型の入力を持つ v2 のモデルにだけ渡す。値は推論の完了まで保持する。
+        let question_type_val = match self.contract_version {
+            ContractVersion::V2 => Some(
+                Value::from_array(([batch_size], question_types.to_vec()))
+                    .map_err(RuntimeError::Ort)?,
+            ),
+            ContractVersion::V1 => None,
+        };
+        if let Some(value) = &question_type_val {
+            binding
+                .bind_input(TENSOR_QUESTION_TYPE, value)
+                .map_err(RuntimeError::Ort)?;
+        }
 
         binding
             .bind_output_to_device(TENSOR_LOGITS, &mem_info)
@@ -1620,14 +1699,21 @@ impl DualSessionEngine {
 
     /// `Tokio` ワーカースレッドの枯渇を防ぐため、`tokio::task::spawn_blocking` で隔離して推論を実行する。
     ///
-    /// # 引数
+    /// # Arguments
     /// - `engine`: デュアルセッションエンジン。
     /// - `cached_state`: キャッシュされた `State` 特徴量。
     /// - `state_mask`: `State` マスク列。
     /// - `query_ids`: 質問トークンID列。
     /// - `query_mask`: 質問アテンションマスク列。
     /// - `op_indices`: 候補アンカーインデックス。
+    /// - `question_types`: 各サンプルの質問の型の番号 (`[batch_size]`)。
     /// - `query_dims`: 質問側の入力次元情報。
+    ///
+    /// # Returns
+    /// 推論結果を返すタスクのハンドル。
+    /// エラーの条件は [`DualSessionEngine::evaluate_query_with_cache`] と同じ。
+    // 引数は ONNX の入力テンソルと 1 対 1 に対応するため、構造体にまとめない。
+    #[allow(clippy::too_many_arguments)]
     pub fn evaluate_query_async(
         engine: Arc<Self>,
         cached_state: Arc<CachedStateFeatures>,
@@ -1635,6 +1721,7 @@ impl DualSessionEngine {
         query_ids: Vec<i64>,
         query_mask: Vec<i64>,
         op_indices: Vec<i64>,
+        question_types: Vec<i64>,
         query_dims: ModelInputDimensions,
     ) -> tokio::task::JoinHandle<Result<Vec<Vec<f64>>>> {
         tokio::task::spawn_blocking(move || {
@@ -1644,6 +1731,7 @@ impl DualSessionEngine {
                 &query_ids,
                 &query_mask,
                 &op_indices,
+                &question_types,
                 query_dims,
             )
         })
@@ -1652,9 +1740,10 @@ impl DualSessionEngine {
     /// キャッシュされた `State` 特徴量をゼロコピー参照し、複数の質問を一括またはマイクロバッチ評価する。
     ///
     /// 内部で各質問の `Query` 部分を事前トークナイズし、`chunk_size` 単位のマイクロバッチとして
-    /// `evaluate_query_with_cache` を実行することで、L3 キャッシュ保護と並列推論を両立する。
+    /// `evaluate_query_with_state_value` を実行することで、L3 キャッシュ保護と並列推論を両立する。
+    /// 各質問の型は、質問と同じ順でモデルに渡す。
     ///
-    /// # 引数
+    /// # Arguments
     /// - `tokenizer`: 高速トークナイザー。
     /// - `cached_state`: キャッシュされた `State` 特徴量。
     /// - `state_text`: `State` テキスト (ゲーティングや OOD 判定用、任意)。
@@ -1663,7 +1752,7 @@ impl DualSessionEngine {
     /// - `gating_config`: 確信度ゲーティング設定 (任意)。
     /// - `chunk_size`: マイクロバッチ分割サイズ (OOM 防止)。
     ///
-    /// # 戻り値
+    /// # Returns
     /// 各質問 ID に対応する決定結果 (`IndexMap<String, Answer>`)。
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_batch_questions_with_cache(
@@ -1726,6 +1815,7 @@ impl DualSessionEngine {
                 &packed.input_ids,
                 &packed.attention_mask,
                 &packed.op_indices,
+                &packed.question_types,
                 packed.dims,
             )?;
 
@@ -1756,11 +1846,13 @@ impl DualSessionEngine {
 
     /// 単一の質問クエリに対する各選択肢の生ロジット列 (`Vec<f64>`) を抽出する。
     ///
-    /// # 引数
+    /// 質問の型は、`tokenized` に記録された型をモデルに渡す。
+    ///
+    /// # Arguments
     /// - `cached_state`: エンコード済みの中間特徴量キャッシュ。
     /// - `tokenized`: トークナイズ済みの質問クエリ。
     ///
-    /// # 戻り値
+    /// # Returns
     /// 該当質問の各選択肢 (`[OP]`) に対応する生ロジット列。
     pub fn forward_query_raw(
         &self,
@@ -1779,6 +1871,7 @@ impl DualSessionEngine {
             &tokenized.input_ids,
             &tokenized.attention_mask,
             &tokenized.op_indices,
+            &[question_type_id(tokenized.question_type)],
             query_dims,
         )?;
         let sample_logits = logits.pop().unwrap_or_default();

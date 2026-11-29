@@ -320,12 +320,6 @@ impl InferenceEngine {
                 batch_size * num_options
             )));
         }
-        if question_types.len() != batch_size {
-            return Err(RuntimeError::InvalidTensorData(format!(
-                "{TENSOR_QUESTION_TYPE} 長さ ({}) が期待値 (batch_size = {batch_size}) と一致しません。",
-                question_types.len()
-            )));
-        }
         if out_logits.len() != batch_size * num_options {
             return Err(RuntimeError::InvalidTensorData(format!(
                 "出力バッファ長 ({}) が期待値 ({} * {} = {}) と一致しません。",
@@ -338,7 +332,7 @@ impl InferenceEngine {
 
         // 2. op_indices の範囲外インデックスチェック (Gather 層クラッシュ・セグフォ防止、パディング -1 は許容)
         validate_op_indices(op_indices, seq_len)?;
-        validate_question_type_ids(question_types)?;
+        validate_question_types(question_types, batch_size)?;
 
         // 3. 入力 ORT TensorRef をゼロコピー借用ビューで構築 (.to_vec() 排除)
         let input_ids_tensor = TensorRef::from_array_view(([batch_size, seq_len], input_ids))
@@ -1015,10 +1009,14 @@ pub fn validate_op_indices(op_indices: &[i64], seq_len: usize) -> Result<()> {
     Ok(())
 }
 
-/// 質問の型の番号の列に、`question_type_id` が返さない番号が無いことを確かめる。
+/// 質問の型の番号の列が、バッチの全ての行に 1 つずつあり、
+/// `question_type_id` が返す番号だけを含むことを確かめる。単一モデル構成と分離構成で共用する。
 ///
 /// モデルのグラフは番号の範囲を検査せず、-1 を末尾の型として計算するため、推論の前に拒否する。
-fn validate_question_type_ids(question_types: &[i64]) -> Result<()> {
+///
+/// # Errors
+/// 長さが `batch_size` と違う場合と、知らない番号がある場合は [`RuntimeError::InvalidTensorData`]。
+pub(crate) fn validate_question_types(question_types: &[i64], batch_size: usize) -> Result<()> {
     const KNOWN_TYPES: [QuestionType; 3] = [
         QuestionType::Choice,
         QuestionType::Score,
@@ -1029,6 +1027,12 @@ fn validate_question_type_ids(question_types: &[i64]) -> Result<()> {
     const _: () = match QuestionType::Choice {
         QuestionType::Choice | QuestionType::Score | QuestionType::Noul => (),
     };
+    if question_types.len() != batch_size {
+        return Err(RuntimeError::InvalidTensorData(format!(
+            "{TENSOR_QUESTION_TYPE} 長さ ({}) が期待値 (batch_size = {batch_size}) と一致しません。",
+            question_types.len()
+        )));
+    }
     for (i, &id) in question_types.iter().enumerate() {
         if !KNOWN_TYPES.iter().any(|&t| question_type_id(t) == id) {
             return Err(RuntimeError::InvalidTensorData(format!(

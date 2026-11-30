@@ -264,6 +264,53 @@ pub fn build_batch_counting_model(input_names: &[&str], declared_version: Option
     )
 }
 
+/// `logits` を、`op_indices` の各値を `modulus` で割った余りとするモデルを組み立てる。
+///
+/// 後ろの候補のロジットが大きいとは限らないため、ロジットの順序を変える処理を検出できる。
+/// `input_names` には `op_indices` を含める。ほかの入力は宣言だけを持つ。
+// このファイルを取り込むほかのテストは、ロジットの順序を調べないため、使わない。
+#[allow(dead_code)]
+pub fn build_remainder_model(
+    input_names: &[&str],
+    declared_version: Option<&str>,
+    modulus: u64,
+) -> Vec<u8> {
+    const FLOAT: u64 = 1;
+    const ATTRIBUTE_TYPE_INT: u64 = 2;
+
+    let int_attribute = |name: &[u8], value: u64| {
+        let mut attribute = Vec::new();
+        bytes_field(&mut attribute, 1, name);
+        int_field(&mut attribute, 3, value);
+        int_field(&mut attribute, 20, ATTRIBUTE_TYPE_INT);
+        attribute
+    };
+
+    let mut constant = Vec::new();
+    bytes_field(&mut constant, 2, b"modulus");
+    bytes_field(&mut constant, 4, b"Constant");
+    bytes_field(&mut constant, 5, &int_attribute(b"value_int", modulus));
+
+    let mut remainder = Vec::new();
+    bytes_field(&mut remainder, 1, b"op_indices");
+    bytes_field(&mut remainder, 1, b"modulus");
+    bytes_field(&mut remainder, 2, b"remainders");
+    bytes_field(&mut remainder, 4, b"Mod");
+
+    let mut cast = Vec::new();
+    bytes_field(&mut cast, 1, b"remainders");
+    bytes_field(&mut cast, 2, b"logits");
+    bytes_field(&mut cast, 4, b"Cast");
+    bytes_field(&mut cast, 5, &int_attribute(b"to", FLOAT));
+
+    assemble_model(
+        input_names,
+        declared_version.map(str::as_bytes),
+        &[constant, remainder, cast],
+        &["logits"],
+    )
+}
+
 /// ノードの列と入出力の宣言から、ONNX モデルのバイト列を組み立てる。
 ///
 /// 出力は `float` の `[batch_size, num_options]` として宣言する。

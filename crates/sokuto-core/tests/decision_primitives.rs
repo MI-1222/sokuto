@@ -6,8 +6,8 @@
 use indexmap::IndexMap;
 use serde_json::json;
 use sokuto_core::{
-    CalibrationConfig, CoreError, Criteria, Question, SystemOneResponse, Usage, evaluate_choice,
-    evaluate_noul, evaluate_question, evaluate_score,
+    Answer, CalibrationConfig, CoreError, Criteria, Question, SystemOneResponse, Usage,
+    evaluate_choice, evaluate_noul, evaluate_question, evaluate_score,
 };
 
 /// Choice プリミティブの総合評価テスト。
@@ -108,6 +108,121 @@ fn test_score_comprehensive() {
     let ans_one_hot = evaluate_score(&one_hot_logits, &criteria, 1.0).unwrap();
     assert!((ans_one_hot.as_score().unwrap() - 2.0).abs() < 1e-3);
     assert!((ans_one_hot.confidence().unwrap() - 1.0).abs() < 1e-3);
+}
+
+/// 段階の確率が指定した比になるロジット `T * ln(w) + offset` を作る。
+fn logits_for_weights(weights: &[f64], temperature: f64, offset: f64) -> Vec<f64> {
+    weights
+        .iter()
+        .map(|w| temperature * w.ln() + offset)
+        .collect()
+}
+
+/// Score の回答の確率が段階の順に `weights / Σ weights` となり、スコアがその期待値となることを確かめる。
+fn assert_score_distribution(name: &str, answer: &Answer, weights: &[f64], expected_score: f64) {
+    let total: f64 = weights.iter().sum();
+    let probs = answer.probabilities().expect("確率の取得に失敗。");
+    assert_eq!(probs.len(), weights.len(), "{name}: 段階数の確認に失敗。");
+    for (level, weight) in weights.iter().enumerate() {
+        let actual = probs[level.to_string().as_str()];
+        let expected = weight / total;
+        assert!(
+            (actual - expected).abs() < 1e-12,
+            "{name}: 段階 {level} の確率の確認に失敗: {actual} と {expected}。"
+        );
+    }
+    let score = answer.as_score().expect("スコアの取得に失敗。");
+    assert!(
+        (score - expected_score).abs() < 1e-12,
+        "{name}: スコアの確認に失敗: {score} と {expected_score}。"
+    );
+}
+
+/// Score の確率は、段階ごとのロジットを温度で割った softmax である。
+///
+/// ロジットを `T * ln(w) + offset` とすると、softmax の確率は `w / Σw` になる。
+/// 期待値のスコアは手計算の値を使う。
+#[test]
+fn test_score_probabilities_are_softmax_of_logits() {
+    // 各要素は (名前, 温度, ロジットに足す定数, 確率の比, 期待するスコア) とする。
+    let cases: [(&str, f64, f64, &[f64], f64); 5] = [
+        ("2 段階", 1.0, 0.0, &[1.0, 3.0], 0.75),
+        ("温度 2 と正の定数", 2.0, 5.0, &[1.0, 2.0, 3.0, 4.0], 2.0),
+        (
+            "単調でない並び、温度 0.5 と負の定数",
+            0.5,
+            -7.0,
+            &[4.0, 1.0, 3.0, 2.0],
+            1.3,
+        ),
+        ("両端に分かれる分布", 1.5, 0.0, &[9.0, 1.0, 1.0, 9.0], 1.5),
+        (
+            "10 段階",
+            3.0,
+            1.0,
+            &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
+            6.0,
+        ),
+    ];
+
+    for (name, temperature, offset, weights, expected_score) in cases {
+        let criteria = Criteria::List((0..weights.len()).map(|i| format!("段階{i}")).collect());
+        let logits = logits_for_weights(weights, temperature, offset);
+
+        let answer = evaluate_score(&logits, &criteria, temperature)
+            .unwrap_or_else(|e| panic!("{name}: 評価に失敗: {e}"));
+
+        assert_score_distribution(name, &answer, weights, expected_score);
+    }
+}
+
+/// 較正設定を使う評価は、段階数に対応する Score の温度で softmax を計算する。
+///
+/// ほかの型の温度と既定の温度には、Score と違う値を指定する。
+#[test]
+fn test_evaluate_question_score_uses_score_temperature_of_level_count() {
+    let config = CalibrationConfig::from_json_str(
+        r#"{
+            "version": "1.0",
+            "default_temperature": 32.0,
+            "temperature_map": {
+                "choice": {"2+": 8.0},
+                "score": {"2-5": 2.0, "6-10": 4.0},
+                "noul": 16.0,
+                "noul_bias": 3.0
+            }
+        }"#,
+    )
+    .expect("較正設定の読み込みに失敗。");
+
+    // 各要素は (名前, 適用される温度, 確率の比, 期待するスコア) とする。
+    let cases: [(&str, f64, &[f64], f64); 4] = [
+        ("区間 2-5 の下端", 2.0, &[3.0, 1.0], 0.25),
+        ("区間 2-5 の上端", 2.0, &[1.0, 2.0, 4.0, 2.0, 1.0], 2.0),
+        (
+            "区間 6-10 の下端",
+            4.0,
+            &[1.0, 1.0, 2.0, 2.0, 1.0, 1.0],
+            2.5,
+        ),
+        (
+            "区間 6-10 の上端",
+            4.0,
+            &[10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0],
+            3.0,
+        ),
+    ];
+
+    for (name, temperature, weights, expected_score) in cases {
+        let levels = (0..weights.len()).map(|i| format!("段階{i}")).collect();
+        let question = Question::new_score("評価せよ。", levels);
+        let logits = logits_for_weights(weights, temperature, -1.0);
+
+        let answer = evaluate_question(&question, &logits, &config)
+            .unwrap_or_else(|e| panic!("{name}: 評価に失敗: {e}"));
+
+        assert_score_distribution(name, &answer, weights, expected_score);
+    }
 }
 
 /// Noul プリミティブの総合評価テスト。

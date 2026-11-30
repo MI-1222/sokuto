@@ -4,6 +4,7 @@
 //! 質問の型をモデルまで渡すことを検証する。
 //! 型が混ざった複数の質問が、型で分けられずに同じバッチにまとまることも検証する。
 //! 各行が入る実行の行数を調べ、実行の回数は数えない。
+//! Score の確率が、モデルが `[OP]` ごとに返すロジットの softmax となることも検証する。
 //! 型や実行のまとまりで候補間の差が変わる最小の ONNX モデルと、最小のトークナイザーを使う。
 //! 実モデルは使わない。
 
@@ -13,13 +14,15 @@ mod minimal_onnx;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use minimal_onnx::{build_batch_counting_model, build_model, build_type_scaled_model};
+use minimal_onnx::{
+    build_batch_counting_model, build_model, build_remainder_model, build_type_scaled_model,
+};
 use ort::value::Value;
 
 use sokuto_core::contract::calibration::{CalibrationConfig, TemperatureMap};
 use sokuto_core::contract::model_spec::question_type_id;
 use sokuto_core::decision::evaluate_question;
-use sokuto_core::schema::{Answer, AnswerPayload, Question};
+use sokuto_core::schema::{Answer, AnswerPayload, Question, QuestionType};
 use sokuto_runtime::dag::{
     DagDefinition, DagNode, InProcessDagExecutor, NodeCondition, NodeConditionOp,
 };
@@ -776,5 +779,225 @@ async fn test_dag_inference_nodes_pass_question_type() {
             expected_payload(question, &tokenized),
             "ノード {id} の型の受け渡しに失敗。"
         );
+    }
+}
+
+/// softmax の定義式で、温度 `temperature` の確率を求める。推論側の数理の関数は使わない。
+fn softmax_by_definition(logits: &[f64], temperature: f64) -> Vec<f64> {
+    let weights: Vec<f64> = logits.iter().map(|z| (z / temperature).exp()).collect();
+    let total: f64 = weights.iter().sum();
+    weights.iter().map(|w| w / total).collect()
+}
+
+/// Score の確率が、指定した `[OP]` ごとのロジットの softmax と一致することを確かめる。
+fn assert_score_softmax(route: &str, answer: &Answer, logits: &[f64], temperature: f64) {
+    let expected = softmax_by_definition(logits, temperature);
+    let probabilities = answer.probabilities().expect("確率の取得に失敗。");
+    assert_eq!(
+        probabilities.len(),
+        expected.len(),
+        "{route}: 段階数の確認に失敗。"
+    );
+    for (level, &expected_probability) in expected.iter().enumerate() {
+        let actual = probabilities[level.to_string().as_str()];
+        assert!(
+            (actual - expected_probability).abs() < 1e-12,
+            "{route}: 段階 {level} の確率の確認に失敗: {actual} と {expected_probability}。"
+        );
+    }
+}
+
+/// 型で候補間の差が変わるモデルが、Score の型の番号に対して返すロジット。
+fn scaled_score_logits(tokenized: &TokenizedQuestion) -> Vec<f64> {
+    scaled_logits(tokenized, question_type_id(QuestionType::Score))
+}
+
+/// 剰余のモデルが、`[OP]` の位置を割る数。テストの Score の質問は、どれもロジットが昇順にならない。
+const REMAINDER_MODULUS: u64 = 4;
+
+/// 剰余のモデルが返すロジット。
+fn remainder_logits(tokenized: &TokenizedQuestion) -> Vec<f64> {
+    tokenized
+        .op_indices
+        .iter()
+        .map(|&index| index.rem_euclid(REMAINDER_MODULUS as i64) as f64)
+        .collect()
+}
+
+/// 単一モデルと分離構成の 1 問と複数問の推論で、
+/// Score の確率はモデルの `[OP]` ごとのロジットの softmax である。
+///
+/// 段階数の違う Score と候補の多い Choice を同じバッチにまとめ、
+/// Score の行の末尾にパディングが入る条件にする。段階の説明文の語数を変え、`[OP]` の間隔を質問ごとに変える。
+/// 温度は段階数の区間ごとに分け、ほかの型には別の値を指定する。
+/// ロジットは、候補の順に増えるモデルと、増減するモデルの両方で確かめる。
+/// 単一モデルの複数問は、サーバーと同じく粗密探索を指定した場合も確かめる。
+#[test]
+fn test_score_probabilities_are_softmax_of_op_logits() {
+    const SHORT_TEMPERATURE: f64 = 4.0;
+    const LONG_TEMPERATURE: f64 = 8.0;
+    let calib = CalibrationConfig::from_json_str(
+        r#"{
+            "version": "1.0",
+            "default_temperature": 100.0,
+            "temperature_map": {
+                "choice": {},
+                "score": {"2-5": 4.0, "6-10": 8.0},
+                "noul": 100.0
+            }
+        }"#,
+    )
+    .expect("較正設定の読み込みに失敗。");
+    let score = |levels: &[&str]| {
+        Question::new_score(
+            "評価してください。",
+            levels.iter().map(|t| (*t).to_string()).collect(),
+        )
+    };
+    let scores: [(&str, Question, f64); 3] = [
+        ("two", score(&["不 満", "満足"]), SHORT_TEMPERATURE),
+        (
+            "three",
+            score(&["低", "中 くらい", "高 め の 値"]),
+            SHORT_TEMPERATURE,
+        ),
+        (
+            "seven",
+            score(&["一", "二 二", "三", "四 四 四", "五", "六 六", "七"]),
+            LONG_TEMPERATURE,
+        ),
+    ];
+    let mut questions: IndexMap<String, Question> = scores
+        .iter()
+        .map(|(id, question, _)| ((*id).to_string(), question.clone()))
+        .collect();
+    questions.insert(
+        "action".to_string(),
+        choice_question(&["a", "b", "c", "d", "e", "f", "g", "h"]),
+    );
+
+    // 絞り込みの対象が無くても、粗密探索を指定すると、判定を導く分岐が変わる。
+    let coarse = CoarseToFineConfig::default();
+    assert!(questions.values().all(|q| !coarse.is_applicable(q)));
+
+    let tokenizer = tokenizer();
+    let state = cached_state();
+    for (id, question, _) in &scores {
+        for tokenized in [
+            tokenizer.encode_question(STATE, question),
+            tokenizer.encode_query(question),
+        ] {
+            let logits = remainder_logits(&tokenized.expect("エンコードに失敗。"));
+            assert!(
+                !logits.is_sorted(),
+                "質問 {id} のロジットが昇順にならない条件の確認に失敗: {logits:?}。"
+            );
+        }
+    }
+
+    type LogitsOf = fn(&TokenizedQuestion) -> Vec<f64>;
+    let remainder_model =
+        |inputs: &[&str]| build_remainder_model(inputs, Some("2.0"), REMAINDER_MODULUS);
+    let models = [
+        (
+            "候補の順に増えるロジット",
+            single_engine(),
+            dual_engine(),
+            scaled_score_logits as LogitsOf,
+        ),
+        (
+            "増減するロジット",
+            load_single_engine(&remainder_model(&SINGLE_INPUTS)),
+            load_dual_engine(&remainder_model(&QUERY_INPUTS)),
+            remainder_logits as LogitsOf,
+        ),
+    ];
+
+    for (model, single, dual, logits_of) in &models {
+        for chunk_size in [None, Some(2)] {
+            for coarse_config in [None, Some(&coarse)] {
+                let mut options = BatchInferenceOptions::default();
+                if let Some(size) = chunk_size {
+                    options = options.with_chunk_size(size);
+                }
+                if let Some(config) = coarse_config {
+                    options = options.with_coarse_to_fine(config);
+                }
+                let route = format!(
+                    "{model}、単一モデルの複数問 (分割 {chunk_size:?}、粗密探索の指定 {})",
+                    coarse_config.is_some()
+                );
+                let answers = single
+                    .evaluate_batch_questions_with_options(
+                        &tokenizer, STATE, &questions, &calib, options,
+                    )
+                    .unwrap_or_else(|e| panic!("{route} の推論に失敗: {e}"));
+                for (id, question, temperature) in &scores {
+                    let tokenized = tokenizer
+                        .encode_question(STATE, question)
+                        .expect("エンコードに失敗。");
+                    assert_score_softmax(
+                        &format!("{route} の {id}"),
+                        &answers[*id],
+                        &logits_of(&tokenized),
+                        *temperature,
+                    );
+                }
+            }
+        }
+
+        for chunk_size in [questions.len(), 2] {
+            let route = format!("{model}、分離構成の複数問 (分割 {chunk_size})");
+            let answers = dual
+                .evaluate_batch_questions_with_cache(
+                    &tokenizer,
+                    &state,
+                    Some(STATE),
+                    &questions,
+                    &calib,
+                    None,
+                    chunk_size,
+                )
+                .unwrap_or_else(|e| panic!("{route} の推論に失敗: {e}"));
+            for (id, question, temperature) in &scores {
+                let tokenized = tokenizer
+                    .encode_query(question)
+                    .expect("エンコードに失敗。");
+                assert_score_softmax(
+                    &format!("{route} の {id}"),
+                    &answers[*id],
+                    &logits_of(&tokenized),
+                    *temperature,
+                );
+            }
+        }
+
+        for (id, question, temperature) in &scores {
+            let tokenized = tokenizer
+                .encode_question(STATE, question)
+                .expect("エンコードに失敗。");
+            let answer = single
+                .predict_single_question(&tokenizer, STATE, question, &calib)
+                .unwrap_or_else(|e| panic!("{model}、質問 {id} の推論に失敗: {e}"));
+            assert_score_softmax(
+                &format!("{model}、単一モデルの 1 問の {id}"),
+                &answer,
+                &logits_of(&tokenized),
+                *temperature,
+            );
+
+            let tokenized = tokenizer
+                .encode_query(question)
+                .expect("エンコードに失敗。");
+            let answer = dual
+                .predict_single_question(&tokenizer, &state, Some(STATE), question, &calib)
+                .unwrap_or_else(|e| panic!("{model}、質問 {id} の推論に失敗: {e}"));
+            assert_score_softmax(
+                &format!("{model}、分離構成の 1 問の {id}"),
+                &answer,
+                &logits_of(&tokenized),
+                *temperature,
+            );
+        }
     }
 }

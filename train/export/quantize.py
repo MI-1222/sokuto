@@ -122,7 +122,7 @@ class QuantizeResult:
         }
 
 
-def _map_producers(graph: onnx.GraphProto) -> dict[str, onnx.NodeProto]:
+def map_producers(graph: onnx.GraphProto) -> dict[str, onnx.NodeProto]:
     """テンソル名から、それを出力するノードを引く辞書を作る。
 
     省略した任意の出力 (空文字の名前) は、テンソルではないため含めない。
@@ -136,7 +136,7 @@ def _map_producers(graph: onnx.GraphProto) -> dict[str, onnx.NodeProto]:
     return {out: node for node in graph.node for out in node.output if out}
 
 
-def _collect_upstream(graph: onnx.GraphProto, tensor_name: str) -> set[str]:
+def collect_upstream(graph: onnx.GraphProto, tensor_name: str) -> set[str]:
     """テンソルの計算に使われる全ノードの名前を、生成元を逆にたどって集める。
 
     Args:
@@ -146,7 +146,7 @@ def _collect_upstream(graph: onnx.GraphProto, tensor_name: str) -> set[str]:
     Returns:
         set[str]: 上流のノード名。
     """
-    producers = _map_producers(graph)
+    producers = map_producers(graph)
     visited: set[str] = set()
     pending = [tensor_name]
     while pending:
@@ -158,7 +158,7 @@ def _collect_upstream(graph: onnx.GraphProto, tensor_name: str) -> set[str]:
     return visited
 
 
-def _collect_downstream(graph: onnx.GraphProto, tensor_name: str) -> set[str]:
+def collect_downstream(graph: onnx.GraphProto, tensor_name: str) -> set[str]:
     """テンソルの値に直接または間接に依存する全ノードの名前を集める。
 
     形だけを読む演算 (`SHAPE_ONLY_OP_TYPES`) より先へはたどらない。エクスポートの方式によっては、
@@ -204,7 +204,7 @@ def _find_head_weight_nodes(graph: onnx.GraphProto) -> set[str]:
         for init in graph.initializer
         if init.name.startswith(HEAD_INITIALIZER_PREFIX)
     }
-    producers = _map_producers(graph)
+    producers = map_producers(graph)
 
     head_nodes: set[str] = set()
     for node in graph.node:
@@ -269,8 +269,8 @@ def find_nodes_to_exclude(model_proto: onnx.ModelProto) -> list[str]:
             f"グラフの出力に '{TENSOR_LOGITS}' がありません: {output_names}。"
         )
 
-    contributing = _collect_upstream(graph, TENSOR_LOGITS)
-    candidate_dependent = _collect_downstream(graph, TENSOR_OP_INDICES)
+    contributing = collect_upstream(graph, TENSOR_LOGITS)
+    candidate_dependent = collect_downstream(graph, TENSOR_OP_INDICES)
     # 依存が無いグラフを通すと、ヘッドが 1 つも除外されないまま量子化される。
     if not contributing & candidate_dependent:
         raise ValueError(
@@ -279,7 +279,7 @@ def find_nodes_to_exclude(model_proto: onnx.ModelProto) -> list[str]:
 
     head_nodes = (
         candidate_dependent
-        | _collect_downstream(graph, TENSOR_QUESTION_TYPE)
+        | collect_downstream(graph, TENSOR_QUESTION_TYPE)
         | _find_head_weight_nodes(graph)
     )
     return sorted(head_nodes & contributing)

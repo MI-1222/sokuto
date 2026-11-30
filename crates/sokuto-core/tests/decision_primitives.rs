@@ -225,6 +225,111 @@ fn test_evaluate_question_score_uses_score_temperature_of_level_count() {
     }
 }
 
+/// Noul の回答の確率が、指定した値と一致することを確かめる。
+fn assert_noul_probability(name: &str, answer: &Answer, expected: f64) {
+    let actual = answer.as_noul().expect("確率の取得に失敗。");
+    assert!(
+        (actual - expected).abs() < 1e-12,
+        "{name}: 確率の確認に失敗: {actual} と {expected}。"
+    );
+}
+
+/// Noul の確率は、真と偽のロジットを温度で割った 2 候補の softmax の、真の側である。
+///
+/// ロジットを `T * ln(w) + offset` とすると、確率は `w_真 / (w_真 + w_偽)` になる。
+/// これは `σ((z_真 − z_偽) / T)` に等しい。期待値は手計算の値を使う。
+/// 定数が大きい場合は、`exp(z / T)` を直接求めるとあふれるか 0 になる。
+#[test]
+fn test_noul_probability_is_two_candidate_softmax() {
+    // 各要素は (名前, 温度, ロジットに足す定数, [真の比, 偽の比], 期待する確率) とする。
+    let cases: [(&str, f64, f64, [f64; 2], f64); 7] = [
+        ("等しい比", 2.0, 3.0, [1.0, 1.0], 0.5),
+        ("温度 1", 1.0, 0.0, [3.0, 1.0], 0.75),
+        ("偽が大きい、温度 2 と正の定数", 2.0, 5.0, [1.0, 4.0], 0.2),
+        ("温度 0.5 と負の定数", 0.5, -7.0, [7.0, 3.0], 0.7),
+        ("大きい正の定数", 4.0, 4000.0, [1.0, 9.0], 0.1),
+        ("大きい負の定数", 4.0, -4000.0, [9.0, 1.0], 0.9),
+        ("偏った比", 3.0, 0.0, [1.0, 999_999.0], 0.000_001),
+    ];
+
+    for (name, temperature, offset, weights, expected) in cases {
+        let logits = logits_for_weights(&weights, temperature, offset);
+
+        let answer = evaluate_noul(&logits, temperature)
+            .unwrap_or_else(|e| panic!("{name}: 評価に失敗: {e}"));
+
+        assert_noul_probability(name, &answer, expected);
+    }
+}
+
+/// 指定した Noul のバイアス補正の項目を持つ較正設定を作る。
+///
+/// Noul の温度は 4 とする。ほかの型の温度と既定の温度には、違う値を指定する。
+fn noul_calibration(noul_bias_entry: &str) -> CalibrationConfig {
+    CalibrationConfig::from_json_str(&format!(
+        r#"{{
+            "version": "1.0",
+            "default_temperature": 32.0,
+            "temperature_map": {{
+                "choice": {{"2+": 8.0}},
+                "score": {{"2-5": 2.0, "6-10": 16.0}},
+                "noul": 4.0{noul_bias_entry}
+            }}
+        }}"#
+    ))
+    .expect("較正設定の読み込みに失敗。")
+}
+
+/// バイアス補正が無い較正設定を使う評価は、Noul の温度で 2 候補の softmax を計算する。
+#[test]
+fn test_evaluate_question_noul_uses_noul_temperature() {
+    let question = Question::new_noul("返金を求めている。");
+    let configs = [
+        ("バイアス補正の省略", noul_calibration("")),
+        ("バイアス補正 0", noul_calibration(r#", "noul_bias": 0.0"#)),
+    ];
+    // 各要素は (名前, [真の比, 偽の比], 期待する確率) とする。
+    let cases: [(&str, [f64; 2], f64); 2] = [
+        ("真が大きい", [3.0, 1.0], 0.75),
+        ("偽が大きい", [1.0, 4.0], 0.2),
+    ];
+
+    for (config_name, config) in &configs {
+        for (case_name, weights, expected) in cases {
+            let name = format!("{config_name}、{case_name}");
+            let logits = logits_for_weights(&weights, 4.0, -1.0);
+
+            let answer = evaluate_question(&question, &logits, config)
+                .unwrap_or_else(|e| panic!("{name}: 評価に失敗: {e}"));
+
+            assert_noul_probability(&name, &answer, expected);
+        }
+    }
+}
+
+/// バイアス補正は、温度で割る前のロジットの差から引く (`σ((z_真 − z_偽 − b) / T)`)。
+///
+/// 真のロジットに `b` を足して与えると、確率は補正が無い場合の 2 候補の softmax になる。
+#[test]
+fn test_evaluate_question_noul_subtracts_bias_before_temperature() {
+    let question = Question::new_noul("返金を求めている。");
+    // 各要素は (名前, 較正設定の項目, バイアス補正値) とする。
+    let cases = [
+        ("正のバイアス", r#", "noul_bias": 3.0"#, 3.0),
+        ("負のバイアス", r#", "noul_bias": -2.0"#, -2.0),
+    ];
+
+    for (name, entry, bias) in cases {
+        let mut logits = logits_for_weights(&[3.0, 1.0], 4.0, -1.0);
+        logits[0] += bias;
+
+        let answer = evaluate_question(&question, &logits, &noul_calibration(entry))
+            .unwrap_or_else(|e| panic!("{name}: 評価に失敗: {e}"));
+
+        assert_noul_probability(name, &answer, 0.75);
+    }
+}
+
 /// Noul プリミティブの総合評価テスト。
 #[test]
 fn test_noul_comprehensive() {

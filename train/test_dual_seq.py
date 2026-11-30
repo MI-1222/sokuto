@@ -4,6 +4,7 @@ Cross-Attention、Context-Aware Gating、StateEncoder、QueryEvaluator、およ�
 ONNX デュアルグラフエクスポートと ONNX Runtime パリティ (Atol <= 1e-4) を網羅的に検証する。
 """
 
+import inspect
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
@@ -334,6 +335,8 @@ def test_query_evaluator_requires_question_type(
     ("question_type", "message"),
     [
         (None, "choice, score, noul"),
+        ("", "choice, score, noul"),
+        ([None, "choice"], "choice, score, noul"),
         ("unknown", "choice, score, noul"),
         (["choice"], "バッチサイズ"),
         (["choice", "score", "noul"], "バッチサイズ"),
@@ -342,6 +345,8 @@ def test_query_evaluator_requires_question_type(
     ],
     ids=[
         "none",
+        "empty",
+        "list_with_none",
         "unknown_name",
         "short_list",
         "long_list",
@@ -432,6 +437,73 @@ def test_dual_seq_model_passes_question_type(
         )
 
     torch.testing.assert_close(logits, expected)
+
+
+@pytest.mark.parametrize(
+    "model_class",
+    [SokutoQueryEvaluator, DualSeqDecisionModel],
+    ids=["query_evaluator", "dual_seq_model"],
+)
+def test_dual_seq_forward_question_type_has_no_default(
+    model_class: type[SokutoQueryEvaluator] | type[DualSeqDecisionModel],
+) -> None:
+    """分離構成の forward の `question_type` に既定値が無いことを検証する。"""
+    parameter = inspect.signature(model_class.forward).parameters["question_type"]
+
+    assert parameter.default is inspect.Parameter.empty
+
+
+def test_dual_seq_model_rejects_omitted_question_type(
+    lightweight_dual_models: tuple[
+        SokutoStateEncoder, SokutoQueryEvaluator, PreTrainedTokenizerFast
+    ],
+) -> None:
+    """統合モデルで、型を省略した呼び出しがエラーになることを検証する。"""
+    state_encoder, query_evaluator, _ = lightweight_dual_models
+    model = DualSeqDecisionModel(
+        state_encoder=state_encoder, query_evaluator=query_evaluator
+    )
+    inputs = make_query_inputs(state_encoder, batch_size=2)
+    forward = cast(Callable[..., torch.Tensor], model)
+
+    with pytest.raises(TypeError, match="question_type"):
+        forward(
+            torch.randint(0, 100, (2, 24)),
+            torch.ones((2, 24), dtype=torch.long),
+            inputs[TENSOR_QUERY_IDS],
+            inputs[TENSOR_QUERY_MASK],
+            inputs[TENSOR_OP_INDICES],
+        )
+
+
+@pytest.mark.parametrize(
+    "question_type",
+    [None, "", [None, "choice"]],
+    ids=["none", "empty", "list_with_none"],
+)
+def test_dual_seq_model_rejects_unspecified_question_type(
+    lightweight_dual_models: tuple[
+        SokutoStateEncoder, SokutoQueryEvaluator, PreTrainedTokenizerFast
+    ],
+    question_type: object,
+) -> None:
+    """統合モデルで、型を指定していない値が、Choice に読み替えられずエラーになることを検証する。"""
+    state_encoder, query_evaluator, _ = lightweight_dual_models
+    model = DualSeqDecisionModel(
+        state_encoder=state_encoder, query_evaluator=query_evaluator
+    )
+    inputs = make_query_inputs(state_encoder, batch_size=2)
+    forward = cast(Callable[..., torch.Tensor], model)
+
+    with pytest.raises(ValueError, match="choice, score, noul"):
+        forward(
+            torch.randint(0, 100, (2, 24)),
+            torch.ones((2, 24), dtype=torch.long),
+            inputs[TENSOR_QUERY_IDS],
+            inputs[TENSOR_QUERY_MASK],
+            inputs[TENSOR_OP_INDICES],
+            question_type,
+        )
 
 
 def test_export_dual_models_and_parity(

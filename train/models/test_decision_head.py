@@ -2,6 +2,7 @@
 
 import inspect
 import warnings
+from collections.abc import Callable
 from itertools import combinations
 from pathlib import Path
 from typing import Any, cast
@@ -1180,6 +1181,41 @@ def test_typed_decision_head_op_indices_padding_does_not_affect_probabilities(
 
             assert torch.all(probs[row][~valid] == 0), row
             assert torch.allclose(probs[row][valid], unpadded, rtol=0, atol=1e-6), row
+
+
+@for_each_typed_head
+def test_typed_decision_head_question_type_ids_has_no_default(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+) -> None:
+    """forward の `question_type_ids` に既定値が無いことを検証する。"""
+    parameter = inspect.signature(head_class.forward).parameters["question_type_ids"]
+
+    assert parameter.default is inspect.Parameter.empty
+
+
+@for_each_typed_head
+def test_typed_decision_head_rejects_omitted_question_type_ids(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+) -> None:
+    """型の番号を省略した呼び出しがエラーになることを検証する。"""
+    head = _make_type_dependent_head(head_class)
+    forward = cast(Callable[..., Tensor], head)
+
+    with pytest.raises(TypeError, match="question_type_ids"):
+        forward(*_typed_head_inputs())
+
+
+@for_each_typed_head
+def test_typed_decision_head_rejects_none_question_type_ids(
+    head_class: type[FiLMTypedDecisionHead] | type[PerTypeDecisionHead],
+) -> None:
+    """型の番号に `None` を渡した呼び出しが、既定の型で計算されずにエラーになることを検証する。"""
+    head = _make_type_dependent_head(head_class)
+    forward = cast(Callable[..., Tensor], head)
+
+    # ヘッドは `None` の専用の検査を持たないため、属性の参照で失敗する。
+    with pytest.raises(AttributeError, match="NoneType"):
+        forward(*_typed_head_inputs(), None)
 
 
 @for_each_typed_head

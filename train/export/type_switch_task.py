@@ -24,7 +24,7 @@ from contract import MAX_SEQUENCE_LENGTH, TOKEN_OPTION_MARKER
 from data.dataset import jev_collate_fn
 from data.formatter import tokenize_sample
 from data.schema import QuestionType, UnifiedSample
-from export.parity_gate import PADDING_TOKEN_ID
+from export.sequence_padding import PADDING_TOKEN_ID
 from models.decision_head import FILM_PARAMETER_NAME, JevDecisionModel
 from training.loss import JevMultiTaskLoss
 

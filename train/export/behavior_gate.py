@@ -55,13 +55,9 @@ from eval.collect_model_outputs import EvalItem, collect_outputs
 from eval.diagnostic_suite import ReferenceTimeSettings, managed_server
 from export.bundle import create_artifact_bundle
 from export.exporter import export_onnx_model
-from export.parity_gate import (
-    DEFAULT_MIXED_BATCHES,
-    PADDING_TOKEN_ID,
-    SEQUENCE_LENGTH_MULTIPLE,
-    build_mixed_type_batch,
-)
+from export.parity_gate import DEFAULT_MIXED_BATCHES, build_mixed_type_batch
 from export.quantize import quantize_onnx_model
+from export.sequence_padding import PADDING_TOKEN_ID, SEQUENCE_LENGTH_MULTIPLE
 from export.type_switch_task import (
     OverfitSettings,
     build_tiny_decision_model,

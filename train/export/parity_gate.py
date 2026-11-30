@@ -56,16 +56,11 @@ from eval.metrics import (
     compute_score_metrics,
     load_records,
 )
+from export.sequence_padding import PADDING_TOKEN_ID, padded_sequence_length
 from models.decision_head import NUM_QUESTION_TYPES, JevDecisionModel
 
 DEFAULT_TORCH_ONNX_MAX_ABS_ERROR: float = 1.0e-4
 """PyTorch と FP32 ONNX のロジットの最大絶対誤差の上限 (この値未満を合格とする)。"""
-
-SEQUENCE_LENGTH_MULTIPLE: int = 4
-"""混合バッチの系列長をそろえる倍数。ランタイムの `engine/padding.rs` の値と合わせる。"""
-
-PADDING_TOKEN_ID: int = 3
-"""混合バッチのパディングのトークン ID。ランタイムの `engine/padding.rs` の値と合わせる。"""
 
 NOUL_TRUE_THRESHOLD: float = 0.5
 """Noul を真と判定する確率の下限。ちょうど 0.5 は真とする (`eval/suite_metrics.py` と同じ)。"""
@@ -160,7 +155,7 @@ def build_mixed_type_batch(
 ) -> dict[str, np.ndarray]:
     """型と長さと候補数が混ざったバッチの入力を、ランタイムが渡す形で作る。
 
-    系列長は最長の行を `SEQUENCE_LENGTH_MULTIPLE` の倍数に切り上げた値とする。
+    系列長は最長の行を `padded_sequence_length` で切り上げた値とする。
     各行は先頭から `seq_len` 個が有効なトークンで、残りはパディング (ID `PADDING_TOKEN_ID`、attention mask 0) である。
     候補の位置は有効なトークンの範囲に等間隔に置き、最大候補数に満たない分は -1 とする。
 
@@ -197,7 +192,7 @@ def build_mixed_type_batch(
             )
 
     longest = max(row.seq_len for row in rows)
-    seq_len = -(-longest // SEQUENCE_LENGTH_MULTIPLE) * SEQUENCE_LENGTH_MULTIPLE
+    seq_len = padded_sequence_length(longest)
     num_options = max(row.num_options for row in rows)
     generator = np.random.default_rng(seed)
 

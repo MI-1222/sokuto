@@ -29,6 +29,7 @@ use crate::engine::coarse::{
 };
 use crate::engine::config::{ExecutionProvider, SessionConfig, auto_intra_threads};
 use crate::engine::gating::{calculate_choice_energy_with_config, evaluate_and_gate_answer};
+use crate::engine::padding::pad_sequences;
 use crate::engine::provider::register_execution_providers;
 use crate::error::{Result, RuntimeError};
 use crate::hierarchical::{
@@ -256,8 +257,13 @@ impl InferenceEngine {
 
     /// 平坦化された生テンソルスライスを受け取り、推論結果を指定されたスライスに書き込む。
     ///
-    /// 入力テンソルは借用ビュー (`TensorRef`) によりゼロコピーで ORT に渡され、
-    /// 出力も事前確保済みスライスに直接展開されるため、入出力の配列を複製しない。
+    /// モデルに渡す系列長は 4 の倍数にそろえる。
+    /// 各行の末尾に `<pad>` (トークン ID 3) を足し、足した位置の `attention_mask` は 0 とする。
+    /// 動的 INT8 量子化のモデルで、同じ質問の値がバッチの組み方によって変わらないようにするためである。
+    /// `op_indices` の範囲は、足す前の系列長で検査する。
+    ///
+    /// 入力テンソルは借用ビュー (`TensorRef`) で ORT に渡し、出力は事前確保済みスライスに直接展開する。
+    /// ただし、系列長が 4 の倍数でない場合は、`input_ids` と `attention_mask` を複製して末尾を足す。
     ///
     /// 質問の型は、契約 v2 のモデルにだけ `question_type` テンソルとして渡す。
     /// v1 (旧構成) のモデルは型の入力を持たないため渡さないが、`question_types` の検査は版によらず行う。
@@ -334,11 +340,13 @@ impl InferenceEngine {
         validate_op_indices(op_indices, seq_len)?;
         validate_question_types(question_types, batch_size)?;
 
-        // 3. 入力 ORT TensorRef をゼロコピー借用ビューで構築 (.to_vec() 排除)
-        let input_ids_tensor = TensorRef::from_array_view(([batch_size, seq_len], input_ids))
+        // 3. 系列長を 4 の倍数にそろえ、入力 ORT TensorRef を借用ビューで構築。
+        let padded = pad_sequences(input_ids, attention_mask, seq_len);
+        let input_shape = [batch_size, padded.sequence_length];
+        let input_ids_tensor = TensorRef::from_array_view((input_shape, padded.input_ids.as_ref()))
             .map_err(RuntimeError::Ort)?;
         let attention_mask_tensor =
-            TensorRef::from_array_view(([batch_size, seq_len], attention_mask))
+            TensorRef::from_array_view((input_shape, padded.attention_mask.as_ref()))
                 .map_err(RuntimeError::Ort)?;
         let op_indices_tensor = TensorRef::from_array_view(([batch_size, num_options], op_indices))
             .map_err(RuntimeError::Ort)?;

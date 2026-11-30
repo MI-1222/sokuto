@@ -36,6 +36,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use crate::engine::config::{ExecutionProvider, SessionConfig};
 use crate::engine::gating::{evaluate_and_gate_answer, evaluate_and_gate_answer_with_buf};
+use crate::engine::padding::pad_sequences;
 use crate::engine::session::{
     acquire_pooled_session, build_session_pool, check_contract_version, ensure_logits_output,
     validate_op_indices, validate_question_types,
@@ -1536,6 +1537,10 @@ impl DualSessionEngine {
     /// 質問の型は、契約 v2 の質問側モデルにだけ `question_type` テンソルとして渡す。
     /// v1 (旧構成) のモデルは型の入力を持たないため渡さないが、`question_types` の検査は版によらず行う。
     ///
+    /// モデルに渡す質問側の系列長は 4 の倍数にそろえる。各行の末尾に `<pad>` (トークン ID 3) を足し、
+    /// 足した位置の `query_mask` は 0 とする。`op_indices` の範囲は、足す前の系列長で検査する。
+    /// `State` 側の系列長と `state_mask` は変えない。
+    ///
     /// # Arguments
     /// - `state_val`: バッチサイズに展開した `State` 特徴量 (`[batch_size, state_seq_len, hidden_size]`)。
     /// - `state_seq_len`: `State` の系列長。
@@ -1618,12 +1623,14 @@ impl DualSessionEngine {
             .bind_input(TENSOR_STATE_HIDDEN_STATES, state_val)
             .map_err(RuntimeError::Ort)?;
 
-        // 4. `Query` 側入力テンソルのバインド。
+        // 4. `Query` 側入力テンソルのバインド。質問の系列長は 4 の倍数にそろえる。
+        let padded = pad_sequences(query_ids, query_mask, query_seq_len);
+        let query_shape = [batch_size, padded.sequence_length];
         let s_mask_val = Value::from_array(([batch_size, state_seq_len], state_mask.to_vec()))
             .map_err(RuntimeError::Ort)?;
-        let q_ids_val = Value::from_array(([batch_size, query_seq_len], query_ids.to_vec()))
+        let q_ids_val = Value::from_array((query_shape, padded.input_ids.into_owned()))
             .map_err(RuntimeError::Ort)?;
-        let q_mask_val = Value::from_array(([batch_size, query_seq_len], query_mask.to_vec()))
+        let q_mask_val = Value::from_array((query_shape, padded.attention_mask.into_owned()))
             .map_err(RuntimeError::Ort)?;
         let op_idx_val = Value::from_array(([batch_size, num_options], op_indices.to_vec()))
             .map_err(RuntimeError::Ort)?;

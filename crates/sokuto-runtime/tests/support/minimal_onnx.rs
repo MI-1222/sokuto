@@ -311,6 +311,56 @@ pub fn build_remainder_model(
     )
 }
 
+/// `logits` を、`op_indices` の各値に系列長を掛けた値とするモデルを組み立てる。
+///
+/// 系列長は、`sequence_input` で指定した 2 次元の入力の、2 番目の軸の大きさである。
+/// モデルが受け取った系列長を、出力と softmax の後の確率の両方から読み取れる。
+/// `input_names` には `op_indices` と `sequence_input` を含める。
+// このファイルを取り込むほかのテストは、系列長を調べないため、使わない。
+#[allow(dead_code)]
+pub fn build_length_scaled_model(
+    input_names: &[&str],
+    declared_version: Option<&str>,
+    sequence_input: &str,
+) -> Vec<u8> {
+    const FLOAT: u64 = 1;
+    const ATTRIBUTE_TYPE_INT: u64 = 2;
+
+    let int_attribute = |name: &[u8], value: u64| {
+        let mut attribute = Vec::new();
+        bytes_field(&mut attribute, 1, name);
+        int_field(&mut attribute, 3, value);
+        int_field(&mut attribute, 20, ATTRIBUTE_TYPE_INT);
+        attribute
+    };
+
+    // `start` を 1 にして、バッチの軸を除いた系列長だけを取り出す。
+    let mut shape = Vec::new();
+    bytes_field(&mut shape, 1, sequence_input.as_bytes());
+    bytes_field(&mut shape, 2, b"sequence_length");
+    bytes_field(&mut shape, 4, b"Shape");
+    bytes_field(&mut shape, 5, &int_attribute(b"start", 1));
+
+    let mut multiply = Vec::new();
+    bytes_field(&mut multiply, 1, b"op_indices");
+    bytes_field(&mut multiply, 1, b"sequence_length");
+    bytes_field(&mut multiply, 2, b"scaled_options");
+    bytes_field(&mut multiply, 4, b"Mul");
+
+    let mut cast = Vec::new();
+    bytes_field(&mut cast, 1, b"scaled_options");
+    bytes_field(&mut cast, 2, b"logits");
+    bytes_field(&mut cast, 4, b"Cast");
+    bytes_field(&mut cast, 5, &int_attribute(b"to", FLOAT));
+
+    assemble_model(
+        input_names,
+        declared_version.map(str::as_bytes),
+        &[shape, multiply, cast],
+        &["logits"],
+    )
+}
+
 /// ノードの列と入出力の宣言から、ONNX モデルのバイト列を組み立てる。
 ///
 /// 出力は `float` の `[batch_size, num_options]` として宣言する。

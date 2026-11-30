@@ -716,7 +716,7 @@ def generate_all_fixtures(model_dir: Path) -> dict[str, Any]:
         # 6. 実務再現シナリオ A: EC・ハードウェアトラブル (Roadmap 4.2 シナリオ1)
         {
             "id": "scenario_ec_hardware_defect",
-            "state": "昨日届いたキーボードのBluetoothが途切れて全く接続できません。交換できますか？",
+            "state": "先日届いたキーボードのBluetoothが途切れて全く接続できません。交換できますか？",
             "questions": {
                 "department": {
                     "type": "choice",

@@ -1,5 +1,6 @@
 """E2E パリティのフィクスチャ生成における、バッチの組み方とルーティング判定のテスト。"""
 
+import re
 from pathlib import Path
 from typing import Any, cast
 
@@ -29,6 +30,17 @@ V1_INPUT_NAMES = ("input_ids", "attention_mask", "op_indices")
 
 V2_INPUT_NAMES = (*V1_INPUT_NAMES, "question_type")
 """契約 v2 のグラフの入力名。"""
+
+RELATIVE_DATE_PATTERN = re.compile(
+    r"\b(?:today|yesterday|tomorrow|[0-9]+\s*days?\s*(?:ago|later))\b"
+    r"|(?<![の0-9])[0-9]+\s*(?:日前|日まえ|日後)"
+    r"|一昨日|おととい|昨日|きのう|今日|きょう|明日|あした|明後日|あさって",
+    re.IGNORECASE,
+)
+"""サーバーが日付を注記する表現。
+
+「の」に続く「N日前」「N日後」は、起点が基準時刻でないとみなされ、注記されないため除く。
+"""
 
 
 class FakeTokenizer:
@@ -437,6 +449,46 @@ def test_all_fixtures_include_mixed_type_requests(
         if row != type_id
     }
     assert shifted_types == {0, 1, 2}
+
+
+def test_all_fixtures_avoid_relative_date_words(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """State と指示文に、サーバーが日付を注記する表現を含むケースは無い。"""
+    # 判定の表現が、注記される入力を拾い、注記されない入力を拾わないことを先に確かめる。
+    for annotated in (
+        "昨日届いた。",
+        "締め日は明日だ。",
+        "注文は3日前だ。",
+        "3 days ago",
+    ):
+        assert RELATIVE_DATE_PATTERN.search(annotated), annotated
+    assert not RELATIVE_DATE_PATTERN.search("月末の10日前までに申請する。")
+
+    (tmp_path / "model.onnx").touch()
+    (tmp_path / "tokenizer.json").touch()
+    monkeypatch.setattr(
+        fixtures_module.ort, "InferenceSession", lambda *args, **kwargs: FakeSession()
+    )
+    monkeypatch.setattr(
+        fixtures_module.AutoTokenizer,
+        "from_pretrained",
+        lambda *args, **kwargs: FakeTokenizer(),
+    )
+    monkeypatch.setattr(fixtures_module, "PreTrainedTokenizerFast", FakeTokenizer)
+
+    fixtures = generate_all_fixtures(tmp_path)
+
+    found = [
+        (case["id"], text)
+        for case in fixtures["cases"]
+        for text in [
+            case["state"],
+            *[q["instructions"] for q in case["questions"].values()],
+        ]
+        if RELATIVE_DATE_PATTERN.search(text)
+    ]
+    assert found == []
 
 
 def test_score_route_ignores_top_margin_guard() -> None:

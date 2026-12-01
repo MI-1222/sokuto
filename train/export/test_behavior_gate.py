@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import onnx
 import pytest
 import torch
 from transformers import PreTrainedTokenizerFast
@@ -1142,6 +1143,8 @@ def test_command_writes_report_and_succeeds_without_server(
     assert "総合判定: 合格" in report
     assert "Rust のサーバーは未確認" in report
     for name in (
+        "audit/fp32: 合格",
+        "audit/int8: 合格",
         "permutation/pytorch",
         "permutation/fp32",
         "permutation/int8",
@@ -1170,6 +1173,91 @@ def test_command_writes_report_and_succeeds_without_server(
     assert calibration["model_sha256"] == file_sha256(output / "int8" / "model.onnx")
     assert calibration["contract_version"] == "2.0"
     assert loaded == [output / "bundle" / "model.onnx", output / "int8" / "model.onnx"]
+
+
+@pytest.fixture(scope="module")
+def audit_targets(
+    tokenizer: PreTrainedTokenizerFast, tmp_path_factory: pytest.TempPathFactory
+) -> tuple[JevDecisionModel, Path, QuantizedModel]:
+    """監査の対象にする、小さなモデルと FP32、量子化後の ONNX。"""
+    model = build_tiny_decision_model(vocab_size=len(tokenizer))
+    directory = tmp_path_factory.mktemp("audit_exports")
+    fp32 = export_onnx_model(model, directory / "fp32.onnx")
+    return model, fp32, quantize_onnx_model(fp32, directory / "int8.onnx")
+
+
+def _copy_without_metadata(source: Path, destination: Path) -> Path:
+    """契約の版を含むメタデータを取り除いた複製を作る。"""
+    proto = onnx.load_model(str(source))
+    del proto.metadata_props[:]
+    onnx.save_model(proto, str(destination))
+    return destination
+
+
+@pytest.mark.parametrize(
+    ("defect", "expected"),
+    [
+        ("none", {"fp32": True, "int8": True}),
+        ("fp32_without_version", {"fp32": False, "int8": True}),
+        ("int8_without_version", {"fp32": True, "int8": False}),
+        ("int8_is_not_quantized", {"fp32": True, "int8": False}),
+        ("wrong_excluded_record", {"fp32": True, "int8": False}),
+        ("wrong_quantized_record", {"fp32": True, "int8": False}),
+    ],
+)
+def test_graph_audits_fail_only_for_the_defective_model(
+    defect: str,
+    expected: dict[str, bool],
+    audit_targets: tuple[JevDecisionModel, Path, QuantizedModel],
+    tmp_path: Path,
+) -> None:
+    """FP32 と量子化後のグラフを別々に監査し、欠陥のある側だけを不合格にする。
+
+    量子化後の監査には、量子化の対象と除外の記録も照合させる。
+    """
+    model, fp32, quantized = audit_targets
+    if defect == "fp32_without_version":
+        fp32 = _copy_without_metadata(fp32, tmp_path / "fp32.onnx")
+    elif defect == "int8_without_version":
+        path = _copy_without_metadata(quantized.output_path, tmp_path / "int8.onnx")
+        quantized = replace(quantized, output_path=path)
+    elif defect == "int8_is_not_quantized":
+        quantized = replace(quantized, output_path=fp32)
+    elif defect == "wrong_excluded_record":
+        quantized = replace(quantized, excluded_nodes=quantized.excluded_nodes[1:])
+    elif defect == "wrong_quantized_record":
+        quantized = replace(quantized, quantized_nodes=quantized.quantized_nodes[1:])
+
+    passed, lines = behavior_gate.audit_graphs(model, fp32, quantized)
+
+    assert passed is all(expected.values())
+    verdicts = [line for line in lines if line.startswith("audit/")]
+    assert verdicts == [
+        f"audit/{name}: {'合格' if ok else '不合格'}" for name, ok in expected.items()
+    ]
+    # 不合格の理由は、対象の行の下に並べる。
+    reasons = [line for line in lines if line.startswith("  - ")]
+    assert bool(reasons) is not all(expected.values())
+    assert len(lines) == len(verdicts) + len(reasons)
+
+
+def test_command_fails_when_a_graph_audit_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """数値の確認が合格でも、グラフの監査が不合格なら、結果に理由を書いて失敗する。"""
+    monkeypatch.setattr(
+        behavior_gate, "audit_exported_graph", lambda *_: ["代用の違反。"]
+    )
+    output = tmp_path / "out"
+
+    with pytest.raises(SystemExit) as raised:
+        main(["--output-dir", str(output), "--skip-server"])
+
+    assert raised.value.code == 1
+    report = (output / "report.txt").read_text(encoding="utf-8")
+    assert "audit/fp32: 不合格\n  - 代用の違反。" in report
+    assert "audit/int8: 不合格" in report
+    assert "総合判定: 不合格" in report
 
 
 def test_command_exits_with_failure_when_a_check_fails(
@@ -1276,6 +1364,77 @@ def test_command_fails_without_export_when_overfit_does_not_converge(
     assert "overfit: 不合格" in report
     assert "総合判定: 不合格" in report
     assert not (output / "bundle").exists()
+
+
+@pytest.mark.parametrize(
+    ("check_name", "model_dir", "report_only", "expected_success"),
+    [
+        ("check_padding_invariance", "int8", True, True),
+        ("check_padding_invariance", "int8", False, False),
+        ("check_padding_invariance", "bundle", True, False),
+        ("check_permutation_equivariance", "int8", True, False),
+    ],
+    ids=["int8_padding", "strict_by_default", "fp32_padding", "int8_permutation"],
+)
+def test_command_can_exclude_only_the_int8_padding_check_from_the_verdict(
+    check_name: str,
+    model_dir: str,
+    report_only: bool,
+    expected_success: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """指定した場合は、量子化後のモデルのパディングの確認だけを合否から外し、結果には残す。
+
+    指定が無ければ不合格にする。FP32 のパディングと、量子化後のモデルの置換は、指定しても合否に使う。
+    """
+    original_runner = behavior_gate.onnx_logits_runner
+    original_check = getattr(behavior_gate, check_name)
+    output = tmp_path / "out"
+    targets: list[LogitsRunner] = []
+
+    def recording_runner(path: Path | str) -> LogitsRunner:
+        run = original_runner(path)
+        if Path(path) == output / model_dir / "model.onnx":
+            targets.append(run)
+        return run
+
+    def failing_for_target(
+        run: LogitsRunner, batches: Any
+    ) -> behavior_gate.BehaviorCheckReport:
+        if run not in targets:
+            return original_check(run, batches)
+        return behavior_gate.BehaviorCheckReport(
+            num_comparisons=1,
+            max_abs_error=0.5,
+            passed=False,
+            failures=("代用の不合格",),
+        )
+
+    monkeypatch.setattr(behavior_gate, "onnx_logits_runner", recording_runner)
+    monkeypatch.setattr(behavior_gate, check_name, failing_for_target)
+    arguments = ["--output-dir", str(output), "--skip-server"]
+    if report_only:
+        arguments.append("--report-only-int8-padding")
+
+    if expected_success:
+        main(arguments)
+    else:
+        with pytest.raises(SystemExit) as raised:
+            main(arguments)
+        assert raised.value.code == 1
+
+    assert len(targets) == 1
+    report = (output / "report.txt").read_text(encoding="utf-8")
+    assert f"総合判定: {'合格' if expected_success else '不合格'}" in report
+    # 合否に使わない場合も、測った差と理由を結果に残す。
+    assert "代用の不合格" in report
+    noted = {
+        line.split(":")[0]
+        for line in report.splitlines()
+        if "(合否に使わない)" in line and not line.startswith("type_switch/")
+    }
+    assert noted == ({"padding/int8"} if report_only else set())
 
 
 def test_command_fails_when_nothing_is_quantized(

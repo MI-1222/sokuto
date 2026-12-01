@@ -22,7 +22,7 @@ from transformers import (
 from contract import TOKEN_OPTION_MARKER
 from export.bundle import create_artifact_bundle
 from export.exporter import DEFAULT_OPSET_VERSION, export_onnx_model
-from export.validator import DEFAULT_ATOL, DEFAULT_RTOL, validate_onnx_parity
+from export.validator import DEFAULT_ATOL, DEFAULT_RTOL, validate_export
 from models.backbone import (
     DEFAULT_BACKBONE_MODEL_ID,
 )
@@ -260,29 +260,41 @@ def run_pipeline(args: argparse.Namespace) -> int:
         logger.exception("ONNX エクスポートに失敗しました。")
         return 1
 
-    # 6. 数値整合性検証 (Parity Test)
+    # 6. 数値整合性検証と検証ゲート。
     validation_result = None
     if not args.skip_validation:
-        logger.info("=== STEP 2: 数値整合性検証 (Parity Test) ===")
+        logger.info("=== STEP 2: 数値整合性検証と検証ゲート ===")
         try:
-            validation_result = validate_onnx_parity(
+            validation_result = validate_export(
                 model=model,
                 onnx_path=temp_onnx_path,
                 tolerance_atol=args.tolerance,
                 tolerance_rtol=args.rtol,
             )
             if not validation_result.passed:
+                failed_cases = [
+                    case.name
+                    for case in validation_result.test_case_results
+                    if not case.passed
+                ]
+                failed_gates = [
+                    f"{gate.name}: {' '.join(gate.failures)}"
+                    for gate in validation_result.gates
+                    if not gate.passed
+                ]
                 logger.error(
-                    "数値整合性検証で許容誤差 (atol=%s, rtol=%s) を超える差分が検出されました。",
+                    "検証に失敗しました。形状の検証 (atol=%s, rtol=%s) の不合格: %s、ゲートの不合格: %s",
                     args.tolerance,
                     args.rtol,
+                    failed_cases or "なし",
+                    failed_gates or "なし",
                 )
                 return 1
         except Exception:
-            logger.exception("数値整合性検証中に例外が発生しました。")
+            logger.exception("検証中に例外が発生しました。")
             return 1
     else:
-        logger.info("数値整合性検証をスキップしました。")
+        logger.info("数値整合性検証と検証ゲートをスキップしました。")
 
     # 7. 成果物バンドル化
     logger.info("=== STEP 3: 成果物バンドル生成 ===")
@@ -346,18 +358,18 @@ def main() -> None:
         "--tolerance",
         type=float,
         default=DEFAULT_ATOL,
-        help=f"パリティ検証の最大絶対誤差許容値 (デフォルト: {DEFAULT_ATOL})",
+        help=f"形状の検証の最大絶対誤差許容値。ゲートの上限は変えない (デフォルト: {DEFAULT_ATOL})",
     )
     parser.add_argument(
         "--rtol",
         type=float,
         default=DEFAULT_RTOL,
-        help=f"パリティ検証の相対誤差許容値 (デフォルト: {DEFAULT_RTOL})",
+        help=f"形状の検証の相対誤差許容値 (デフォルト: {DEFAULT_RTOL})",
     )
     parser.add_argument(
         "--skip-validation",
         action="store_true",
-        help="ONNX Runtime による数値整合性検証をスキップする",
+        help="ONNX Runtime による数値整合性検証と検証ゲートをスキップする",
     )
 
     args = parser.parse_args()

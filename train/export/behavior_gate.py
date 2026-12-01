@@ -13,12 +13,19 @@
 置換同変性は、バックボーンへの入力を変えずに確かめる。候補の文を入れ替えると位置の情報が変わり、
 ロジットは厳密には一致しないためである。文の入れ替えへの強さは、実データで学習したモデルの評価で扱う。
 
+CLI は、小さなモデルを過学習させて書き出し、FP32 と量子化後のグラフを監査 (`export.graph_audit`) してから、
+上の 3 つを確かめる。モデルのファイルと Hugging Face Hub への接続を要しないため、CI でも実行する。
+
 使い方 (`train/` で実行する) は次のとおり。
     ```bash
     cargo build --release -p sokuto-cli
     ORT_DISABLE_TELEMETRY=1 uv run python -m export.behavior_gate --output-dir <新しい出力先> \
         --server-bin ../target/release/sokuto
     ```
+
+動的 INT8 のパディングの不変性は、系列長を 4 の倍数にそろえる条件で、Apple Silicon の CPU で成り立つ。
+x86 の CPU (エミュレーションの AVX2) では成り立たなかったため、`--report-only-int8-padding` で、
+量子化後のモデルのパディングの確認だけを合否から外せる。差と理由は結果に残る。
 
 macOS の onnxruntime は、テレメトリの処理がプロセスの終了時に異常終了し、合格でも終了コードが 134 になることがある。
 環境変数 `ORT_DISABLE_TELEMETRY=1` を指定して実行する。
@@ -35,6 +42,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
+import onnx
 import onnxruntime as ort
 import torch
 from transformers import PreTrainedTokenizerFast
@@ -55,8 +63,9 @@ from eval.collect_model_outputs import EvalItem, collect_outputs
 from eval.diagnostic_suite import ReferenceTimeSettings, managed_server
 from export.bundle import create_artifact_bundle
 from export.exporter import export_onnx_model
+from export.graph_audit import audit_exported_graph, audit_quantized_graph
 from export.parity_gate import DEFAULT_MIXED_BATCHES, build_mixed_type_batch
-from export.quantize import quantize_onnx_model
+from export.quantize import QuantizedModel, quantize_onnx_model
 from export.sequence_padding import PADDING_TOKEN_ID, SEQUENCE_LENGTH_MULTIPLE
 from export.type_switch_task import (
     OverfitSettings,
@@ -723,8 +732,52 @@ def _verdict(passed: bool) -> str:
     return "合格" if passed else "不合格"
 
 
+def audit_graphs(
+    model: JevDecisionModel, fp32_path: Path | str, quantized: QuantizedModel
+) -> tuple[bool, list[str]]:
+    """FP32 と量子化後のグラフを監査し、合否と結果の行を返す。
+
+    量子化後のグラフは、型の入力、版、ヘッドの重みに加えて、
+    量子化の対象と除外が記録どおりに反映されていることを調べる。
+
+    Args:
+        model (JevDecisionModel): エクスポート元のモデル。
+        fp32_path (Path | str): 量子化前の ONNX のパス。
+        quantized (QuantizedModel): `fp32_path` を量子化した結果。
+
+    Returns:
+        tuple[bool, list[str]]: 全て違反が無ければ True と、`audit/fp32` と `audit/int8` の結果の行。
+
+    Raises:
+        ValueError: グラフの接続をたどれない場合。
+    """
+    fp32_proto = onnx.load_model(str(fp32_path))
+    int8_proto = onnx.load_model(str(quantized.output_path))
+    head = model.decision_head
+    audits = {
+        "fp32": audit_exported_graph(fp32_proto, head),
+        "int8": audit_exported_graph(int8_proto, head)
+        + audit_quantized_graph(
+            fp32_proto,
+            int8_proto,
+            head,
+            quantized.excluded_nodes,
+            quantized.quantized_nodes,
+        ),
+    }
+    lines: list[str] = []
+    for name, violations in audits.items():
+        lines.append(f"audit/{name}: {_verdict(not violations)}")
+        lines += [f"  - {violation}" for violation in violations]
+    return not any(audits.values()), lines
+
+
 def _run_gate(
-    output_dir: Path, server_bin: Path | None, port: int, seed: int
+    output_dir: Path,
+    server_bin: Path | None,
+    port: int,
+    seed: int,
+    report_only_int8_padding: bool,
 ) -> tuple[bool, list[str]]:
     """学習、エクスポート、3 つの確認を順に実行し、合否と結果の行を返す。"""
     onnx_int8, rust_int8 = QUANTIZED_ENGINES
@@ -752,6 +805,9 @@ def _run_gate(
     lines.append(
         f"quantize: {_verdict(passed)} (INT8 化したノード {len(quantized.quantized_nodes)})"
     )
+    audit_passed, audit_lines = audit_graphs(model, fp32, quantized)
+    passed = passed and audit_passed
+    lines += audit_lines
 
     runners = {
         "pytorch": torch_logits_runner(model),
@@ -769,10 +825,15 @@ def _run_gate(
     for check_name, check in checks:
         for engine, run in runners.items():
             report = check(run, batches)
-            passed = passed and report.passed
+            report_only = report_only_int8_padding and (check_name, engine) == (
+                "padding",
+                "int8",
+            )
+            passed = passed and (report.passed or report_only)
+            note = " (合否に使わない)" if report_only else ""
             lines.append(
                 f"{check_name}/{engine}: {_verdict(report.passed)} "
-                f"(比較 {report.num_comparisons} 行、最大差 {report.max_abs_error:.3e})"
+                f"(比較 {report.num_comparisons} 行、最大差 {report.max_abs_error:.3e}){note}"
             )
             lines += [f"  - {failure}" for failure in report.failures]
 
@@ -829,7 +890,7 @@ def _run_gate(
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     """コマンドライン引数を解析する。"""
     parser = argparse.ArgumentParser(
-        description="データに依存しない振る舞い (置換同変性、パディングの不変性、型の切り替え) を確かめる。"
+        description="小さなモデルを書き出し、グラフの監査と、データに依存しない振る舞い (置換同変性、パディングの不変性、型の切り替え) を確かめる。"
     )
     parser.add_argument(
         "--output-dir",
@@ -844,6 +905,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         action="store_true",
         help="Rust のサーバーとの比較を省く。",
     )
+    parser.add_argument(
+        "--report-only-int8-padding",
+        action="store_true",
+        help="量子化後のモデルのパディングの確認を合否に使わず、結果にだけ残す。"
+        "動的 INT8 のパディングの不変性が成り立たない CPU (x86) で使う。",
+    )
     parser.add_argument("--port", type=int, default=DEFAULT_SERVER_PORT)
     parser.add_argument(
         "--seed", type=int, default=42, help="学習と入力の乱数のシード。"
@@ -852,7 +919,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """人工タスクを過学習させて書き出し、3 つの確認を実行する。不合格なら終了コード 1 で終わる。"""
+    """人工タスクを過学習させて書き出し、監査と 3 つの確認を実行する。不合格なら終了コード 1 で終わる。"""
     args = _parse_args(argv)
     output_dir: Path = args.output_dir
     if output_dir.exists() and (not output_dir.is_dir() or any(output_dir.iterdir())):
@@ -865,7 +932,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(f"サーバーの実行ファイルがありません: {server_bin}。")
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    passed, lines = _run_gate(output_dir, server_bin, args.port, args.seed)
+    passed, lines = _run_gate(
+        output_dir, server_bin, args.port, args.seed, args.report_only_int8_padding
+    )
     lines.append(f"総合判定: {_verdict(passed)}")
     report = "\n".join(lines) + "\n"
     (output_dir / "report.txt").write_text(report, encoding="utf-8")

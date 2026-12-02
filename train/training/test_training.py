@@ -21,6 +21,7 @@ from training.loss import (
     AsymmetricLoss,
     EarthMoverDistanceLoss,
     JevMultiTaskLoss,
+    LabelSmoothedFocalLoss,
     MaskedCrossEntropyLoss,
     RankedProbabilityScoreLoss,
 )
@@ -119,6 +120,49 @@ def test_sft_trainer_passes_score_loss_type_to_loss_fn(
     )
     assert isinstance(trainer.loss_fn, JevMultiTaskLoss)
     assert type(trainer.loss_fn.score_loss_fn) is expected_class
+
+
+def test_sft_config_label_smoothing_default_and_roundtrip(tmp_path: Path) -> None:
+    """`label_smoothing` の既定と、YAML、JSON を経由した保持を確かめる。
+
+    既定は平滑化の無い CE である。旧い設定ファイル (キー無し) は既定で読み込まれる。
+    """
+    assert SFTConfig().label_smoothing == 0.0
+
+    config = SFTConfig(label_smoothing=0.01)
+    yaml_path = tmp_path / "config.yaml"
+    config.save_yaml(yaml_path)
+    assert SFTConfig.from_yaml(yaml_path).label_smoothing == 0.01
+    json_path = tmp_path / "config.json"
+    config.save_json(json_path)
+    assert SFTConfig.from_json(json_path).label_smoothing == 0.01
+
+    assert SFTConfig.from_dict({"batch_size": 8}).label_smoothing == 0.0
+
+
+@pytest.mark.parametrize("label_smoothing", [0.0, 0.01], ids=["e0", "e001"])
+def test_sft_trainer_passes_label_smoothing_to_choice_loss_fn(
+    tmp_path: Path, label_smoothing: float
+) -> None:
+    """設定の `label_smoothing` が、`SFTTrainer` の Choice の損失に届くことを確かめる。"""
+    config = SFTConfig(
+        label_smoothing=label_smoothing,
+        output_dir=str(tmp_path / "runs"),
+    )
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    trainer = SFTTrainer(
+        config=config,
+        model=model,
+        tokenizer=cast(PreTrainedTokenizerFast, DummyTokenizer()),
+        op_token_id=99,
+    )
+    assert isinstance(trainer.loss_fn, JevMultiTaskLoss)
+    choice_loss_fn = trainer.loss_fn.choice_loss_fn
+    assert isinstance(choice_loss_fn, LabelSmoothedFocalLoss)
+    assert choice_loss_fn.label_smoothing == label_smoothing
 
 
 def test_sft_config_noul_loss_fields_default_and_roundtrip(tmp_path: Path) -> None:

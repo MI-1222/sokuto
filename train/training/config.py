@@ -44,7 +44,7 @@ class SFTConfig:
         evaluate_position_bias (bool): 検証フェーズで Choice 型の選択肢順序シャッフル不変性 (位置バイアス) を自動評価するかどうか。
         seed (int): 乱数シード。
         output_dir (str): 成果物およびログのベース出力ディレクトリ。
-        label_smoothing (float): Choice 型のラベル平滑化係数。
+        label_smoothing (float): Choice 型のラベル平滑化係数。0 で無効化。
         focal_gamma (float): Choice 型の Focal Loss 変調係数。0.0 で無効化。
         score_loss_type (str): Score 型損失種別 ('rps': K−1 で正規化した RPS、'emd': Wasserstein 順序尺度損失)。
         score_loss_power (int): Score 型 EMD 損失のべき数 (1: Smooth L1 / L1, 2: 二乗 Wasserstein)。
@@ -89,7 +89,7 @@ class SFTConfig:
     evaluate_position_bias: bool = True
 
     # JevMultiTaskLoss 関連ハイパーパラメータ
-    label_smoothing: float = 0.05
+    label_smoothing: float = 0.0
     focal_gamma: float = 0.0
     score_loss_type: str = "rps"
     score_loss_power: int = 2

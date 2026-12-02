@@ -99,13 +99,13 @@ class LabelSmoothedFocalLoss(nn.Module):
 
     def __init__(
         self,
-        label_smoothing: float = 0.05,
+        label_smoothing: float = 0.0,
         focal_gamma: float = 0.0,
     ) -> None:
         """ラベル平滑化 Focal Loss を初期化する。
 
         Args:
-            label_smoothing (float): 平滑化係数。
+            label_smoothing (float): 平滑化係数 (0 で平滑化無し)。
             focal_gamma (float): Focal 変調係数。
         """
         super().__init__()
@@ -555,7 +555,7 @@ class JevMultiTaskLoss(nn.Module):
 
     def __init__(
         self,
-        label_smoothing: float = 0.05,
+        label_smoothing: float = 0.0,
         focal_gamma: float = 0.0,
         score_loss_type: str = "rps",
         score_loss_power: int = 2,
@@ -574,7 +574,7 @@ class JevMultiTaskLoss(nn.Module):
         """複合損失エンジンを初期化する。
 
         Args:
-            label_smoothing (float): Choice 型のラベル平滑化係数。
+            label_smoothing (float): Choice 型のラベル平滑化係数 (0 で平滑化無し)。
             focal_gamma (float): Choice 型の Focal Loss 変調係数。
             score_loss_type (str): Score 型損失種別 ('rps' または 'emd')。大文字小文字は区別しない。
             score_loss_power (int): Score 型 EMD 損失のべき数 (1: Smooth L1, 2: 二乗)。

@@ -85,6 +85,34 @@ class DummyBackbone(nn.Module):
         return DummyBackboneOutputs(last_hidden_state=self.proj(x))
 
 
+def test_choice_label_smoothed_focal_loss_defaults_to_plain_cross_entropy() -> None:
+    """`label_smoothing` を省略した場合、平滑化の無い通常の CE と一致することを確かめる。
+
+    3 候補、ロジット [2, 1, 0]、正解が先頭のとき、損失は -log(softmax)[0] = 0.407606。
+    """
+    loss_fn = LabelSmoothedFocalLoss()
+    assert loss_fn.label_smoothing == 0.0
+
+    logits = torch.tensor([[2.0, 1.0, 0.0]], dtype=torch.float32)
+    label = torch.tensor([0], dtype=torch.long)
+    expected = -math.log(math.exp(2.0) / (math.exp(2.0) + math.exp(1.0) + 1.0))
+    assert loss_fn(logits, label).item() == pytest.approx(expected, abs=1e-6)
+
+
+def test_jev_multitask_loss_choice_label_smoothing_defaults_to_zero() -> None:
+    """`label_smoothing` を省略した場合、Choice の損失が平滑化の無い CE になることを確かめる。"""
+    choice_loss_fn = JevMultiTaskLoss().choice_loss_fn
+    assert isinstance(choice_loss_fn, LabelSmoothedFocalLoss)
+    assert choice_loss_fn.label_smoothing == 0.0
+
+
+def test_jev_multitask_loss_choice_label_smoothing_is_passed_through() -> None:
+    """明示した `label_smoothing` が、Choice の損失に届くことを確かめる。"""
+    choice_loss_fn = JevMultiTaskLoss(label_smoothing=0.01).choice_loss_fn
+    assert isinstance(choice_loss_fn, LabelSmoothedFocalLoss)
+    assert choice_loss_fn.label_smoothing == 0.01
+
+
 def test_choice_label_smoothed_focal_loss() -> None:
     """Choice 型の動的ラベル平滑化および Focal Loss 変調の検証。"""
     # 3クラス分類のテスト

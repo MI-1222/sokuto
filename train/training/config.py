@@ -48,7 +48,9 @@ class SFTConfig:
         focal_gamma (float): Choice 型の Focal Loss 変調係数。0.0 で無効化。
         score_loss_type (str): Score 型損失種別 ('rps': K−1 で正規化した RPS、'emd': Wasserstein 順序尺度損失)。
         score_loss_power (int): Score 型 EMD 損失のべき数 (1: Smooth L1 / L1, 2: 二乗 Wasserstein)。
+        noul_loss_type (str): Noul 型損失種別 ('bce': 2 候補の softmax の CE と同じ BCE、'asl': 非対称損失)。
         noul_pos_weight (float): Noul 型 BCE 損失における正例 (True) の重み係数。
+        noul_label_smoothing (float): Noul 型 BCE 損失のラベル平滑化係数。0 で無効化。'asl' では使われない。
         contrastive_weight (float): 補助対照損失 (InfoNCE) の重み係数。0.0 で無効化。
         contrastive_temperature (float): 補助対照損失の温度パラメータ。
         choice_weight (float): マルチタスク損失における Choice 型の損失重み。
@@ -91,7 +93,9 @@ class SFTConfig:
     focal_gamma: float = 0.0
     score_loss_type: str = "rps"
     score_loss_power: int = 2
+    noul_loss_type: str = "bce"
     noul_pos_weight: float = 1.0
+    noul_label_smoothing: float = 0.0
     contrastive_weight: float = 0.0
     contrastive_temperature: float = 0.07
     choice_weight: float = 1.0

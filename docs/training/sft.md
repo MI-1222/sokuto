@@ -93,8 +93,11 @@ Score の MAE が大幅に改善します。
 ### 3.3 Noul 型: 非対称重み付き BCE & ASL (Asymmetric BCE / ASL)
 
 真偽判定において、負例(偽・異常)の見逃しリスクと誤検知リスクが非対称である実務要件に応えるため、
-正例重み係数 $\alpha_{\text{pos}}$ を含む二値クロスエントロピー(`AsymmetricBCELoss`)、
-および負例に対する動的マージン減衰を備えた非対称損失(`AsymmetricLoss: ASL`)を適用します。
+正例重み係数 $\alpha_{\text{pos}}$ とラベル平滑化係数 $\epsilon$ を持つ二値クロスエントロピー(`AsymmetricBCELoss`)を、
+既定の損失として適用します。
+既定の $\alpha_{\text{pos}} = 1$、$\epsilon = 0$ は、2 候補の softmax のクロスエントロピーと一致します。
+`noul_loss_type: asl` を指定すると、負例に対する動的マージン減衰を備えた非対称損失(`AsymmetricLoss: ASL`)に切り替えられます。
+ASL は、真の比率が 0.5 の点でも最適な出力が約 0.64 になり、確率が偏るため、既定にはしていません。
 
 ### 3.4 補助対照損失 (State-[OP] InfoNCE)
 

@@ -17,6 +17,8 @@ from data.schema import QuestionType, UnifiedSample
 from models.decision_head import FiLMTypedDecisionHead, JevDecisionModel
 from training.config import SFTConfig
 from training.loss import (
+    AsymmetricBCELoss,
+    AsymmetricLoss,
     EarthMoverDistanceLoss,
     JevMultiTaskLoss,
     MaskedCrossEntropyLoss,
@@ -117,6 +119,80 @@ def test_sft_trainer_passes_score_loss_type_to_loss_fn(
     )
     assert isinstance(trainer.loss_fn, JevMultiTaskLoss)
     assert type(trainer.loss_fn.score_loss_fn) is expected_class
+
+
+def test_sft_config_noul_loss_fields_default_and_roundtrip(tmp_path: Path) -> None:
+    """`noul_loss_type` と `noul_label_smoothing` の既定と、YAML、JSON を経由した保持を確かめる。
+
+    既定は平滑化の無い BCE である。旧い設定ファイル (キー無し) は既定で読み込まれる。
+    """
+    default = SFTConfig()
+    assert default.noul_loss_type == "bce"
+    assert default.noul_label_smoothing == 0.0
+
+    config = SFTConfig(noul_loss_type="asl", noul_label_smoothing=0.05)
+    yaml_path = tmp_path / "config.yaml"
+    config.save_yaml(yaml_path)
+    loaded_yaml = SFTConfig.from_yaml(yaml_path)
+    assert loaded_yaml.noul_loss_type == "asl"
+    assert loaded_yaml.noul_label_smoothing == 0.05
+    json_path = tmp_path / "config.json"
+    config.save_json(json_path)
+    loaded_json = SFTConfig.from_json(json_path)
+    assert loaded_json.noul_loss_type == "asl"
+    assert loaded_json.noul_label_smoothing == 0.05
+
+    legacy = SFTConfig.from_dict({"batch_size": 8})
+    assert legacy.noul_loss_type == "bce"
+    assert legacy.noul_label_smoothing == 0.0
+
+
+@pytest.mark.parametrize(
+    ("noul_loss_type", "expected_class"),
+    [("bce", AsymmetricBCELoss), ("asl", AsymmetricLoss)],
+)
+def test_sft_trainer_passes_noul_loss_type_to_loss_fn(
+    tmp_path: Path, noul_loss_type: str, expected_class: type[nn.Module]
+) -> None:
+    """設定の `noul_loss_type` が、`SFTTrainer` の損失に届くことを確かめる。"""
+    config = SFTConfig(
+        noul_loss_type=noul_loss_type,
+        output_dir=str(tmp_path / "runs"),
+    )
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    trainer = SFTTrainer(
+        config=config,
+        model=model,
+        tokenizer=cast(PreTrainedTokenizerFast, DummyTokenizer()),
+        op_token_id=99,
+    )
+    assert isinstance(trainer.loss_fn, JevMultiTaskLoss)
+    assert type(trainer.loss_fn.noul_loss_fn) is expected_class
+
+
+def test_sft_trainer_passes_noul_label_smoothing_to_loss_fn(tmp_path: Path) -> None:
+    """設定の `noul_label_smoothing` が、`SFTTrainer` の Noul の損失に届くことを確かめる。"""
+    config = SFTConfig(
+        noul_label_smoothing=0.05,
+        output_dir=str(tmp_path / "runs"),
+    )
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    trainer = SFTTrainer(
+        config=config,
+        model=model,
+        tokenizer=cast(PreTrainedTokenizerFast, DummyTokenizer()),
+        op_token_id=99,
+    )
+    assert isinstance(trainer.loss_fn, JevMultiTaskLoss)
+    noul_loss_fn = trainer.loss_fn.noul_loss_fn
+    assert isinstance(noul_loss_fn, AsymmetricBCELoss)
+    assert noul_loss_fn.label_smoothing == 0.05
 
 
 def test_get_optimizer_grouped_parameters_differential_lr() -> None:

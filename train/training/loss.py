@@ -282,22 +282,36 @@ class AsymmetricBCELoss(nn.Module):
     数理仕様:
     `formatter.py` の規約 (`["true", "false"]` で True=0, False=1) に基づき、
     ロジット差分 $\\Delta z = z_0 - z_1 = z_{\\text{true}} - z_{\\text{false}}$ を入力とする。
-    正解ターゲットは True (label 0) のとき 1.0、False (label 1) のとき 0.0 とする：
+    正解ターゲットは True (label 0) のとき 1.0、False (label 1) のとき 0.0 とし、
+    ラベル平滑化係数 $\\epsilon$ で 2 候補の Choice の平滑化 CE と同じ配分に寄せる：
     $$y_{\\text{binary}} = (y == 0).\\text{float}()$$
-    $$\\mathcal{L} = - \\beta \\cdot y_{\\text{binary}} \\ln \\sigma(\\Delta z) - (1 - y_{\\text{binary}}) \\ln (1 - \\sigma(\\Delta z))$$
+    $$\\tilde{y} = (1 - \\epsilon) \\cdot y_{\\text{binary}} + \\frac{\\epsilon}{2}$$
+    $$\\mathcal{L} = - \\beta \\cdot \\tilde{y} \\ln \\sigma(\\Delta z) - (1 - \\tilde{y}) \\ln (1 - \\sigma(\\Delta z))$$
+    $\\epsilon = 0$ なら平滑化の無い BCE (= 2 候補の softmax の CE) に一致する。
 
     Attributes:
         pos_weight (float): 正例 (True) に対する重み係数 $\\beta$。
+        label_smoothing (float): ラベル平滑化係数 $\\epsilon$ (0 以上 1 未満)。
     """
 
-    def __init__(self, pos_weight: float = 1.0) -> None:
+    def __init__(self, pos_weight: float = 1.0, label_smoothing: float = 0.0) -> None:
         """非対称 BCE 損失層を初期化する。
 
         Args:
             pos_weight (float): 正例の重み係数。
+            label_smoothing (float): ラベル平滑化係数 (0 以上 1 未満、0 で平滑化無し)。
+
+        Raises:
+            ValueError: `label_smoothing` が 0 以上 1 未満でない場合。
         """
         super().__init__()
+        if not 0.0 <= label_smoothing < 1.0:
+            raise ValueError(
+                "label_smoothing は 0 以上 1 未満である必要があります: "
+                f"{label_smoothing!r} が指定されました。"
+            )
         self.pos_weight = pos_weight
+        self.label_smoothing = label_smoothing
 
     def forward(self, logits: Tensor, label: Tensor) -> Tensor:
         """2候補スライスに対する二値クロスエントロピー損失を算出する。
@@ -315,8 +329,12 @@ class AsymmetricBCELoss(nn.Module):
         # True (0) と False (1) のロジット差分
         delta_z = logits[:, 0] - logits[:, 1]
         target_idx = label.view(-1)
-        # label 0 (True) -> 1.0, label 1 (False) -> 0.0
+        # label 0 (True) -> 1.0, label 1 (False) -> 0.0 を、ε/2 だけ 0.5 に寄せる
         target_float = (target_idx == 0).to(logits.dtype)
+        if self.label_smoothing > 0.0:
+            target_float = (
+                target_float * (1.0 - self.label_smoothing) + self.label_smoothing / 2.0
+            )
 
         pos_weight_tensor = None
         if self.pos_weight != 1.0:
@@ -543,6 +561,7 @@ class JevMultiTaskLoss(nn.Module):
         score_loss_power: int = 2,
         noul_loss_type: str = "bce",
         noul_pos_weight: float = 1.0,
+        noul_label_smoothing: float = 0.0,
         contrastive_weight: float = 0.0,
         contrastive_temperature: float = 0.07,
         choice_weight: float = 1.0,
@@ -562,6 +581,8 @@ class JevMultiTaskLoss(nn.Module):
             noul_loss_type (str): Noul 型損失種別 ('bce' または 'asl')。既定の 'bce' は、
                 `noul_pos_weight` が 1.0 なら 2 候補の softmax の CE と一致する。
             noul_pos_weight (float): Noul 型 BCE 適用時の正例重み係数 (1.0 で重み無し)。
+            noul_label_smoothing (float): Noul 型 BCE 適用時のラベル平滑化係数 (0 で平滑化無し)。
+                'asl' では使われない。
             contrastive_weight (float): 補助対照損失の重み係数 (0.0 で無効化)。
             contrastive_temperature (float): 補助対照損失の温度パラメータ。
             choice_weight (float): Choice 型損失の重み係数。
@@ -572,7 +593,9 @@ class JevMultiTaskLoss(nn.Module):
             insent_lambda_seq (float): InSeNT の In-Sequence 損失比率。
 
         Raises:
-            ValueError: `score_loss_type` が 'rps' でも 'emd' でもない場合。
+            ValueError: `score_loss_type` が 'rps' でも 'emd' でもない場合、
+                `noul_loss_type` が 'bce' でも 'asl' でもない場合、
+                または 'bce' のとき `noul_label_smoothing` が 0 以上 1 未満でない場合。
         """
         super().__init__()
         self.choice_loss_fn = LabelSmoothedFocalLoss(
@@ -593,10 +616,19 @@ class JevMultiTaskLoss(nn.Module):
                 f"{score_loss_type!r} が指定されました。"
             )
 
-        if noul_loss_type.lower() == "bce":
-            self.noul_loss_fn: nn.Module = AsymmetricBCELoss(pos_weight=noul_pos_weight)
-        else:
+        normalized_noul_loss_type = noul_loss_type.lower()
+        if normalized_noul_loss_type == "bce":
+            self.noul_loss_fn: nn.Module = AsymmetricBCELoss(
+                pos_weight=noul_pos_weight,
+                label_smoothing=noul_label_smoothing,
+            )
+        elif normalized_noul_loss_type == "asl":
             self.noul_loss_fn = AsymmetricLoss()
+        else:
+            raise ValueError(
+                "noul_loss_type は 'bce' または 'asl' である必要があります: "
+                f"{noul_loss_type!r} が指定されました。"
+            )
 
         self.contrastive_loss_fn = InfoNCEContrastiveLoss(
             temperature=contrastive_temperature

@@ -5,6 +5,8 @@ Noul 型 (2 候補の softmax の CE、ASL), InfoNCE 対照損失、パディン
 異種タスク混在バッチにおける勾配健全性を網羅的に検証する。
 """
 
+import math
+
 import pytest
 import torch
 from torch import nn
@@ -733,6 +735,185 @@ def test_jev_multitask_loss_noul_asl_remains_selectable() -> None:
     )
     expected = AsymmetricLoss()(logits, labels)
     assert loss_asl.item() == pytest.approx(expected.item(), abs=1e-9)
+
+
+def _expected_smoothed_noul_loss(
+    delta: float, target: float, pos_weight: float = 1.0
+) -> float:
+    """真のターゲット確率 `target` に対する Noul の BCE を、定義の式で求める。
+
+    $-(\\beta t \\ln \\sigma(d) + (1 - t) \\ln (1 - \\sigma(d)))$ を、数値安定な softplus の形で計算する。
+    """
+    softplus_neg = math.log1p(math.exp(-delta))
+    softplus_pos = math.log1p(math.exp(delta))
+    return pos_weight * target * softplus_neg + (1.0 - target) * softplus_pos
+
+
+@pytest.mark.parametrize(
+    ("label", "smoothing", "delta", "expected"),
+    [
+        # 正解が真: 目標は 1 - ε/2。ε=0.2、Δz=2 では 0.9 * softplus(-2) + 0.1 * softplus(2)。
+        (0, 0.2, 2.0, 0.326928),
+        # 正解が偽: 目標は ε/2。上の鏡像で、Δz の符号を逆にすると同じ値になる。
+        (1, 0.2, -2.0, 0.326928),
+        # 平滑化 0 は、平滑化の無い BCE (softplus(-2)) と一致する。
+        (0, 0.0, 2.0, 0.126928),
+        # 同点では、平滑化の有無によらず ln 2 になる。
+        (0, 0.4, 0.0, 0.693147),
+    ],
+    ids=["true_label", "false_label", "zero_smoothing", "tie_is_ln2"],
+)
+def test_noul_asymmetric_bce_loss_label_smoothing_matches_hand_calculation(
+    label: int, smoothing: float, delta: float, expected: float
+) -> None:
+    """Noul の BCE のラベル平滑化が、真の目標を 1 - ε/2 (偽なら ε/2) にすることを確かめる。
+
+    手計算の値 (小数 6 桁) と、定義の式の両方で比べる。
+    """
+    loss_fn = AsymmetricBCELoss(label_smoothing=smoothing)
+    logits = torch.tensor([delta, 0.0], dtype=torch.float64)
+    loss = loss_fn(logits, torch.tensor([label], dtype=torch.long))
+
+    assert loss.item() == pytest.approx(expected, abs=1e-6)
+    target = 1.0 - smoothing / 2.0 if label == 0 else smoothing / 2.0
+    assert loss.item() == pytest.approx(
+        _expected_smoothed_noul_loss(delta, target), abs=1e-9
+    )
+
+
+@pytest.mark.parametrize("label", [0, 1], ids=["true_label", "false_label"])
+@pytest.mark.parametrize("smoothing", [0.01, 0.05, 0.3], ids=["e001", "e005", "e03"])
+def test_noul_asymmetric_bce_loss_label_smoothing_equals_two_option_choice_loss(
+    label: int, smoothing: float
+) -> None:
+    """Noul の平滑化が、2 候補の Choice の平滑化 CE (同じ ε) と一致することを確かめる。
+
+    Choice は ε を候補数 K で割って配るため、K=2 では目標が 1 - ε/2 と ε/2 になる。
+    """
+    logits = torch.tensor([1.3, -0.4], dtype=torch.float64)
+    label_tensor = torch.tensor([label], dtype=torch.long)
+
+    noul = AsymmetricBCELoss(label_smoothing=smoothing)(logits, label_tensor)
+    choice = LabelSmoothedFocalLoss(label_smoothing=smoothing)(logits, label_tensor)
+
+    assert noul.item() == pytest.approx(choice.item(), abs=1e-9)
+
+
+def test_noul_asymmetric_bce_loss_label_smoothing_combines_with_pos_weight() -> None:
+    """`pos_weight` が、平滑化した目標の「真」の項にだけかかることを確かめる。
+
+    ε=0.2、Δz=2、正解が真、β=3 では 3 * 0.9 * softplus(-2) + 0.1 * softplus(2)。
+    """
+    loss_fn = AsymmetricBCELoss(pos_weight=3.0, label_smoothing=0.2)
+    loss = loss_fn(
+        torch.tensor([2.0, 0.0], dtype=torch.float64),
+        torch.tensor([0], dtype=torch.long),
+    )
+    assert loss.item() == pytest.approx(0.5553984, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "smoothing", [-0.1, 1.0, 1.5], ids=["negative", "one", "above_one"]
+)
+def test_noul_asymmetric_bce_loss_rejects_invalid_label_smoothing(
+    smoothing: float,
+) -> None:
+    """範囲 [0, 1) の外のラベル平滑化係数は、`ValueError` になることを確かめる。"""
+    with pytest.raises(ValueError, match="label_smoothing"):
+        AsymmetricBCELoss(label_smoothing=smoothing)
+
+
+@pytest.mark.parametrize(
+    ("num_true", "num_false", "smoothing"),
+    [(1, 1, 0.1), (3, 1, 0.1), (1, 4, 0.2)],
+    ids=["ratio_1_1", "ratio_3_1", "ratio_1_4"],
+)
+def test_jev_multitask_loss_noul_smoothed_optimum_is_shrunk_ratio(
+    num_true: int, num_false: int, smoothing: float
+) -> None:
+    """平滑化した Noul の損失が、真の比率を ε/2 だけ 0.5 に寄せた点で最小になることを確かめる。
+
+    全サンプルで同じロジット差 d を出すとき、最適点は σ(d) = r (1 - ε) + ε/2 (r は真の比率) である。
+    """
+    loss_fn = JevMultiTaskLoss(noul_label_smoothing=smoothing)
+    num_samples = num_true + num_false
+    true_ratio = num_true / num_samples
+    optimal_prob = true_ratio * (1.0 - smoothing) + smoothing / 2.0
+    optimal_delta = torch.logit(torch.tensor(optimal_prob, dtype=torch.float64))
+
+    delta = optimal_delta.clone().requires_grad_(True)
+    logits = torch.stack([delta, torch.zeros((), dtype=torch.float64)]).expand(
+        num_samples, 2
+    )
+    labels = torch.tensor([0] * num_true + [1] * num_false, dtype=torch.long)
+    loss = _compute_single_type_loss(
+        loss_fn,
+        logits,
+        labels,
+        torch.ones(num_samples, 2, dtype=torch.bool),
+        QuestionType.NOUL,
+    )
+    loss.backward()
+
+    assert delta.grad is not None
+    assert delta.grad.item() == pytest.approx(0.0, abs=1e-9), (
+        f"最適点 {optimal_prob} で勾配が 0 になりません: {delta.grad.item()}。"
+    )
+
+
+def test_jev_multitask_loss_rejects_invalid_noul_label_smoothing() -> None:
+    """範囲外の `noul_label_smoothing` は、複合損失の初期化で `ValueError` になることを確かめる。"""
+    with pytest.raises(ValueError, match="label_smoothing"):
+        JevMultiTaskLoss(noul_label_smoothing=1.0)
+
+
+def test_jev_multitask_loss_noul_label_smoothing_defaults_to_zero() -> None:
+    """`noul_label_smoothing` を省略した場合、Noul の損失が平滑化の無い BCE になることを確かめる。"""
+    noul_loss_fn = JevMultiTaskLoss().noul_loss_fn
+    assert isinstance(noul_loss_fn, AsymmetricBCELoss)
+    assert noul_loss_fn.label_smoothing == 0.0
+
+
+def test_jev_multitask_loss_noul_label_smoothing_reaches_noul_loss() -> None:
+    """`noul_label_smoothing` が、複合損失の Noul の値に届くことを確かめる。
+
+    ε=0.2、Δz=2、正解が真なら 0.326928。平滑化の無い値 (0.126928) とは区別できる。
+    """
+    loss = _compute_single_type_loss(
+        JevMultiTaskLoss(noul_label_smoothing=0.2),
+        torch.tensor([[2.0, 0.0]], dtype=torch.float64),
+        torch.tensor([0], dtype=torch.long),
+        torch.ones(1, 2, dtype=torch.bool),
+        QuestionType.NOUL,
+    )
+    assert loss.item() == pytest.approx(0.326928, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("noul_loss_type", "expected_class"),
+    [
+        ("bce", AsymmetricBCELoss),
+        ("BCE", AsymmetricBCELoss),
+        ("asl", AsymmetricLoss),
+        ("ASL", AsymmetricLoss),
+    ],
+    ids=["bce", "bce_upper", "asl", "asl_upper"],
+)
+def test_jev_multitask_loss_noul_loss_type_selects_loss_class(
+    noul_loss_type: str, expected_class: type[nn.Module]
+) -> None:
+    """`noul_loss_type` が Noul の損失層の種類を決め、大文字小文字を区別しないことを確かめる。"""
+    loss_fn = JevMultiTaskLoss(noul_loss_type=noul_loss_type)
+    assert type(loss_fn.noul_loss_fn) is expected_class
+
+
+@pytest.mark.parametrize("noul_loss_type", ["bse", "focal", ""])
+def test_jev_multitask_loss_rejects_unknown_noul_loss_type(
+    noul_loss_type: str,
+) -> None:
+    """未知の `noul_loss_type` は、ASL に黙って置き換えず `ValueError` になることを確かめる。"""
+    with pytest.raises(ValueError, match="noul_loss_type"):
+        JevMultiTaskLoss(noul_loss_type=noul_loss_type)
 
 
 @pytest.mark.parametrize(

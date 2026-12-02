@@ -18,7 +18,9 @@ services:
       - SOKUTO_POOL_SIZE=2
       - SOKUTO_INTRA_THREADS=4
       - SOKUTO_INTER_THREADS=1
-      - RUST_LOG=sokuto_server=info,sokuto_cli=info,tower_http=info
+      # 配布モデルは旧構成 (契約 v1) のため、読み込みを許可する互換フラグを指定する。
+      - SOKUTO_ALLOW_CONTRACT_V1=1
+      - RUST_LOG=sokuto_server=info,sokuto_runtime=info,sokuto_core=info,sokuto_cli=info,tower_http=info
       - HF_HUB_OFFLINE=1
       - TRANSFORMERS_OFFLINE=1
     volumes:
@@ -55,7 +57,9 @@ services:
       - SOKUTO_POOL_SIZE=2
       - SOKUTO_INTRA_THREADS=2
       - SOKUTO_INTER_THREADS=1
-      - RUST_LOG=sokuto_server=info,sokuto_cli=info,tower_http=info
+      # 配布モデルは旧構成 (契約 v1) のため、読み込みを許可する互換フラグを指定する。
+      - SOKUTO_ALLOW_CONTRACT_V1=1
+      - RUST_LOG=sokuto_server=info,sokuto_runtime=info,sokuto_core=info,sokuto_cli=info,tower_http=info
       - HF_HUB_OFFLINE=1
       - TRANSFORMERS_OFFLINE=1
     volumes:
@@ -96,7 +100,9 @@ services:
       - SOKUTO_POOL_SIZE=2
       - SOKUTO_INTRA_THREADS=4
       - SOKUTO_INTER_THREADS=1
-      - RUST_LOG=sokuto_server=info,sokuto_cli=info,tower_http=info
+      # 配布モデルは旧構成 (契約 v1) のため、読み込みを許可する互換フラグを指定する。
+      - SOKUTO_ALLOW_CONTRACT_V1=1
+      - RUST_LOG=sokuto_server=info,sokuto_runtime=info,sokuto_core=info,sokuto_cli=info,tower_http=info
       - HF_HUB_OFFLINE=1
       - TRANSFORMERS_OFFLINE=1
     healthcheck:
@@ -131,7 +137,9 @@ services:
       - SOKUTO_PROVIDER=cuda
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
-      - RUST_LOG=sokuto_server=info,sokuto_cli=info,tower_http=info
+      # 配布モデルは旧構成 (契約 v1) のため、読み込みを許可する互換フラグを指定する。
+      - SOKUTO_ALLOW_CONTRACT_V1=1
+      - RUST_LOG=sokuto_server=info,sokuto_runtime=info,sokuto_core=info,sokuto_cli=info,tower_http=info
       - HF_HUB_OFFLINE=1
       - TRANSFORMERS_OFFLINE=1
     volumes:

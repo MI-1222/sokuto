@@ -200,13 +200,17 @@ cd "sokuto-${VERSION}-aarch64-apple-darwin"
 # xattr -d com.apple.quarantine ./bin/sokuto
 
 # 2. ネイティブバイナリで起動 (ポート 3000)
-./bin/sokuto serve --model-dir ./models/modernbert-310m-int8 --port 3000
+SOKUTO_ALLOW_CONTRACT_V1=1 ./bin/sokuto serve --model-dir ./models/modernbert-310m-int8 --port 3000
 ```
 
 > [!NOTE]
 > 配布アーカイブには実行バイナリ `bin/sokuto` と ONNX Runtime 共有ライブラリ `lib/`、モデル取得スクリプト `download_models.sh` が同梱されています。
 > コンテナビルド用ファイル(`docker/` ディレクトリなど)は含まれていません。
 > アーカイブ展開ディレクトリ内では `./bin/sokuto serve` を直接実行してください。
+>
+> 配布モデルは旧構成(契約 v1)のため、互換フラグの環境変数 `SOKUTO_ALLOW_CONTRACT_V1=1` が必要です。
+> 引数 `--allow-contract-v1` は、公開中のリリースのバイナリには無く、指定すると起動に失敗します。環境変数は、どの版のバイナリでも指定できます。
+> 詳細は [インストールガイド](docs/getting-started/installation.md) を参照してください。
 
 ---
 
@@ -228,6 +232,7 @@ docker run -d \
   -p 3000:3000 \
   -v ./models/modernbert-310m-int8:/models/default:ro \
   -e SOKUTO_MODEL_DIR=/models/default \
+  -e SOKUTO_ALLOW_CONTRACT_V1=1 \
   ghcr.io/mi-1222/sokuto:latest
 ```
 

@@ -130,6 +130,7 @@ docker run -d \
   -p 3000:3000 \
   -e SOKUTO_POOL_SIZE=2 \
   -e SOKUTO_INTRA_THREADS=2 \
+  -e SOKUTO_ALLOW_CONTRACT_V1=1 \
   -v $(pwd)/models/modernbert-310m-int8:/models/default:ro \
   sokuto:cpu
 ```

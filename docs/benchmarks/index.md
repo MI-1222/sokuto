@@ -101,9 +101,11 @@ JGLUE ベンチマークで **Choice 精度 90.09%**、**Noul 正解率 97.50%**
 `sokuto-cli` を用いて、全シナリオの一括測定(JSON 出力)を即座に手元で実行できます。
 
 ```bash
+# 配布モデルは旧構成 (契約 v1) のため、互換フラグ --allow-contract-v1 を指定する
 # Tier 1 モデルの全シナリオ包括ベンチマーク (500 反復)
 ./target/release/sokuto benchmark \
   --model-dir models/quantized \
+  --allow-contract-v1 \
   --scenario all \
   --iterations 500 \
   --json > benchmark_results_tier1.json
@@ -111,6 +113,7 @@ JGLUE ベンチマークで **Choice 精度 90.09%**、**Noul 正解率 97.50%**
 # Tier 2 モデルの全シナリオ包括ベンチマーク (500 反復)
 ./target/release/sokuto benchmark \
   --model-dir models/modernbert-310m-int8 \
+  --allow-contract-v1 \
   --scenario all \
   --iterations 500 \
   --json > benchmark_results_tier2.json

@@ -194,13 +194,17 @@ cd "sokuto-${VERSION}-aarch64-apple-darwin"
 # xattr -d com.apple.quarantine ./bin/sokuto
 
 # 2. Start the native binary server (port 3000)
-./bin/sokuto serve --model-dir ./models/modernbert-310m-int8 --port 3000
+SOKUTO_ALLOW_CONTRACT_V1=1 ./bin/sokuto serve --model-dir ./models/modernbert-310m-int8 --port 3000
 ```
 
 > [!NOTE]
 > The release archive includes the executable binary `bin/sokuto`, ONNX Runtime shared libraries `lib/`, and the model download script `download_models.sh`.
 > Container build definitions (e.g., `docker/` directory) are not included.
 > Execute `./bin/sokuto serve` directly from the extracted archive folder.
+>
+> The distributed models use the legacy layout (contract v1), so the compatibility environment variable `SOKUTO_ALLOW_CONTRACT_V1=1` is required.
+> The `--allow-contract-v1` argument is not available in the currently published release binaries, and passing it makes startup fail. The environment variable works with any version of the binary.
+> See the [installation guide](docs/getting-started/installation.md) for details.
 
 ---
 
@@ -222,6 +226,7 @@ docker run -d \
   -p 3000:3000 \
   -v ./models/modernbert-310m-int8:/models/default:ro \
   -e SOKUTO_MODEL_DIR=/models/default \
+  -e SOKUTO_ALLOW_CONTRACT_V1=1 \
   ghcr.io/mi-1222/sokuto:latest
 ```
 

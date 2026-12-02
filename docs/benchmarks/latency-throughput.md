@@ -112,9 +112,11 @@ Tier 1 では **約 39ms** で 77 分類を完了します。
 `sokuto` CLI を用いて、自身のマシンで実測値を再現するコマンド
 
 ```bash
+# 配布モデルは旧構成 (契約 v1) のため、互換フラグ --allow-contract-v1 を指定する
 # 1. 単一推論レイテンシの測定 (Tier 1: models/quantized)
 ./target/release/sokuto benchmark \
   --model-dir models/quantized \
+  --allow-contract-v1 \
   --scenario single \
   --warmup 20 \
   --iterations 200
@@ -122,15 +124,16 @@ Tier 1 では **約 39ms** で 77 分類を完了します。
 # 2. 並列バッチスループットの測定 (Tier 1: models/quantized)
 ./target/release/sokuto benchmark \
   --model-dir models/quantized \
+  --allow-contract-v1 \
   --scenario batch \
   --warmup 10 \
   --iterations 100
 
 # 3. 物理コア固定 (8) vs 論理コア全開 (16) の比較測定
-./target/release/sokuto benchmark --model-dir models/quantized --scenario single --intra-threads 8 --iterations 200
-./target/release/sokuto benchmark --model-dir models/quantized --scenario single --intra-threads 16 --iterations 200
+./target/release/sokuto benchmark --model-dir models/quantized --allow-contract-v1 --scenario single --intra-threads 8 --iterations 200
+./target/release/sokuto benchmark --model-dir models/quantized --allow-contract-v1 --scenario single --intra-threads 16 --iterations 200
 
 # 4. 全シナリオ包括測定 (JSON 出力)
-./target/release/sokuto benchmark --model-dir models/quantized --scenario all --iterations 500 --json > benchmark_results_tier1.json
-./target/release/sokuto benchmark --model-dir models/modernbert-310m-int8 --scenario all --iterations 500 --json > benchmark_results_tier2.json
+./target/release/sokuto benchmark --model-dir models/quantized --allow-contract-v1 --scenario all --iterations 500 --json > benchmark_results_tier1.json
+./target/release/sokuto benchmark --model-dir models/modernbert-310m-int8 --allow-contract-v1 --scenario all --iterations 500 --json > benchmark_results_tier2.json
 ```

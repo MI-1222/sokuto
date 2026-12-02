@@ -39,6 +39,29 @@ flowchart TD
 | **対応 OS**            | Linux(Ubuntu 22.04+, Debian 12+, RHEL 9+)、macOS 13+ | Linux(Ubuntu 22.04+, Debian 12+, RHEL 9+)、macOS 13+ |
 | **外部通信**           | 不要(完全オフライン・エアギャップ環境で動作可能)     | 不要(完全オフライン・エアギャップ環境で動作可能)     |
 
+### 配布モデルと互換フラグ
+
+現在の配布モデルは旧構成(契約 v1)です。
+サーバーは旧構成のモデルの読み込みを既定で拒否するため、起動時に互換フラグを指定してください。
+指定しないと、次の趣旨のエラーで起動を終了します。
+
+```text
+モデルは契約 v1 (旧構成) のため、読み込みを拒否しました。読み込む場合は、互換フラグ (`--allow-contract-v1` または環境変数 `SOKUTO_ALLOW_CONTRACT_V1=1`) を指定してください。
+```
+
+| 起動方法                                          | 指定の仕方                                                              |
+| :------------------------------------------------ | :---------------------------------------------------------------------- |
+| リリースのアーカイブの `./bin/sokuto`             | 環境変数 `SOKUTO_ALLOW_CONTRACT_V1=1`                                   |
+| ソースからビルドした `sokuto serve` / `benchmark` | 引数 `--allow-contract-v1`、または環境変数 `SOKUTO_ALLOW_CONTRACT_V1=1` |
+| `docker run`                                      | `-e SOKUTO_ALLOW_CONTRACT_V1=1`                                         |
+| リポジトリ・配布物の Compose                      | 定義済み(`environment` に `SOKUTO_ALLOW_CONTRACT_V1=1` を記載)          |
+
+引数 `--allow-contract-v1` は、公開中のリリースのバイナリには無く、指定すると未知の引数として起動に失敗します。
+環境変数は、引数の無い版のバイナリでは無視されるため、どの版でも指定できます。
+
+互換フラグを指定すると、起動時に「互換フラグにより、契約 v1 (旧構成) のモデルを読み込みます。」という警告が出ます。
+`RUST_LOG` を指定する場合は、この警告が出る `sokuto_runtime` を含めてください。
+
 ---
 
 ## 1. 方法 1: スタンドアロンバイナリによる導入(推奨・最も手軽・Docker/Clone不要)
@@ -65,8 +88,8 @@ cd "sokuto-${VERSION}-${ARCH}"
 # (macOS でセキュリティ機能 Gatekeeper により未署名バイナリがブロックされる場合)
 # xattr -d com.apple.quarantine ./bin/sokuto
 
-# 3. サーバー起動 (ポート 3000)
-./bin/sokuto serve --model-dir ./models/modernbert-310m-int8 --port 3000
+# 3. サーバー起動 (ポート 3000。互換フラグは、版によらず使える環境変数で指定する)
+SOKUTO_ALLOW_CONTRACT_V1=1 ./bin/sokuto serve --model-dir ./models/modernbert-310m-int8 --port 3000
 ```
 
 > [!NOTE]
@@ -127,6 +150,7 @@ docker build -t sokuto:allinone-tier2 \
 # 単一コンテナとして実行
 docker run -d --name sokuto-app \
   -p 3000:3000 \
+  -e SOKUTO_ALLOW_CONTRACT_V1=1 \
   --restart unless-stopped \
   sokuto:allinone-tier2
 ```
@@ -166,6 +190,7 @@ docker run -d \
   -p 3000:3000 \
   -v ./models/modernbert-310m-int8:/models/default:ro \
   -e SOKUTO_MODEL_DIR=/models/default \
+  -e SOKUTO_ALLOW_CONTRACT_V1=1 \
   ghcr.io/mi-1222/sokuto:latest
 ```
 
@@ -187,7 +212,7 @@ cargo build --release -p sokuto-cli
 ./scripts/download_models.sh tier2
 
 # 4. ビルド済みバイナリで起動
-./target/release/sokuto serve --model-dir ./models/modernbert-310m-int8 --port 3000
+./target/release/sokuto serve --model-dir ./models/modernbert-310m-int8 --port 3000 --allow-contract-v1
 ```
 
 ### (任意) システム全体へのバイナリ配置
@@ -226,6 +251,7 @@ sokuto serve \
   --host 0.0.0.0 \
   --port 3000 \
   --model-dir ./models/modernbert-310m-int8 \
+  --allow-contract-v1 \
   --pool-size 2 \
   --intra-threads 4 \
   --inter-threads 1
@@ -242,6 +268,7 @@ sokuto serve \
 | `--intra-threads` | コア数適応       | オペレータ内の並列スレッド数 (未指定時は物理コア数から自動算出) |
 | `--inter-threads` | `1`              | オペレータ間の並列スレッド数                                    |
 | `--provider`      | `auto`           | 実行プロバイダ (`cpu`, `cuda`, `tensorrt`, `coreml`, `auto`)    |
+| `--allow-contract-v1` | 無効         | 契約 v1 (旧構成) のモデルの読み込みを許可 (配布モデルでは必須)  |
 
 ---
 

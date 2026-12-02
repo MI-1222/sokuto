@@ -1183,3 +1183,441 @@ def test_accelerate_prepare_drives_type_sampler_epoch_from_iteration_count() -> 
     assert first == order_at(0)
     assert second == order_at(1)
     assert first != second
+
+
+def test_sft_config_type_diagnostics_fields_default_and_roundtrip(
+    tmp_path: Path,
+) -> None:
+    """型ごとの勾配ノルムの間隔と、確信を持った誤りの閾値の既定、保存、旧い設定の読み込みを確かめる。"""
+    default = SFTConfig()
+    assert default.type_grad_norm_interval == 100
+    assert default.confident_wrong_threshold == 0.05
+
+    config = SFTConfig(type_grad_norm_interval=7, confident_wrong_threshold=0.2)
+    yaml_path = config.save_yaml(tmp_path / "config.yaml")
+    restored_yaml = SFTConfig.from_yaml(yaml_path)
+    assert restored_yaml.type_grad_norm_interval == 7
+    assert restored_yaml.confident_wrong_threshold == 0.2
+    json_path = config.save_json(tmp_path / "config.json")
+    restored_json = SFTConfig.from_json(json_path)
+    assert restored_json.type_grad_norm_interval == 7
+    assert restored_json.confident_wrong_threshold == 0.2
+
+    # キーが無い旧い設定は、既定値で読み込まれる。
+    legacy = SFTConfig.from_dict({"batch_size": 8})
+    assert legacy.type_grad_norm_interval == 100
+    assert legacy.confident_wrong_threshold == 0.05
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"type_grad_norm_interval": -1}, "type_grad_norm_interval"),
+        ({"confident_wrong_threshold": 0.0}, "confident_wrong_threshold"),
+        ({"confident_wrong_threshold": -0.1}, "confident_wrong_threshold"),
+        ({"confident_wrong_threshold": 1.5}, "confident_wrong_threshold"),
+        ({"confident_wrong_threshold": float("nan")}, "confident_wrong_threshold"),
+    ],
+    ids=[
+        "negative-interval",
+        "zero-threshold",
+        "negative-threshold",
+        "threshold-above-one",
+        "nan-threshold",
+    ],
+)
+def test_sft_trainer_rejects_invalid_type_diagnostics_settings(
+    tmp_path: Path, overrides: dict[str, Any], message: str
+) -> None:
+    """不正な診断の設定は、データを読む前の構築の時点で `ValueError` になることを確かめる。"""
+    config = SFTConfig(output_dir=str(tmp_path / "runs"), **overrides)
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    with pytest.raises(ValueError, match=message):
+        SFTTrainer(
+            config=config,
+            model=model,
+            tokenizer=cast(PreTrainedTokenizerFast, DummyTokenizer()),
+            op_token_id=99,
+        )
+
+
+class _LayeredDummyBackbone(DummyBackbone):
+    """`layers` を持つ、単体テスト用の軽量バックボーン (最終層まで勾配が流れる)。"""
+
+    def __init__(self, vocab_size: int = 100, hidden_size: int = 16) -> None:
+        super().__init__(vocab_size=vocab_size, hidden_size=hidden_size)
+        self.layers = nn.ModuleList(
+            [nn.Linear(hidden_size, hidden_size), nn.Linear(hidden_size, hidden_size)]
+        )
+
+    def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> Any:
+        class Output:
+            def __init__(self, hidden_state: torch.Tensor) -> None:
+                self.last_hidden_state = hidden_state
+
+        hidden = self.embedding(input_ids)
+        for layer in self.layers:
+            hidden = torch.tanh(layer(hidden))
+        return Output(hidden)
+
+
+def _mixed_type_train_batch(question_types: list[str], seed: int = 0) -> dict[str, Any]:
+    """型の混ざった、最大 3 候補の学習バッチを作る。Noul は 2 候補、他は 3 候補にする。"""
+    generator = torch.Generator().manual_seed(seed)
+    batch_size = len(question_types)
+    op_mask = torch.ones((batch_size, 3), dtype=torch.bool)
+    for row, question_type in enumerate(question_types):
+        if question_type == "noul":
+            op_mask[row, 2] = False
+    return {
+        "input_ids": torch.randint(1, 40, (batch_size, 8), generator=generator),
+        "attention_mask": torch.ones((batch_size, 8), dtype=torch.long),
+        "op_indices": torch.tensor([[1, 3, 5]] * batch_size, dtype=torch.long),
+        "op_mask": op_mask,
+        # 正解の位置を行ごとに変える (確率の取り出しが位置に依存することを確かめるため)。
+        "labels": torch.tensor(
+            [row % (2 if qt == "noul" else 3) for row, qt in enumerate(question_types)],
+            dtype=torch.long,
+        ),
+        "question_types": list(question_types),
+        "is_negatives": torch.zeros(batch_size, dtype=torch.bool),
+    }
+
+
+def _build_diagnostics_trainer(
+    tmp_path: Path, **config_overrides: Any
+) -> tuple[SFTTrainer, JevDecisionModel, SFTDataset]:
+    """診断の検証用に、`layers` を持つ小さなモデルと Trainer を作る。"""
+    config = SFTConfig(
+        batch_size=2,
+        gradient_accumulation_steps=1,
+        output_dir=str(tmp_path / "runs"),
+        **config_overrides,
+    )
+    model = JevDecisionModel(
+        backbone=_LayeredDummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    tokenizer = cast(PreTrainedTokenizerFast, DummyTokenizer())
+    trainer = SFTTrainer(
+        config=config, model=model, tokenizer=tokenizer, op_token_id=99
+    )
+    dataset = SFTDataset(samples=[], tokenizer=tokenizer, op_token_id=99)
+    return trainer, model, dataset
+
+
+def _run_train_epoch(
+    trainer: SFTTrainer,
+    model: JevDecisionModel,
+    dataset: SFTDataset,
+    batches: list[dict[str, Any]],
+    learning_rate: float = 0.0,
+) -> dict[str, Any]:
+    """与えたバッチで 1 エポックを回し、訓練の指標を返す。"""
+    optimizer = torch.optim.SGD(model.parameters(), lr=learning_rate)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda _: 1.0)
+    return trainer.train_epoch(
+        epoch=1,
+        model=model,
+        train_loader=cast(DataLoader[dict[str, Any]], batches),
+        train_dataset=dataset,
+        optimizer=optimizer,
+        lr_scheduler=scheduler,
+    )
+
+
+def test_sft_trainer_train_epoch_reports_count_weighted_type_losses(
+    tmp_path: Path,
+) -> None:
+    """エポックの指標に、型ごとの損失が、サンプル数で重みを付けた平均で入ることを確かめる。
+
+    学習率 0 のため、重みはエポックの間変わらない。期待値は、同じ重みで型別の損失を直接求めた値である。
+    """
+    trainer, model, dataset = _build_diagnostics_trainer(
+        tmp_path, type_grad_norm_interval=0
+    )
+    batches = [
+        _mixed_type_train_batch(["choice", "choice", "score"], seed=1),
+        _mixed_type_train_batch(["choice", "noul"], seed=2),
+    ]
+    assert isinstance(trainer.loss_fn, JevMultiTaskLoss)
+
+    expected_sums: dict[str, float] = {}
+    expected_counts: dict[str, int] = {}
+    with torch.no_grad():
+        for batch in batches:
+            logits = model(
+                input_ids=batch["input_ids"],
+                attention_mask=batch["attention_mask"],
+                op_indices=batch["op_indices"],
+                op_mask=batch["op_mask"],
+                question_type=batch["question_types"],
+            )
+            _, type_losses = trainer.loss_fn(
+                logits=logits,
+                labels=batch["labels"],
+                op_mask=batch["op_mask"],
+                question_types=batch["question_types"],
+                return_type_losses=True,
+            )  # type: ignore[misc]
+            for key, mean in type_losses.means.items():
+                count = type_losses.counts[key]
+                expected_sums[key] = expected_sums.get(key, 0.0) + mean.item() * count
+                expected_counts[key] = expected_counts.get(key, 0) + count
+
+    metrics = _run_train_epoch(trainer, model, dataset, batches)
+
+    assert expected_counts == {"choice": 3, "score": 1, "noul": 1}
+    for key in ("choice", "score", "noul"):
+        assert metrics[f"loss_{key}"] == pytest.approx(
+            expected_sums[key] / expected_counts[key], abs=1e-5
+        )
+
+
+def test_sft_trainer_train_epoch_omits_loss_of_absent_types(tmp_path: Path) -> None:
+    """エポックに現れなかった型の損失は、0 と偽らず指標から省くことを確かめる。"""
+    trainer, model, dataset = _build_diagnostics_trainer(
+        tmp_path, type_grad_norm_interval=0
+    )
+
+    metrics = _run_train_epoch(
+        trainer, model, dataset, [_mixed_type_train_batch(["choice", "choice"])]
+    )
+
+    assert "loss_choice" in metrics
+    assert "loss_score" not in metrics
+    assert "loss_noul" not in metrics
+
+
+def test_sft_trainer_train_epoch_measures_grad_norms_at_the_configured_interval(
+    tmp_path: Path,
+) -> None:
+    """型ごとの勾配ノルムを、設定した間隔のバッチごとに測り、記録することを確かめる。
+
+    間隔 2、バッチ 5 個なら、2 個目と 4 個目で測る (位置は 1 始まりのバッチ番号)。
+    """
+    trainer, model, dataset = _build_diagnostics_trainer(
+        tmp_path, type_grad_norm_interval=2
+    )
+    batches = [
+        _mixed_type_train_batch(["choice", "score", "noul"], seed=seed)
+        for seed in range(5)
+    ]
+
+    metrics = _run_train_epoch(trainer, model, dataset, batches)
+
+    records = metrics["type_grad_norms"]
+    assert [record["step"] for record in records] == [2, 4]
+    for record in records:
+        assert record["epoch"] == 1
+        for key in ("choice", "score", "noul"):
+            assert record[key] > 0.0, key
+
+
+def test_sft_trainer_train_epoch_skips_grad_norms_when_interval_is_zero(
+    tmp_path: Path,
+) -> None:
+    """間隔が 0 なら勾配ノルムを測らず、記録が空になることを確かめる。"""
+    trainer, model, dataset = _build_diagnostics_trainer(
+        tmp_path, type_grad_norm_interval=0
+    )
+    batches = [_mixed_type_train_batch(["choice", "score"], seed=s) for s in range(3)]
+
+    metrics = _run_train_epoch(trainer, model, dataset, batches)
+
+    assert metrics["type_grad_norms"] == []
+
+
+@pytest.mark.parametrize("question_type", ["choice", "score", "noul"])
+def test_sft_trainer_train_epoch_grad_norm_matches_independent_computation(
+    tmp_path: Path, question_type: str
+) -> None:
+    """記録した型ごとの勾配ノルムが、独立に求めた値と一致することを確かめる。
+
+    単一の型のバッチでは、総損失はその型の平均損失と同じである。更新の前の重みの複製で
+    総損失を逆伝播し、決定ヘッドとバックボーン最終層の勾配のノルムを求めて比べる。
+    """
+    trainer, model, dataset = _build_diagnostics_trainer(
+        tmp_path, type_grad_norm_interval=1
+    )
+    batch = _mixed_type_train_batch([question_type] * 3, seed=3)
+    reference_backbone = _LayeredDummyBackbone(vocab_size=50, hidden_size=16)
+    reference = JevDecisionModel(
+        backbone=reference_backbone,  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    reference.load_state_dict(model.state_dict())
+    logits = reference(
+        input_ids=batch["input_ids"],
+        attention_mask=batch["attention_mask"],
+        op_indices=batch["op_indices"],
+        op_mask=batch["op_mask"],
+        question_type=batch["question_types"],
+    )
+    assert isinstance(trainer.loss_fn, JevMultiTaskLoss)
+    total = trainer.loss_fn(
+        logits=logits,
+        labels=batch["labels"],
+        op_mask=batch["op_mask"],
+        question_types=batch["question_types"],
+    )
+    assert isinstance(total, torch.Tensor)
+    total.backward()
+    shared = list(reference.decision_head.parameters()) + list(
+        reference_backbone.layers[-1].parameters()
+    )
+    grads = [p.grad for p in shared if p.grad is not None]
+    assert len(grads) == len(shared)
+    expected = torch.sqrt(torch.stack([g.pow(2).sum() for g in grads]).sum()).item()
+    assert expected > 0.0
+
+    metrics = _run_train_epoch(trainer, model, dataset, [batch])
+
+    assert metrics["type_grad_norms"][0][question_type] == pytest.approx(
+        expected, rel=1e-4
+    )
+
+
+def _modernbert_diagnostics_trainer(
+    tmp_path: Path, gradient_checkpointing: bool
+) -> tuple[SFTTrainer, JevDecisionModel, SFTDataset]:
+    """層を減らした ModernBERT を使う、診断の検証用の Trainer を作る。重みは固定のシードで決める。"""
+    config = SFTConfig(
+        batch_size=3,
+        gradient_accumulation_steps=1,
+        gradient_checkpointing=gradient_checkpointing,
+        type_grad_norm_interval=1,
+        output_dir=str(tmp_path / "runs"),
+    )
+    torch.manual_seed(0)
+    backbone = ModernBertModel(
+        ModernBertConfig(
+            vocab_size=64,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=2,
+            num_attention_heads=2,
+            max_position_embeddings=64,
+            pad_token_id=0,
+            bos_token_id=1,
+            eos_token_id=2,
+            cls_token_id=1,
+            sep_token_id=2,
+        )
+    )
+    model = JevDecisionModel(backbone=backbone, mlp_hidden_size=16)
+    # 型付きヘッドの FiLM は 0 で初期化されるため、型ごとの経路の差が出るよう乱数にする。
+    nn.init.normal_(model.decision_head.type_film.weight, std=0.1)
+    tokenizer = cast(PreTrainedTokenizerFast, DummyTokenizer())
+    trainer = SFTTrainer(
+        config=config, model=model, tokenizer=tokenizer, op_token_id=63
+    )
+    dataset = SFTDataset(samples=[], tokenizer=tokenizer, op_token_id=63)
+    return trainer, model, dataset
+
+
+def test_sft_trainer_train_epoch_grad_norms_with_modernbert_backbone_ignore_checkpointing(
+    tmp_path: Path,
+) -> None:
+    """実際の ModernBERT (層を減らしたもの) で型ごとの勾配ノルムを測れ、勾配チェックポインティングの有無で値が変わらないことを確かめる。
+
+    リエントラント版のチェックポイントでは、最終層のパラメータへの勾配が `autograd.grad` で
+    得られず、黙って 0 として数えられる。ヘッドの寄与だけでノルムは正になるため、
+    正であることではなく、チェックポインティング無しの値との一致で確かめる。
+    """
+    batch = _mixed_type_train_batch(["choice", "score", "noul"], seed=5)
+    records: dict[bool, dict[str, Any]] = {}
+    for gradient_checkpointing in (False, True):
+        trainer, model, dataset = _modernbert_diagnostics_trainer(
+            tmp_path / f"gc{gradient_checkpointing}", gradient_checkpointing
+        )
+        metrics = _run_train_epoch(trainer, model, dataset, [batch])
+        (records[gradient_checkpointing],) = metrics["type_grad_norms"]
+
+    for key in ("choice", "score", "noul"):
+        assert records[False][key] > 0.0, key
+        assert records[True][key] == pytest.approx(records[False][key], rel=1e-4), key
+
+
+def test_sft_trainer_train_epoch_grad_norm_measurement_does_not_change_training(
+    tmp_path: Path,
+) -> None:
+    """勾配ノルムの測定が、学習の結果 (更新後の重み) を変えないことを確かめる。"""
+    batches = [
+        _mixed_type_train_batch(["choice", "score", "noul"], seed=s) for s in range(3)
+    ]
+    final_weights: list[dict[str, torch.Tensor]] = []
+    for interval in (0, 1):
+        trainer, model, dataset = _build_diagnostics_trainer(
+            tmp_path / f"interval{interval}", type_grad_norm_interval=interval
+        )
+        torch.manual_seed(0)
+        for parameter in model.parameters():
+            nn.init.normal_(parameter, std=0.1)
+        _run_train_epoch(trainer, model, dataset, batches, learning_rate=0.05)
+        final_weights.append({k: v.clone() for k, v in model.state_dict().items()})
+
+    for key, value in final_weights[0].items():
+        assert torch.equal(value, final_weights[1][key]), key
+
+
+def test_sft_trainer_train_epoch_records_confident_wrong_scores_next_to_grad_norms(
+    tmp_path: Path,
+) -> None:
+    """確信を持って誤った Score の件数を、エポックの指標と、勾配ノルムの測定結果に並べて記録することを確かめる。
+
+    閾値 1.0 は、確率が 1 未満の Score を全て数え、閾値の下限に近い値は 1 件も数えない。
+    """
+    batches = [
+        _mixed_type_train_batch(["score", "choice", "score"], seed=s) for s in range(2)
+    ]
+
+    all_wrong, model, dataset = _build_diagnostics_trainer(
+        tmp_path / "all", type_grad_norm_interval=1, confident_wrong_threshold=1.0
+    )
+    metrics = _run_train_epoch(all_wrong, model, dataset, batches)
+    assert metrics["score_samples"] == 4
+    assert metrics["score_confident_wrong"] == 4
+    assert metrics["score_confident_wrong_rate"] == pytest.approx(1.0)
+    assert [r["score_confident_wrong"] for r in metrics["type_grad_norms"]] == [2, 2]
+    assert [r["score_samples"] for r in metrics["type_grad_norms"]] == [2, 2]
+
+    none_wrong, model, dataset = _build_diagnostics_trainer(
+        tmp_path / "none", type_grad_norm_interval=1, confident_wrong_threshold=1e-9
+    )
+    metrics = _run_train_epoch(none_wrong, model, dataset, batches)
+    assert metrics["score_samples"] == 4
+    assert metrics["score_confident_wrong"] == 0
+    assert [r["score_confident_wrong"] for r in metrics["type_grad_norms"]] == [0, 0]
+
+
+def test_sft_trainer_train_epoch_resets_type_diagnostics_each_epoch(
+    tmp_path: Path,
+) -> None:
+    """型ごとの診断が、エポックをまたいで累積せず、エポックごとに始まることを確かめる。"""
+    trainer, model, dataset = _build_diagnostics_trainer(
+        tmp_path, type_grad_norm_interval=1, confident_wrong_threshold=1.0
+    )
+    batches = [_mixed_type_train_batch(["score", "choice"], seed=0)]
+
+    first = _run_train_epoch(trainer, model, dataset, batches)
+    second = _run_train_epoch(trainer, model, dataset, batches)
+
+    assert first["score_samples"] == second["score_samples"] == 1
+    assert len(first["type_grad_norms"]) == len(second["type_grad_norms"]) == 1
+
+
+def test_sft_trainer_evaluate_reports_type_losses(tmp_path: Path) -> None:
+    """検証の指標にも、型ごとの損失が入ることを確かめる (`metrics.json` に残る値)。"""
+    trainer, model, _ = _build_diagnostics_trainer(tmp_path, type_grad_norm_interval=0)
+    batch = _mixed_type_train_batch(["choice", "score", "noul"], seed=4)
+
+    metrics = trainer.evaluate(model, cast(DataLoader[dict[str, Any]], [batch]))
+
+    for key in ("choice", "score", "noul"):
+        assert metrics[f"loss_{key}"] > 0.0, key
+    assert "type_grad_norms" not in metrics
+    assert "score_confident_wrong" not in metrics

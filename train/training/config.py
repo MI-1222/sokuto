@@ -15,6 +15,10 @@ import yaml
 from contract import MAX_SEQUENCE_LENGTH
 from data.type_sampler import DEFAULT_TYPE_SAMPLING_ALPHA
 from models.backbone import DEFAULT_BACKBONE_MODEL_ID
+from training.diagnostics import (
+    DEFAULT_CONFIDENT_WRONG_THRESHOLD,
+    DEFAULT_TYPE_GRAD_NORM_INTERVAL,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +63,8 @@ class SFTConfig:
         score_weight (float): マルチタスク損失における Score 型の損失重み。
         noul_weight (float): マルチタスク損失における Noul 型の損失重み。
         description_bias_weight (float): 説明文の有無による偏りの罰則の係数。説明文のある候補と無い候補の平均ロジットの差の二乗に掛ける。0 で無効化。
+        type_grad_norm_interval (int): 型ごとの勾配ノルムを測るバッチ間隔。型の数だけ逆伝播が増えるため、このバッチ数ごとに測る。0 で無効化。測る範囲は、決定ヘッドとバックボーン最終層のパラメータ。
+        confident_wrong_threshold (float): Score で「確信を持って誤った」とみなす、正解の段階の確率の閾値。この値未満の確率を持つサンプルを数える。0 より大きく 1 以下。
     """
 
     model_name_or_path: str = DEFAULT_BACKBONE_MODEL_ID
@@ -106,6 +112,10 @@ class SFTConfig:
     score_weight: float = 1.0
     noul_weight: float = 1.0
     description_bias_weight: float = 0.0
+
+    # 型ごとの勾配の診断
+    type_grad_norm_interval: int = DEFAULT_TYPE_GRAD_NORM_INTERVAL
+    confident_wrong_threshold: float = DEFAULT_CONFIDENT_WRONG_THRESHOLD
 
     # 長系列拡張 & Late Chunking / InSeNT パラメータ
     use_yarn: bool = False

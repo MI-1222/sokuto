@@ -22,7 +22,9 @@ from training.loss import (
     LabelSmoothedFocalLoss,
     RankedProbabilityScoreLoss,
     SymmetryRegularizationLoss,
+    TypeLosses,
     description_bias_penalty,
+    resolve_question_type_key,
 )
 
 
@@ -1333,3 +1335,192 @@ def test_jev_multitask_loss_rejects_negative_description_bias_weight() -> None:
     """負の `description_bias_weight` は、初期化で `ValueError` になることを確かめる。"""
     with pytest.raises(ValueError, match="description_bias_weight"):
         JevMultiTaskLoss(description_bias_weight=-0.01)
+
+
+@pytest.mark.parametrize(
+    ("question_type", "expected"),
+    [
+        (QuestionType.CHOICE, "choice"),
+        (QuestionType.SCORE, "score"),
+        (QuestionType.NOUL, "noul"),
+        ("choice", "choice"),
+        ("score", "score"),
+        ("noul", "noul"),
+        ("SCORE", "score"),
+        ("Noul", "noul"),
+        ("unknown", "choice"),
+        ("", "choice"),
+        (None, "choice"),
+    ],
+    ids=[
+        "enum-choice",
+        "enum-score",
+        "enum-noul",
+        "str-choice",
+        "str-score",
+        "str-noul",
+        "str-score-upper",
+        "str-noul-capitalized",
+        "unknown-is-choice",
+        "empty-is-choice",
+        "none-is-choice",
+    ],
+)
+def test_resolve_question_type_key_normalizes_like_the_loss(
+    question_type: str | QuestionType | None, expected: str
+) -> None:
+    """質問種別が、損失の計算と同じ規則で型名に正規化されることを確かめる。"""
+    assert resolve_question_type_key(question_type) == expected
+
+
+def _mixed_type_batch() -> tuple[
+    torch.Tensor, torch.Tensor, torch.Tensor, list[str | QuestionType]
+]:
+    """Choice 2 件、Score 1 件、Noul 1 件が混ざった、手計算できるバッチを作る。
+
+    Returns:
+        tuple: (ロジット, 正解, 有効候補マスク, 質問種別)。ロジットは全て 0 (一様な確率)。
+    """
+    logits = torch.zeros(4, 3, requires_grad=True)
+    labels = torch.tensor([1, 0, 0, 0], dtype=torch.long)
+    op_mask = torch.tensor(
+        [
+            [True, True, True],
+            [True, True, False],
+            [True, True, True],
+            [True, True, False],
+        ]
+    )
+    question_types: list[str | QuestionType] = [
+        QuestionType.CHOICE,
+        "choice",
+        QuestionType.SCORE,
+        QuestionType.NOUL,
+    ]
+    return logits, labels, op_mask, question_types
+
+
+def test_jev_multitask_loss_return_type_losses_gives_hand_computed_means() -> None:
+    """型別の平均損失と件数が、手計算の値と一致することを確かめる。
+
+    一様な確率では、Choice の CE は 3 候補で ln 3、2 候補で ln 2、Noul は ln 2、
+    Score (3 段階、正解 0) の RPS は 5/18 になる。
+    """
+    logits, labels, op_mask, question_types = _mixed_type_batch()
+
+    result = JevMultiTaskLoss()(
+        logits=logits,
+        labels=labels,
+        op_mask=op_mask,
+        question_types=question_types,
+        return_type_losses=True,
+    )
+
+    assert isinstance(result, tuple)
+    _, type_losses = result
+    assert isinstance(type_losses, TypeLosses)
+    assert type_losses.counts == {"choice": 2, "score": 1, "noul": 1}
+    assert type_losses.means["choice"].item() == pytest.approx(
+        (math.log(3) + math.log(2)) / 2, abs=1e-6
+    )
+    assert type_losses.means["score"].item() == pytest.approx(5.0 / 18.0, abs=1e-6)
+    assert type_losses.means["noul"].item() == pytest.approx(math.log(2), abs=1e-6)
+
+
+def test_jev_multitask_loss_return_type_losses_keeps_total_and_matches_dict() -> None:
+    """型別の内訳を返しても総損失が変わらず、`return_dict` の内訳と一致することを確かめる。"""
+    logits, labels, op_mask, question_types = _mixed_type_batch()
+    loss_fn = JevMultiTaskLoss(choice_weight=2.0, score_weight=0.5, noul_weight=1.5)
+    kwargs = {
+        "logits": logits,
+        "labels": labels,
+        "op_mask": op_mask,
+        "question_types": question_types,
+    }
+
+    base = loss_fn(**kwargs)
+    _, loss_dict = loss_fn(**kwargs, return_dict=True)
+    total, type_losses = loss_fn(**kwargs, return_type_losses=True)
+
+    assert isinstance(base, torch.Tensor)
+    assert isinstance(total, torch.Tensor)
+    assert isinstance(type_losses, TypeLosses)
+    assert total.item() == pytest.approx(base.item(), abs=1e-9)
+    assert type_losses.means["choice"].item() == pytest.approx(
+        loss_dict["loss_choice"], abs=1e-9
+    )
+    assert type_losses.means["score"].item() == pytest.approx(
+        loss_dict["loss_score"], abs=1e-9
+    )
+    assert type_losses.means["noul"].item() == pytest.approx(
+        loss_dict["loss_noul"], abs=1e-9
+    )
+
+
+def test_jev_multitask_loss_return_type_losses_keeps_the_graph_attached() -> None:
+    """型別の平均損失が計算グラフを持ち、型ごとに別々の勾配を取れることを確かめる。"""
+    logits, labels, op_mask, question_types = _mixed_type_batch()
+
+    _, type_losses = JevMultiTaskLoss()(
+        logits=logits,
+        labels=labels,
+        op_mask=op_mask,
+        question_types=question_types,
+        return_type_losses=True,
+    )  # type: ignore[misc]
+
+    for key, mean in type_losses.means.items():
+        assert mean.requires_grad, key
+    # Noul (サンプル 3) の損失は、サンプル 3 のロジットにだけ勾配を流す。
+    (grad,) = torch.autograd.grad(type_losses.means["noul"], logits, retain_graph=True)
+    assert grad[3].abs().sum().item() > 0.0
+    assert grad[:3].abs().sum().item() == 0.0
+
+
+def test_jev_multitask_loss_return_type_losses_omits_absent_types() -> None:
+    """バッチに無い型は、内訳に含まれないことを確かめる。"""
+    logits, labels, op_mask = _choice_batch()
+
+    _, type_losses = JevMultiTaskLoss()(
+        logits=logits,
+        labels=labels,
+        op_mask=op_mask,
+        question_types=None,
+        return_type_losses=True,
+    )  # type: ignore[misc]
+
+    assert set(type_losses.means) == {"choice"}
+    assert type_losses.counts == {"choice": logits.size(0)}
+
+
+def test_jev_multitask_loss_return_type_losses_excludes_samples_without_options() -> (
+    None
+):
+    """有効候補が 0 のサンプルは、型の件数に数えないことを確かめる。"""
+    logits = torch.zeros(3, 2, requires_grad=True)
+    labels = torch.tensor([0, 0, 0], dtype=torch.long)
+    op_mask = torch.tensor([[True, True], [False, False], [True, True]])
+
+    _, type_losses = JevMultiTaskLoss()(
+        logits=logits,
+        labels=labels,
+        op_mask=op_mask,
+        question_types=["choice", "choice", "choice"],
+        return_type_losses=True,
+    )  # type: ignore[misc]
+
+    assert type_losses.counts == {"choice": 2}
+
+
+def test_jev_multitask_loss_rejects_return_dict_with_return_type_losses() -> None:
+    """`return_dict` と `return_type_losses` の同時指定は、`ValueError` になることを確かめる。"""
+    logits, labels, op_mask = _choice_batch()
+
+    with pytest.raises(ValueError, match="return_type_losses"):
+        JevMultiTaskLoss()(
+            logits=logits,
+            labels=labels,
+            op_mask=op_mask,
+            return_dict=True,
+            return_type_losses=True,
+        )

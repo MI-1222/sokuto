@@ -7,6 +7,8 @@ Noul (2 候補の softmax の CE、または ASL),
 パディング領域への確率漏洩の完全遮断を実現する。
 """
 
+from dataclasses import dataclass
+
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
@@ -16,6 +18,56 @@ from training.insent_loss import InSeNTLoss
 
 DEFAULT_MASK_VALUE = -1e4
 """無効候補に適用する負の無限大代替値。半精度アンダーフローや NaN を防止する。"""
+
+CHOICE_TYPE_KEY = QuestionType.CHOICE.value
+"""Choice の型名。損失の型別の内訳 (`TypeLosses`) のキーに使う。"""
+
+SCORE_TYPE_KEY = QuestionType.SCORE.value
+"""Score の型名。損失の型別の内訳 (`TypeLosses`) のキーに使う。"""
+
+NOUL_TYPE_KEY = QuestionType.NOUL.value
+"""Noul の型名。損失の型別の内訳 (`TypeLosses`) のキーに使う。"""
+
+
+def resolve_question_type_key(question_type: "str | QuestionType | None") -> str:
+    """質問種別を、損失の計算で使う型名 (choice, score, noul) に正規化する。
+
+    `JevMultiTaskLoss` が、サンプルごとに損失の種類を選ぶ規則と同じである。
+    大文字小文字は区別せず、未指定 (`None`) や未知の値は Choice として扱う。
+
+    Args:
+        question_type (str | QuestionType | None): 質問種別。
+
+    Returns:
+        str: `CHOICE_TYPE_KEY`、`SCORE_TYPE_KEY`、`NOUL_TYPE_KEY` のいずれか。
+    """
+    if question_type is None:
+        return CHOICE_TYPE_KEY
+    type_str = (
+        question_type.value
+        if isinstance(question_type, QuestionType)
+        else str(question_type).lower()
+    )
+    if type_str == SCORE_TYPE_KEY:
+        return SCORE_TYPE_KEY
+    if type_str == NOUL_TYPE_KEY:
+        return NOUL_TYPE_KEY
+    return CHOICE_TYPE_KEY
+
+
+@dataclass(frozen=True)
+class TypeLosses:
+    """`JevMultiTaskLoss` の損失の型別の内訳。
+
+    Attributes:
+        means (dict[str, Tensor]): 型名から、その型のサンプルの平均損失 (型の重みを掛ける前、
+            計算グラフ付きのスカラー) への対応。バッチにその型のサンプルが無ければ含まれない。
+        counts (dict[str, int]): 型名から、平均に使ったサンプル数への対応。`means` と同じ型だけを持つ。
+            有効候補が 0 のサンプルは損失から除かれるため、数えない。
+    """
+
+    means: dict[str, Tensor]
+    counts: dict[str, int]
 
 
 def compute_masked_loss(
@@ -721,7 +773,8 @@ class JevMultiTaskLoss(nn.Module):
         chunk_mask: Tensor | None = None,
         has_description: Tensor | None = None,
         return_dict: bool = False,
-    ) -> Tensor | tuple[Tensor, dict[str, float]]:
+        return_type_losses: bool = False,
+    ) -> Tensor | tuple[Tensor, dict[str, float]] | tuple[Tensor, TypeLosses]:
         """異種タスク混在バッチに対する複合数理損失を算出する。
 
         内部ロジック:
@@ -750,20 +803,28 @@ class JevMultiTaskLoss(nn.Module):
             has_description (Tensor | None): 候補ごとの説明文の有無 `[batch_size, max_options]`
                 (有: True)。`description_bias_weight > 0` のときに必須。
             return_dict (bool): メトリクス辞書を同時に返却するかどうか。
-
+                値の取り出しごとにデバイスとの同期が起きる。
+            return_type_losses (bool): 型別の平均損失 (計算グラフ付きのテンソル) を同時に返却するかどうか。
+                同期は起きない。`return_dict` とは同時に指定できない。
 
         Returns:
-            Tensor | tuple[Tensor, dict[str, float]]:
+            Tensor | tuple[Tensor, dict[str, float]] | tuple[Tensor, TypeLosses]:
                 - 通常時: スカラー総損失テンソル。
                 - 辞書返却時: (total_loss, loss_dict) のタプル。
+                - 型別損失の返却時: (total_loss, type_losses) のタプル。
 
         Raises:
             ValueError: Noul のサンプルの有効候補数が 1 以上で 2 でない場合。
                 Noul の損失は先頭 2 候補 (真、偽) の差だけを使うため、ほかの候補数では誤った値になる。
                 有効候補が 0 のサンプルは、型によらず損失から除く。
                 また、`description_bias_weight > 0` なのに `has_description` が無い場合、
-                または `has_description` の形が `logits` と一致しない場合。
+                `has_description` の形が `logits` と一致しない場合、
+                または `return_dict` と `return_type_losses` を同時に指定した場合。
         """
+        if return_dict and return_type_losses:
+            raise ValueError(
+                "return_dict と return_type_losses は同時に指定できません。"
+            )
         if self.description_bias_weight > 0.0 and has_description is None:
             raise ValueError(
                 "description_bias_weight が 0 より大きい場合は、"
@@ -794,20 +855,14 @@ class JevMultiTaskLoss(nn.Module):
             target_i = labels[i]
 
             # タスク種別の正規化
-            if question_types is not None:
-                q_type = question_types[i]
-                q_type_str = (
-                    q_type.value
-                    if isinstance(q_type, QuestionType)
-                    else str(q_type).lower()
-                )
-            else:
-                q_type_str = QuestionType.CHOICE.value
+            q_type_str = resolve_question_type_key(
+                question_types[i] if question_types is not None else None
+            )
 
-            if q_type_str == QuestionType.SCORE.value or q_type_str == "score":
+            if q_type_str == SCORE_TYPE_KEY:
                 loss_i = self.score_loss_fn(l_i, target_i)
                 score_losses.append(loss_i)
-            elif q_type_str == QuestionType.NOUL.value or q_type_str == "noul":
+            elif q_type_str == NOUL_TYPE_KEY:
                 if num_valid != 2:
                     raise ValueError(
                         "Noul のサンプルの有効候補数は 2 (真、偽) である必要があります: "
@@ -915,6 +970,19 @@ class JevMultiTaskLoss(nn.Module):
             )
             total_loss = total_loss + self.insent_weight * insent_loss
             insent_loss_val = float(insent_loss.detach().item())
+
+        if return_type_losses:
+            means: dict[str, Tensor] = {}
+            counts: dict[str, int] = {}
+            for key, losses, mean in (
+                (CHOICE_TYPE_KEY, choice_losses, mean_choice),
+                (SCORE_TYPE_KEY, score_losses, mean_score),
+                (NOUL_TYPE_KEY, noul_losses, mean_noul),
+            ):
+                if losses:
+                    means[key] = mean
+                    counts[key] = len(losses)
+            return total_loss, TypeLosses(means=means, counts=counts)
 
         if not return_dict:
             return total_loss

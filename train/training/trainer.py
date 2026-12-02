@@ -40,7 +40,14 @@ from models.backbone import prepare_backbone_and_tokenizer, save_tokenizer_for_r
 from models.decision_head import FILM_PARAMETER_NAME, JevDecisionModel
 from models.long_context import apply_yarn_to_modernbert
 from training.config import SFTConfig
-from training.loss import JevMultiTaskLoss
+from training.diagnostics import (
+    TypeDiagnosticsTracker,
+    collect_shared_parameters,
+    compute_type_grad_norms,
+    count_confident_wrong_scores,
+    validate_type_diagnostics_settings,
+)
+from training.loss import SCORE_TYPE_KEY, JevMultiTaskLoss, resolve_question_type_key
 from training.metrics import MetricsTracker
 
 logger = logging.getLogger(__name__)
@@ -307,6 +314,9 @@ class SFTTrainer:
             accelerator (Accelerator | None): Accelerate インスタンス。
         """
         validate_type_sampling_alpha(config.type_sampling_alpha)
+        validate_type_diagnostics_settings(
+            config.type_grad_norm_interval, config.confident_wrong_threshold
+        )
         self.config = config
         self.accelerator = accelerator or Accelerator(
             mixed_precision=config.mixed_precision,
@@ -375,6 +385,8 @@ class SFTTrainer:
             insent_lambda_seq=getattr(config, "insent_lambda_seq", 0.2),
         )
         self.metrics_tracker = MetricsTracker()
+        # 訓練エポックの、型ごとの損失、勾配ノルム、Score の確信を持った誤りの集計。
+        self.type_diagnostics = TypeDiagnosticsTracker()
 
         # `prepare_data` が訓練 DataLoader 用に作る。差し替えたデータでは None のままである。
         self.train_sampler: TypeTemperatureSampler | None = None
@@ -486,6 +498,10 @@ class SFTTrainer:
            型のサンプラーがあれば、抽出順も更新する。
         2. 各バッチでフォワード計算、op_mask によるマスク付き損失計算を実施する。
         3. 勾配蓄積と clip_grad_norm_ を経てオプティマイザを更新する。
+        4. 型ごとの損失と、Score で確信を持って誤ったサンプルの件数を、毎バッチ集計する。
+           `type_grad_norm_interval` のバッチごとに、逆伝播の前に型ごとの勾配ノルムを測る。
+           勾配ノルムは、決定ヘッドとバックボーン最終層のパラメータについて、
+           型ごとの平均損失 (型の重みを掛ける前) を微分して求める。
 
         Args:
             epoch (int): 現在のエポック番号。
@@ -497,7 +513,12 @@ class SFTTrainer:
             progress_callback (Callable[[dict[str, Any]], None] | None): 進捗通知コールバック。
 
         Returns:
-            dict[str, Any]: 訓練エポックのメトリクス集計結果。
+            dict[str, Any]: 訓練エポックのメトリクス集計結果。`MetricsTracker` の指標に加えて、
+                `loss_<型>` (型ごとの損失の、サンプル数で重みを付けた平均。エポックに現れた型のみ)、
+                `score_confident_wrong`、`score_samples`、`score_confident_wrong_rate`、
+                `type_grad_norms` (測定ごとの記録の一覧。各記録は、エポック番号 `epoch`、
+                エポック内のバッチ番号 `step` (1 始まり)、型ごとの勾配ノルム、
+                そのバッチの `score_confident_wrong` と `score_samples` を持つ) を含む。
         """
         # エポック連動動的シャッフルを更新 (位置バイアス排除)
         train_dataset.set_epoch(epoch)
@@ -508,6 +529,8 @@ class SFTTrainer:
 
         model.train()
         self.metrics_tracker.reset()
+        self.type_diagnostics.reset()
+        grad_norm_interval = self.config.type_grad_norm_interval
 
         total_batches = len(train_loader)
         device = next(model.parameters()).device
@@ -543,7 +566,7 @@ class SFTTrainer:
 
                 if isinstance(self.loss_fn, JevMultiTaskLoss):
                     has_description = batch.get("has_description")
-                    loss = self.loss_fn(
+                    loss, type_losses = self.loss_fn(
                         logits=logits,
                         labels=labels,
                         op_mask=op_mask,
@@ -555,7 +578,53 @@ class SFTTrainer:
                             if has_description is not None
                             else None
                         ),
+                        return_type_losses=True,
+                    )  # type: ignore[misc]
+                    self.type_diagnostics.update_losses(type_losses)
+                    confident_wrong, score_samples = count_confident_wrong_scores(
+                        logits=logits,
+                        labels=labels,
+                        op_mask=op_mask,
+                        is_score=torch.tensor(
+                            [
+                                resolve_question_type_key(question_type)
+                                == SCORE_TYPE_KEY
+                                for question_type in (
+                                    q_types
+                                    if q_types is not None
+                                    else [None] * logits.size(0)
+                                )
+                            ],
+                            dtype=torch.bool,
+                            device=device,
+                        ),
+                        threshold=self.config.confident_wrong_threshold,
                     )
+                    self.type_diagnostics.update_confident_wrong(
+                        confident_wrong, score_samples
+                    )
+                    # 型ごとの勾配は、グラフが解放される前 (逆伝播の前) に測る。
+                    if grad_norm_interval > 0 and (step + 1) % grad_norm_interval == 0:
+                        grad_norms = compute_type_grad_norms(
+                            type_losses.means,
+                            collect_shared_parameters(
+                                self.accelerator.unwrap_model(model)
+                            ),
+                        )
+                        record: dict[str, Any] = {
+                            "epoch": epoch,
+                            "step": step + 1,
+                            **grad_norms,
+                            "score_confident_wrong": int(confident_wrong.item()),
+                            "score_samples": int(score_samples.item()),
+                        }
+                        self.type_diagnostics.add_grad_norm_record(record)
+                        logger.info(
+                            "型ごとの勾配ノルム (エポック %d, バッチ %d): %s。",
+                            epoch,
+                            step + 1,
+                            record,
+                        )
                 else:
                     loss = self.loss_fn(
                         logits=logits,
@@ -603,7 +672,7 @@ class SFTTrainer:
                     }
                 )
 
-        return self.metrics_tracker.compute()
+        return {**self.metrics_tracker.compute(), **self.type_diagnostics.summary()}
 
     def evaluate(
         self,
@@ -621,6 +690,7 @@ class SFTTrainer:
         """
         model.eval()
         self.metrics_tracker.reset()
+        eval_type_diagnostics = TypeDiagnosticsTracker()
 
         device = next(model.parameters()).device
         with torch.no_grad():
@@ -641,7 +711,7 @@ class SFTTrainer:
                 )
                 if isinstance(self.loss_fn, JevMultiTaskLoss):
                     has_description = batch.get("has_description")
-                    loss = self.loss_fn(
+                    loss, type_losses = self.loss_fn(
                         logits=logits,
                         labels=labels,
                         op_mask=op_mask,
@@ -651,7 +721,9 @@ class SFTTrainer:
                             if has_description is not None
                             else None
                         ),
-                    )
+                        return_type_losses=True,
+                    )  # type: ignore[misc]
+                    eval_type_diagnostics.update_losses(type_losses)
                 else:
                     loss = self.loss_fn(
                         logits=logits,
@@ -670,6 +742,7 @@ class SFTTrainer:
                 )
 
         metrics = self.metrics_tracker.compute()
+        metrics.update(eval_type_diagnostics.type_loss_summary())
 
         # 位置バイアス検証の実行 (Choice 型の順序不変性評価)
         if self.config.evaluate_position_bias and self.val_samples:

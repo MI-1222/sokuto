@@ -20,6 +20,7 @@ from torch import Tensor, nn
 from transformers import AutoConfig, AutoModel, AutoTokenizer, PreTrainedTokenizerFast
 
 from contract import (
+    METADATA_KEY_CONTRACT_VERSION,
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
     TENSOR_LOGITS,
@@ -29,12 +30,18 @@ from contract import (
 )
 from export.exporter import export_onnx_model
 from export.quantize import (
+    QuantizedModel,
+    QuantizeResult,
+    audit_quantized_bundle,
     create_quantized_bundle,
     find_nodes_to_exclude,
+    load_decision_head,
+    main,
     quantize_onnx_model,
     verify_quantized_parity,
 )
-from models.decision_head import JevDecisionModel
+from models.decision_head import FiLMTypedDecisionHead, JevDecisionModel
+from training.rlcd_config import RLCDConfig
 
 
 @pytest.fixture
@@ -931,6 +938,8 @@ def test_create_quantized_bundle_generation(
     model, tokenizer = lightweight_model_and_tokenizer
     src_dir = tmp_path / "src_model"
     src_dir.mkdir(parents=True, exist_ok=True)
+    _randomize_film(model)
+    checkpoint_dir = _save_checkpoint(model.state_dict(), tmp_path / "checkpoint")
 
     export_onnx_model(
         model=model,
@@ -955,11 +964,14 @@ def test_create_quantized_bundle_generation(
     result = create_quantized_bundle(
         source_model_dir=src_dir,
         output_bundle_dir=out_bundle_dir,
+        checkpoint_dir=checkpoint_dir,
         per_channel=True,
         verify=False,
     )
     assert result.bundle_dir == out_bundle_dir.resolve()
     assert result.parity_passed is True
+    assert result.audit_violations == []
+    assert result.audit_passed is True
 
     assert (out_bundle_dir / "model.onnx").exists()
     assert (out_bundle_dir / "tokenizer.json").exists()
@@ -1005,3 +1017,467 @@ def test_create_quantized_bundle_generation(
     }
     assert res["excluded_nodes"] == result.excluded_nodes
     assert res["quantized_nodes"] == result.quantized_nodes
+    assert res["audit_passed"] is True
+    assert res["audit_violations"] == []
+
+
+def _randomize_film(model: JevDecisionModel) -> None:
+    """型の FiLM の重みを乱数にする。
+
+    0 のままだと、重みを値で照合する監査が、FiLM の重みの欠落を見分けられない。
+    """
+    generator = torch.Generator().manual_seed(7)
+    with torch.no_grad():
+        film = model.decision_head.type_film.weight
+        film.copy_(torch.randn(film.shape, generator=generator))
+
+
+def _save_checkpoint(state_dict: Mapping[str, Tensor], checkpoint_dir: Path) -> Path:
+    """状態辞書を `model.pt` として保存し、チェックポイントのディレクトリを返す。"""
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    torch.save(dict(state_dict), checkpoint_dir / "model.pt")
+    return checkpoint_dir
+
+
+def _export_source_bundle(
+    model: JevDecisionModel, tokenizer: PreTrainedTokenizerFast, src_dir: Path
+) -> None:
+    """量子化前のバンドル (ONNX とトークナイザー) を作る。"""
+    src_dir.mkdir(parents=True, exist_ok=True)
+    export_onnx_model(model=model, output_path=src_dir / "model.onnx", opset_version=17)
+    tokenizer.save_pretrained(src_dir)
+
+
+def _prefixed_head_state(head: FiLMTypedDecisionHead) -> dict[str, Tensor]:
+    """ヘッドの状態辞書に、`decision_head.` の接頭辞を付ける。"""
+    return {f"decision_head.{key}": value for key, value in head.state_dict().items()}
+
+
+def test_load_decision_head_restores_weights_and_shape_from_full_state_dict(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """バックボーンを含む状態辞書から、ヘッドの重みと形状だけを復元することを検証する。"""
+    model, _ = lightweight_model_and_tokenizer
+    _randomize_film(model)
+    checkpoint_dir = _save_checkpoint(model.state_dict(), tmp_path / "ckpt")
+
+    head = load_decision_head(checkpoint_dir)
+
+    expected = model.decision_head.state_dict()
+    actual = head.state_dict()
+    assert list(actual) == list(expected)
+    for key, value in expected.items():
+        assert torch.equal(actual[key], value), f"{key} の重みが一致しません。"
+    assert actual["sab.q_proj.weight"].shape == (64, 64)
+    assert actual["option_scorer.dense.weight"].shape == (32, 64)
+    assert not head.training
+    assert not any(parameter.requires_grad for parameter in head.parameters())
+
+
+def test_load_decision_head_accepts_state_dict_wrapped_in_dict(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """`state_dict` キーに包んだチェックポイントも読めることを検証する。"""
+    model, _ = lightweight_model_and_tokenizer
+    _randomize_film(model)
+    checkpoint_dir = tmp_path / "ckpt"
+    checkpoint_dir.mkdir()
+    torch.save(
+        {"state_dict": model.state_dict(), "epoch": 3}, checkpoint_dir / "model.pt"
+    )
+
+    head = load_decision_head(checkpoint_dir)
+
+    for key, value in model.decision_head.state_dict().items():
+        assert torch.equal(head.state_dict()[key], value)
+
+
+def test_load_decision_head_accepts_rlcd_checkpoint_format(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """RLCD の学習が保存する形式 (設定とスコアを含む辞書) のチェックポイントも読めることを検証する。
+
+    `weights_only=True` で読むため、設定の値に基本型以外が含まれていないことも確かめる。
+    """
+    model, _ = lightweight_model_and_tokenizer
+    _randomize_film(model)
+    torch.save(
+        {
+            "epoch": 2,
+            "state_dict": model.state_dict(),
+            "best_composite_score": 0.5,
+            "config": RLCDConfig().to_dict(),
+        },
+        tmp_path / "model.pt",
+    )
+
+    head = load_decision_head(tmp_path)
+
+    for key, value in model.decision_head.state_dict().items():
+        assert torch.equal(head.state_dict()[key], value)
+
+
+def test_load_decision_head_rejects_missing_model_file(tmp_path: Path) -> None:
+    """`model.pt` が無い場合に FileNotFoundError になることを検証する。"""
+    with pytest.raises(
+        FileNotFoundError, match="チェックポイントファイルが見つかりません"
+    ):
+        load_decision_head(tmp_path)
+
+
+def test_load_decision_head_rejects_non_dict_checkpoint(tmp_path: Path) -> None:
+    """辞書でないチェックポイントが TypeError になることを検証する。"""
+    torch.save([1, 2, 3], tmp_path / "model.pt")
+
+    with pytest.raises(TypeError, match="辞書"):
+        load_decision_head(tmp_path)
+
+
+def test_load_decision_head_rejects_checkpoint_without_head_weights(
+    tmp_path: Path,
+) -> None:
+    """決定ヘッドの重みが無いチェックポイントが ValueError になることを検証する。"""
+    _save_checkpoint({"backbone.weight": torch.zeros(2, 2)}, tmp_path)
+
+    with pytest.raises(ValueError, match="で始まる重みがありません"):
+        load_decision_head(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "missing_key",
+    ["sab.q_proj.weight", "option_scorer.dense.weight"],
+    ids=["hidden_size_key", "mlp_hidden_size_key"],
+)
+def test_load_decision_head_rejects_checkpoint_without_shape_defining_weight(
+    tmp_path: Path, missing_key: str
+) -> None:
+    """形状を決める重みが無いチェックポイントが、その名前を示す ValueError になることを検証する。"""
+    state = _prefixed_head_state(FiLMTypedDecisionHead(hidden_size=16))
+    del state[f"decision_head.{missing_key}"]
+    _save_checkpoint(state, tmp_path)
+
+    with pytest.raises(ValueError, match=missing_key):
+        load_decision_head(tmp_path)
+
+
+def test_load_decision_head_rejects_checkpoint_with_missing_weight(
+    tmp_path: Path,
+) -> None:
+    """形状を決めない重み (FiLM) が欠けたチェックポイントが RuntimeError になることを検証する。
+
+    欠けた重みが初期値のまま読まれると、未学習のヘッドが基準になってしまう。
+    """
+    state = _prefixed_head_state(FiLMTypedDecisionHead(hidden_size=16))
+    del state["decision_head.type_film.weight"]
+    _save_checkpoint(state, tmp_path)
+
+    with pytest.raises(RuntimeError, match="type_film"):
+        load_decision_head(tmp_path)
+
+
+def test_create_quantized_bundle_rejects_missing_checkpoint_before_writing(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """チェックポイントを読めない場合に、成果物を作らずに FileNotFoundError になることを検証する。"""
+    model, tokenizer = lightweight_model_and_tokenizer
+    src_dir = tmp_path / "src"
+    _export_source_bundle(model, tokenizer, src_dir)
+    out_dir = tmp_path / "out"
+
+    with pytest.raises(FileNotFoundError, match="model.pt"):
+        create_quantized_bundle(
+            source_model_dir=src_dir,
+            output_bundle_dir=out_dir,
+            checkpoint_dir=tmp_path / "no_checkpoint",
+            verify=False,
+        )
+
+    assert not out_dir.exists()
+
+
+def test_create_quantized_bundle_reports_checkpoint_of_another_model(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """エクスポート元と違うチェックポイントを、ヘッドの重みの違反として報告することを検証する。
+
+    成果物は残し、違反は結果とメタデータに記録する。
+    """
+    model, tokenizer = lightweight_model_and_tokenizer
+    _randomize_film(model)
+    src_dir = tmp_path / "src"
+    _export_source_bundle(model, tokenizer, src_dir)
+    torch.manual_seed(123)
+    other_head = FiLMTypedDecisionHead(hidden_size=64, mlp_hidden_size=32)
+    checkpoint_dir = _save_checkpoint(
+        _prefixed_head_state(other_head), tmp_path / "other_ckpt"
+    )
+    out_dir = tmp_path / "out"
+
+    result = create_quantized_bundle(
+        source_model_dir=src_dir,
+        output_bundle_dir=out_dir,
+        checkpoint_dir=checkpoint_dir,
+        verify=False,
+    )
+
+    assert result.audit_passed is False
+    assert any(
+        line.startswith("fp32:") and "decision_head." in line
+        for line in result.audit_violations
+    )
+    assert any(line.startswith("int8:") for line in result.audit_violations)
+    assert (out_dir / "model.onnx").exists()
+    metadata = json.loads((out_dir / "quantize_metadata.json").read_text("utf-8"))
+    assert metadata["quantize_result"]["audit_passed"] is False
+    assert metadata["quantize_result"]["audit_violations"] == result.audit_violations
+
+
+def test_create_quantized_bundle_reports_contract_version_mismatch(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """契約の版が現行と違う FP32 のバンドルを、FP32 と INT8 の両方の違反として報告することを検証する。
+
+    旧契約 (v1) のモデルを量子化できなくなる影響の確認である。
+    """
+    model, tokenizer = lightweight_model_and_tokenizer
+    _randomize_film(model)
+    src_dir = tmp_path / "src"
+    _export_source_bundle(model, tokenizer, src_dir)
+    proto = onnx.load_model(str(src_dir / "model.onnx"))
+    versions = [
+        prop
+        for prop in proto.metadata_props
+        if prop.key == METADATA_KEY_CONTRACT_VERSION
+    ]
+    assert versions, "エクスポートが契約の版を書いていること。"
+    versions[0].value = "1.0"
+    onnx.save_model(proto, str(src_dir / "model.onnx"))
+    checkpoint_dir = _save_checkpoint(model.state_dict(), tmp_path / "ckpt")
+
+    result = create_quantized_bundle(
+        source_model_dir=src_dir,
+        output_bundle_dir=tmp_path / "out",
+        checkpoint_dir=checkpoint_dir,
+        verify=False,
+    )
+
+    assert result.audit_passed is False
+    for prefix in ("fp32:", "int8:"):
+        assert any(
+            line.startswith(prefix) and METADATA_KEY_CONTRACT_VERSION in line
+            for line in result.audit_violations
+        ), result.audit_violations
+
+
+def _write_unquantized_copy(
+    input_model_path: Path | str,
+    output_model_path: Path | str,
+    per_channel: bool = True,
+    reduce_range: bool = False,
+) -> QuantizedModel:
+    """量子化せずに複製し、記録だけを正しいものとして返す、欠陥のある量子化の代役。"""
+    del per_channel, reduce_range
+    source = onnx.load_model(str(input_model_path))
+    onnx.save_model(source, str(output_model_path))
+    return QuantizedModel(
+        output_path=Path(output_model_path),
+        excluded_nodes=find_nodes_to_exclude(source),
+        quantized_nodes=[],
+    )
+
+
+def _quantize_everything(
+    input_model_path: Path | str,
+    output_model_path: Path | str,
+    per_channel: bool = True,
+    reduce_range: bool = False,
+) -> QuantizedModel:
+    """決定ヘッドも含めて量子化し、除外の記録だけを正しいものとして返す、欠陥のある量子化の代役。"""
+    from onnxruntime.quantization import QuantType, quantize_dynamic
+
+    del reduce_range
+    quantize_dynamic(
+        model_input=str(input_model_path),
+        model_output=str(output_model_path),
+        weight_type=QuantType.QInt8,
+        per_channel=per_channel,
+    )
+    source = onnx.load_model(str(input_model_path))
+    return QuantizedModel(
+        output_path=Path(output_model_path),
+        excluded_nodes=find_nodes_to_exclude(source),
+        quantized_nodes=[],
+    )
+
+
+@pytest.mark.parametrize(
+    ("fake_quantize", "expected_fragment"),
+    [
+        (_write_unquantized_copy, "INT8 化されていません"),
+        (_quantize_everything, "FP32 のままではありません"),
+    ],
+    ids=["backbone_not_quantized", "head_quantized"],
+)
+def test_create_quantized_bundle_reports_defective_quantization(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_quantize: Callable[..., QuantizedModel],
+    expected_fragment: str,
+) -> None:
+    """バックボーンの量子化漏れと、ヘッドの量子化を、量子化後のグラフの違反として報告することを検証する。"""
+    model, tokenizer = lightweight_model_and_tokenizer
+    _randomize_film(model)
+    src_dir = tmp_path / "src"
+    _export_source_bundle(model, tokenizer, src_dir)
+    checkpoint_dir = _save_checkpoint(model.state_dict(), tmp_path / "ckpt")
+    monkeypatch.setattr("export.quantize.quantize_onnx_model", fake_quantize)
+
+    result = create_quantized_bundle(
+        source_model_dir=src_dir,
+        output_bundle_dir=tmp_path / "out",
+        checkpoint_dir=checkpoint_dir,
+        verify=False,
+    )
+
+    assert result.audit_passed is False
+    int8_lines = [line for line in result.audit_violations if line.startswith("int8:")]
+    assert any(expected_fragment in line for line in int8_lines), int8_lines
+    assert not any(line.startswith("fp32:") for line in result.audit_violations)
+
+
+def test_audit_quantized_bundle_returns_no_violation_for_correct_quantization(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """正しい量子化の結果に、違反が無いことを検証する。"""
+    model, tokenizer = lightweight_model_and_tokenizer
+    _randomize_film(model)
+    src_dir = tmp_path / "src"
+    _export_source_bundle(model, tokenizer, src_dir)
+    quantized = quantize_onnx_model(src_dir / "model.onnx", tmp_path / "int8.onnx")
+
+    violations = audit_quantized_bundle(
+        src_dir / "model.onnx",
+        quantized.output_path,
+        model.decision_head,
+        quantized,
+    )
+
+    assert violations == []
+
+
+def _prepare_cli_args(
+    model: JevDecisionModel,
+    tokenizer: PreTrainedTokenizerFast,
+    tmp_path: Path,
+    checkpoint_state: Mapping[str, Tensor],
+) -> list[str]:
+    """CLI の引数 (検証は省く) を作る。ONNX、トークナイザー、チェックポイントも用意する。"""
+    src_dir = tmp_path / "src"
+    _export_source_bundle(model, tokenizer, src_dir)
+    checkpoint_dir = _save_checkpoint(checkpoint_state, tmp_path / "ckpt")
+    return [
+        "--model-dir",
+        str(src_dir),
+        "--output-dir",
+        str(tmp_path / "out"),
+        "--checkpoint",
+        str(checkpoint_dir),
+        "--no-verify",
+    ]
+
+
+def test_main_requires_checkpoint_argument(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`--checkpoint` を省くと、引数の誤りとして終了することを検証する。"""
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--model-dir", "a", "--output-dir", "b"])
+
+    assert exit_info.value.code == 2
+    assert "--checkpoint" in capsys.readouterr().err
+
+
+def test_main_exits_normally_when_audit_passes(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """監査に合格した場合は、終了せずに結果を JSON で出力することを検証する。"""
+    model, tokenizer = lightweight_model_and_tokenizer
+    _randomize_film(model)
+    argv = _prepare_cli_args(model, tokenizer, tmp_path, model.state_dict())
+
+    main(argv)
+
+    assert json.loads(capsys.readouterr().out)["audit_passed"] is True
+
+
+def test_main_exits_with_code_2_when_audit_fails(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """監査に違反がある場合は、結果を出力した上で終了コード 2 で終了することを検証する。"""
+    model, tokenizer = lightweight_model_and_tokenizer
+    _randomize_film(model)
+    torch.manual_seed(5)
+    other_head = FiLMTypedDecisionHead(hidden_size=64, mlp_hidden_size=32)
+    argv = _prepare_cli_args(
+        model, tokenizer, tmp_path, _prefixed_head_state(other_head)
+    )
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv)
+
+    assert exit_info.value.code == 2
+    assert json.loads(capsys.readouterr().out)["audit_passed"] is False
+
+
+def test_main_exits_with_code_1_when_checkpoint_is_missing(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """チェックポイントを読めない場合は、終了コード 1 で終了することを検証する。"""
+    model, tokenizer = lightweight_model_and_tokenizer
+    argv = _prepare_cli_args(model, tokenizer, tmp_path, model.state_dict())
+    (tmp_path / "ckpt" / "model.pt").unlink()
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv)
+
+    assert exit_info.value.code == 1
+
+
+def test_main_exits_with_code_2_when_only_parity_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """監査に合格してもパリティ検証に不合格の場合は、終了コード 2 で終了することを検証する。"""
+    result = QuantizeResult(
+        input_model_path=tmp_path / "in.onnx",
+        output_model_path=tmp_path / "out.onnx",
+        bundle_dir=tmp_path,
+        original_size_bytes=10,
+        quantized_size_bytes=5,
+        compression_ratio=0.5,
+        parity_passed=False,
+        top1_agreement_rate=0.5,
+        max_abs_error=1.0,
+        mean_abs_error=0.5,
+        excluded_nodes=[],
+        quantized_nodes=[],
+        audit_violations=[],
+    )
+    monkeypatch.setattr("export.quantize.create_quantized_bundle", lambda **_: result)
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--checkpoint", str(tmp_path)])
+
+    assert exit_info.value.code == 2

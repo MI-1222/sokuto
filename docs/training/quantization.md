@@ -194,6 +194,13 @@ uv run python -m export.run_export \
 
 エクスポートされた FP32 バンドルに対して `export.quantize` を実行し、
 INT8 量子化モデルとパリティ検証メタデータを生成します。
+`--checkpoint` には、ステップ 1 と同じチェックポイントを指定します。
+量子化の後に、チェックポイントの決定ヘッドの重みを基準にして、FP32 と INT8 のグラフを監査します
+(ヘッドの重みの有無、ヘッドが FP32 のまま残ること、バックボーンが INT8 化されること、記録との一致)。
+パリティ検証か、グラフの監査に不合格の場合は、終了コード 2 で終了します。
+結果は `quantize_metadata.json` の `audit_passed` と `audit_violations` に残ります。
+旧契約 (v1) のモデルは、グラフに型の入力が無く、チェックポイントも現行のヘッドで読めないため、量子化できません。
+開発用の `sokuto quantize` も、同じ `--checkpoint` を必須の引数に取り、Python の量子化パイプラインへ渡します。
 
 ```bash
 cd train
@@ -202,6 +209,7 @@ cd train
 uv run python -m export.quantize \
   --model-dir ../models/modernbert-310m-fp32 \
   --output-dir ../models/modernbert-310m-int8 \
+  --checkpoint runs/rlcd_tier2/best_checkpoint \
   --per-channel \
   --verify
 
@@ -209,6 +217,7 @@ uv run python -m export.quantize \
 uv run python -m export.quantize \
   --model-dir ../models/default \
   --output-dir ../models/quantized \
+  --checkpoint runs/rlcd_tier1/best_checkpoint \
   --per-channel \
   --verify
 ```

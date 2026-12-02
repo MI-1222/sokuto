@@ -14,6 +14,7 @@ import os
 import shutil
 import sys
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from typing import Any
 import numpy as np
 import onnx
 import onnxruntime as ort
+import torch
 from onnxruntime.quantization import QuantType, quantize_dynamic
 
 # train ディレクトリ直下のモジュールを検索可能にする
@@ -37,7 +39,11 @@ from contract import (
 )
 from data.schema import QuestionType
 from export.bundle import write_bundle_calibration
-from models.decision_head import NUM_QUESTION_TYPES, QUESTION_TYPE_IDS
+from models.decision_head import (
+    NUM_QUESTION_TYPES,
+    QUESTION_TYPE_IDS,
+    FiLMTypedDecisionHead,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +55,15 @@ QUANTIZED_OP_TYPES: tuple[str, ...] = ("MatMul", "Gemm")
 
 SHAPE_ONLY_OP_TYPES: tuple[str, ...] = ("Shape", "Size")
 """入力の値を読まず、形だけを出力する演算の種類。"""
+
+CHECKPOINT_FILE_NAME: str = "model.pt"
+"""チェックポイントのディレクトリに置く、重みのファイル名。"""
+
+HEAD_HIDDEN_SIZE_KEY: str = "sab.q_proj.weight"
+"""ヘッドの隠れ層の次元 (行数) を示す重みの名前。接頭辞は含まない。"""
+
+HEAD_MLP_HIDDEN_SIZE_KEY: str = "option_scorer.dense.weight"
+"""ヘッドの MLP の中間層の次元 (行数) を示す重みの名前。接頭辞は含まない。"""
 
 
 @dataclass
@@ -85,6 +100,8 @@ class QuantizeResult:
         mean_abs_error (float): ロジットの平均絶対誤差。
         excluded_nodes (list[str]): 量子化から除外したノードの名前。
         quantized_nodes (list[str]): INT8 の演算に置き換わったノードの名前。
+        audit_violations (list[str]): グラフの監査の違反。先頭に `fp32:` か `int8:` が付く。
+            違反が無ければ空。
     """
 
     input_model_path: Path
@@ -99,6 +116,12 @@ class QuantizeResult:
     mean_abs_error: float
     excluded_nodes: list[str]
     quantized_nodes: list[str]
+    audit_violations: list[str]
+
+    @property
+    def audit_passed(self) -> bool:
+        """グラフの監査に違反が無かったかどうか。"""
+        return not self.audit_violations
 
     def to_dict(self) -> dict[str, Any]:
         """辞書形式に変換する。
@@ -119,6 +142,8 @@ class QuantizeResult:
             "mean_abs_error": self.mean_abs_error,
             "excluded_nodes": self.excluded_nodes,
             "quantized_nodes": self.quantized_nodes,
+            "audit_passed": self.audit_passed,
+            "audit_violations": self.audit_violations,
         }
 
 
@@ -622,25 +647,146 @@ def verify_quantized_parity(
     return passed, agreement_rate, max_err, mean_err
 
 
+def load_decision_head(checkpoint_dir: Path | str) -> FiLMTypedDecisionHead:
+    """チェックポイントから、決定ヘッドだけを復元する。
+
+    `model.pt` の `decision_head.` で始まる重みだけを使い、バックボーンは読み込まない。
+    形状は重みの形から決める。隠れ層の次元は `sab.q_proj.weight` の行数、
+    MLP の中間層の次元は `option_scorer.dense.weight` の行数である。
+    重みの形に影響しないアテンションヘッド数は、既定値を使う。
+
+    `model.pt` は、状態辞書そのものか、`state_dict` を持つ辞書に対応する。
+
+    Args:
+        checkpoint_dir (Path | str): `model.pt` を含むチェックポイントのディレクトリ。
+
+    Returns:
+        FiLMTypedDecisionHead: 重みを読み込んだ評価モードのヘッド。
+
+    Raises:
+        FileNotFoundError: `model.pt` が無い場合。
+        TypeError: `model.pt` が辞書でない場合。
+        ValueError: `decision_head.` の重みが無い場合、または形状を決める重みが無い場合。
+        RuntimeError: 重みの名前か形状が、現行のヘッドと一致しない場合。
+    """
+    model_pt_path = Path(checkpoint_dir) / CHECKPOINT_FILE_NAME
+    if not model_pt_path.exists():
+        raise FileNotFoundError(
+            f"チェックポイントファイルが見つかりません: {model_pt_path}。"
+        )
+
+    # 状態辞書は数値の配列と基本型だけで構成されるため、任意のオブジェクトの復元は許可しない。
+    checkpoint_data: Any = torch.load(
+        model_pt_path, map_location="cpu", weights_only=True
+    )
+    if not isinstance(checkpoint_data, dict):
+        raise TypeError(
+            f"サポートされていないチェックポイント形式です (辞書ではありません): {type(checkpoint_data)}。"
+        )
+    state_dict: dict[str, Any] = checkpoint_data.get("state_dict", checkpoint_data)
+
+    head_state = {
+        key.removeprefix(HEAD_INITIALIZER_PREFIX): value
+        for key, value in state_dict.items()
+        if key.startswith(HEAD_INITIALIZER_PREFIX)
+    }
+    if not head_state:
+        raise ValueError(
+            f"チェックポイントに '{HEAD_INITIALIZER_PREFIX}' で始まる重みがありません: {model_pt_path}。"
+        )
+
+    sizes: list[int] = []
+    for key in (HEAD_HIDDEN_SIZE_KEY, HEAD_MLP_HIDDEN_SIZE_KEY):
+        if key not in head_state:
+            raise ValueError(
+                f"ヘッドの形状を決める重み '{HEAD_INITIALIZER_PREFIX}{key}' が"
+                f"チェックポイントにありません: {model_pt_path}。"
+            )
+        sizes.append(int(head_state[key].shape[0]))
+    hidden_size, mlp_hidden_size = sizes
+
+    head = FiLMTypedDecisionHead(
+        hidden_size=hidden_size, mlp_hidden_size=mlp_hidden_size
+    )
+    # 欠けた重みが初期値のまま残ると、未学習のヘッドが監査の基準になるため、完全な一致を求める。
+    head.load_state_dict(head_state)
+    head.eval()
+    head.requires_grad_(False)
+    return head
+
+
+def audit_quantized_bundle(
+    fp32_model_path: Path | str,
+    int8_model_path: Path | str,
+    head: FiLMTypedDecisionHead,
+    quantized: QuantizedModel,
+) -> list[str]:
+    """量子化の前後のグラフを、エクスポート元の決定ヘッドと照らして監査する。
+
+    FP32 のグラフは、契約の入力と版、ヘッドの全ての重みを調べる。
+    量子化後のグラフは、それに加えて、量子化の対象と除外が記録どおりに反映されていることを調べる。
+    詳細は `export.graph_audit` の `audit_exported_graph` と `audit_quantized_graph` を参照する。
+
+    Args:
+        fp32_model_path (Path | str): 量子化前の ONNX のパス。
+        int8_model_path (Path | str): 量子化後の ONNX のパス。
+        head (FiLMTypedDecisionHead): エクスポート元のモデルの決定ヘッド。
+        quantized (QuantizedModel): 量子化の結果。ノードの記録を照合する。
+
+    Returns:
+        list[str]: 違反の説明。先頭に、対象のグラフを示す `fp32:` か `int8:` が付く。違反が無ければ空。
+
+    Raises:
+        ValueError: グラフの接続をたどれない場合。
+    """
+    # `export.graph_audit` は、このモジュールの関数を import するため、循環を避けて呼び出し時に import する。
+    from export.graph_audit import audit_exported_graph, audit_quantized_graph
+
+    fp32_proto = onnx.load_model(str(fp32_model_path))
+    int8_proto = onnx.load_model(str(int8_model_path))
+    violations = [f"fp32: {line}" for line in audit_exported_graph(fp32_proto, head)]
+    violations += [
+        f"int8: {line}"
+        for line in audit_exported_graph(int8_proto, head)
+        + audit_quantized_graph(
+            fp32_proto,
+            int8_proto,
+            head,
+            quantized.excluded_nodes,
+            quantized.quantized_nodes,
+        )
+    ]
+    return violations
+
+
 def create_quantized_bundle(
     source_model_dir: Path | str,
     output_bundle_dir: Path | str,
+    checkpoint_dir: Path | str,
     per_channel: bool = True,
     verify: bool = True,
 ) -> QuantizeResult:
     """量子化モデルおよび関連設定ファイル群を統合した成果物バンドルを生成する。
 
+    量子化の後に、チェックポイントの決定ヘッドを基準にして、量子化の前後のグラフを監査する。
+    監査に違反があっても成果物は残し、結果の `audit_violations` に記録する。
+
     Args:
         source_model_dir (Path | str): 元モデルファイル群が存在するディレクトリ。
         output_bundle_dir (Path | str): 量子化後バンドルの出力先ディレクトリ。
+        checkpoint_dir (Path | str): 元モデルのエクスポート元のチェックポイントのディレクトリ。
+            監査の基準にする決定ヘッドの重みを読む。
         per_channel (bool): チャンネル単位量子化フラグ。
         verify (bool): パリティ検証を実施するかどうか。
 
     Returns:
-        QuantizeResult: 量子化および検証の要約結果。
+        QuantizeResult: 量子化、検証、監査の要約結果。
 
     Raises:
-        FileNotFoundError: 入力ディレクトリまたは必須ファイルが存在しない場合。
+        FileNotFoundError: 入力ディレクトリ、必須ファイル、チェックポイントの `model.pt` が存在しない場合。
+        ValueError: チェックポイントから決定ヘッドを復元できない場合、またはグラフの接続をたどれない場合。
+        TypeError: チェックポイントの `model.pt` が辞書でない場合。
+        RuntimeError: チェックポイントの重みが、現行の決定ヘッドと一致しない場合。
     """
     src_dir = Path(source_model_dir).resolve()
     out_dir = Path(output_bundle_dir).resolve()
@@ -648,6 +794,9 @@ def create_quantized_bundle(
     src_model = src_dir / "model.onnx"
     if not src_model.exists():
         raise FileNotFoundError(f"入力 ONNX モデルが見つかりません: {src_model}。")
+
+    # 監査の基準は量子化の前に読み、読めない場合は成果物を作らずに止める。
+    head = load_decision_head(checkpoint_dir)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     out_model = out_dir / "model.onnx"
@@ -693,6 +842,9 @@ def create_quantized_bundle(
     else:
         passed, agreement, max_err, mean_err = True, 1.0, 0.0, 0.0
 
+    # 4. グラフの監査
+    audit_violations = audit_quantized_bundle(src_model, out_model, head, quantized)
+
     result = QuantizeResult(
         input_model_path=src_model,
         output_model_path=out_model,
@@ -706,9 +858,10 @@ def create_quantized_bundle(
         mean_abs_error=mean_err,
         excluded_nodes=quantized.excluded_nodes,
         quantized_nodes=quantized.quantized_nodes,
+        audit_violations=audit_violations,
     )
 
-    # 4. メタデータの保存
+    # 5. メタデータの保存
     meta_path = out_dir / "quantize_metadata.json"
     metadata = {
         "timestamp": datetime.datetime.now(datetime.UTC).isoformat(),
@@ -722,8 +875,14 @@ def create_quantized_bundle(
     return result
 
 
-def main() -> None:
-    """CLI エントリーポイント。"""
+def main(argv: Sequence[str] | None = None) -> None:
+    """CLI エントリーポイント。
+
+    パリティ検証か、グラフの監査に不合格の場合は、終了コード 2 で終了する。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略時は `sys.argv` を使う。
+    """
     parser = argparse.ArgumentParser(
         description="Sokuto ONNX INT8 PTQ 量子化スクリプト。"
     )
@@ -738,6 +897,13 @@ def main() -> None:
         type=str,
         default="models/quantized",
         help="量子化後成果物バンドルの出力先ディレクトリパス。",
+    )
+    parser.add_argument(
+        "--checkpoint",
+        type=str,
+        required=True,
+        help="元モデルのエクスポート元のチェックポイントのディレクトリパス。"
+        "グラフの監査の基準にする決定ヘッドの重みを、`model.pt` から読む。",
     )
     parser.add_argument(
         "--per-channel",
@@ -764,7 +930,7 @@ def main() -> None:
         help="パリティ検証をスキップする。",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     logging.basicConfig(
         level=logging.INFO,
@@ -775,11 +941,12 @@ def main() -> None:
         result = create_quantized_bundle(
             source_model_dir=args.model_dir,
             output_bundle_dir=args.output_dir,
+            checkpoint_dir=args.checkpoint,
             per_channel=args.per_channel,
             verify=args.verify,
         )
         print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
-        if not result.parity_passed:
+        if not result.parity_passed or not result.audit_passed:
             sys.exit(2)
     except Exception:
         logger.exception("量子化処理に失敗しました。")

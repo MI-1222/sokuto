@@ -3,6 +3,8 @@
 //! FP32 ONNX モデルに対して動的 INT8 量子化 (Post-Training Quantization) を適用し、
 //! デシジョンヘッド (OptionGatherLayer, out_proj) の FP32 精度を維持しつつ
 //! モデルサイズ半減と低メモリ推論を実現する。
+//! 量子化の後に、エクスポート元のチェックポイントの決定ヘッドを基準にして、
+//! 量子化の前後のグラフを監査する。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,6 +28,12 @@ pub struct QuantizeArgs {
     /// 量子化後成果物バンドルの出力先ディレクトリパス。
     #[arg(short, long, default_value = "models/quantized")]
     pub output_dir: PathBuf,
+
+    /// 元モデルのエクスポート元のチェックポイントのディレクトリパス (`model.pt` を含む)。
+    ///
+    /// グラフの監査の基準にする決定ヘッドの重みを読む。
+    #[arg(short, long)]
+    pub checkpoint: PathBuf,
 
     /// チャンネル単位で重みを量子化する (デフォルト: 有効)。
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
@@ -74,6 +82,8 @@ pub struct QuantizeResultDetails {
     pub max_abs_error: f64,
     /// 平均絶対誤差。
     pub mean_abs_error: f64,
+    /// グラフの監査に違反が無かったかどうか。
+    pub audit_passed: bool,
 }
 
 /// ONNX INT8 PTQ 量子化コマンドを実行する。
@@ -87,43 +97,35 @@ pub fn run_quantize(args: QuantizeArgs) -> Result<(), CliError> {
         args.output_dir.display()
     );
 
-    // 2. 出力先ディレクトリの確保
-    fs::create_dir_all(&args.output_dir)?;
-
-    // 3. train 側の Python 量子化スクリプトを実行 (uv run)
+    // 2. train 側の Python 量子化スクリプトと、監査の基準のチェックポイントの解決
     let (quantize_script, project_dir) =
         resolve_quantize_script(args.script_path.as_deref(), &args.model_dir)?;
 
     let model_dir_abs = fs::canonicalize(&args.model_dir)?;
+    let checkpoint_abs = fs::canonicalize(&args.checkpoint).map_err(|err| {
+        CliError::Quantize(format!(
+            "チェックポイントのディレクトリを開けません ({}): {err}。",
+            args.checkpoint.display()
+        ))
+    })?;
     let output_dir_abs = if args.output_dir.is_absolute() {
         args.output_dir.clone()
     } else {
         std::env::current_dir()?.join(&args.output_dir)
     };
 
-    let mut cmd = Command::new("uv");
-    cmd.arg("run")
-        .arg("--project")
-        .arg(&project_dir)
-        .arg("python")
-        .arg(&quantize_script)
-        .arg("--model-dir")
-        .arg(&model_dir_abs)
-        .arg("--output-dir")
-        .arg(&output_dir_abs);
+    // 3. 出力先ディレクトリの確保 (入力の不備で失敗する場合に、空のディレクトリを残さないため、解決の後に行う)
+    fs::create_dir_all(&args.output_dir)?;
 
-    if args.per_channel {
-        cmd.arg("--per-channel");
-    } else {
-        cmd.arg("--no-per-channel");
-    }
-
-    if args.verify {
-        cmd.arg("--verify");
-    } else {
-        cmd.arg("--no-verify");
-    }
-
+    // 4. Python 量子化スクリプトを実行 (uv run)
+    let mut cmd = build_quantize_command(
+        &project_dir,
+        &quantize_script,
+        &args,
+        &model_dir_abs,
+        &output_dir_abs,
+        &checkpoint_abs,
+    );
     cmd.current_dir(&project_dir);
 
     eprintln!("Python 量子化パイプラインを起動中...");
@@ -156,9 +158,8 @@ pub fn run_quantize(args: QuantizeArgs) -> Result<(), CliError> {
 
     // 5. Rust ランタイムによるロード可能性の検証 (スモークテスト)
     eprintln!("Rust ランタイムによる量子化モデルの整合性チェックを実行中...");
-    // 推論はせず読み込めることだけを確かめるため、旧構成 (契約 v1) のモデルの量子化結果も受け付ける。
-    let smoke_config = SessionConfig::cpu_only().with_allow_contract_v1(true);
-    let test_engine = InferenceEngine::new(&paths.model_onnx, smoke_config)?;
+    // 推論はせず、互換フラグ無しで読み込めることだけを確かめる。
+    let test_engine = InferenceEngine::new(&paths.model_onnx, SessionConfig::cpu_only())?;
     let _test_tok = JevTokenizer::from_file(&paths.tokenizer_json)?;
     drop(test_engine);
 
@@ -190,6 +191,14 @@ pub fn run_quantize(args: QuantizeArgs) -> Result<(), CliError> {
             );
             println!("最大絶対誤差 (Max) : {:.4}", res.max_abs_error);
             println!("平均絶対誤差 (Mean): {:.4}", res.mean_abs_error);
+            println!(
+                "グラフの監査       : {}",
+                if res.audit_passed {
+                    "合格"
+                } else {
+                    "不合格"
+                }
+            );
             println!("==========================================================================");
             println!();
         }
@@ -198,6 +207,44 @@ pub fn run_quantize(args: QuantizeArgs) -> Result<(), CliError> {
     }
 
     Ok(())
+}
+
+/// Python 量子化スクリプトを `uv run` で起動するコマンドを組み立てる。
+///
+/// パスは、呼び出し側で絶対パスに解決したものを渡す。
+fn build_quantize_command(
+    project_dir: &Path,
+    quantize_script: &Path,
+    args: &QuantizeArgs,
+    model_dir_abs: &Path,
+    output_dir_abs: &Path,
+    checkpoint_abs: &Path,
+) -> Command {
+    let mut cmd = Command::new("uv");
+    cmd.arg("run")
+        .arg("--project")
+        .arg(project_dir)
+        .arg("python")
+        .arg(quantize_script)
+        .arg("--model-dir")
+        .arg(model_dir_abs)
+        .arg("--output-dir")
+        .arg(output_dir_abs)
+        .arg("--checkpoint")
+        .arg(checkpoint_abs);
+
+    if args.per_channel {
+        cmd.arg("--per-channel");
+    } else {
+        cmd.arg("--no-per-channel");
+    }
+
+    if args.verify {
+        cmd.arg("--verify");
+    } else {
+        cmd.arg("--no-verify");
+    }
+    cmd
 }
 
 /// 量子化スクリプトおよび uv プロジェクトディレクトリを解決する。
@@ -313,6 +360,75 @@ mod tests {
         assert!(
             err_msg.contains("指定された量子化スクリプトが見つかりません"),
             "エラーメッセージにスクリプト未検出の旨が含まれていること。"
+        );
+    }
+
+    /// テスト用の引数。パスは組み立ての検査に使わない。
+    fn sample_args(per_channel: bool, verify: bool) -> QuantizeArgs {
+        QuantizeArgs {
+            model_dir: PathBuf::from("models/default"),
+            output_dir: PathBuf::from("models/quantized"),
+            checkpoint: PathBuf::from("runs/ckpt"),
+            per_channel,
+            verify,
+            script_path: None,
+        }
+    }
+
+    /// コマンドの引数を文字列の一覧で取り出す。
+    fn command_args(cmd: &Command) -> Vec<String> {
+        cmd.get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn test_build_quantize_command_passes_checkpoint_path() {
+        let cmd = build_quantize_command(
+            Path::new("/repo/train"),
+            Path::new("/repo/train/export/quantize.py"),
+            &sample_args(true, true),
+            Path::new("/abs/model"),
+            Path::new("/abs/output"),
+            Path::new("/abs/ckpt"),
+        );
+        assert_eq!(cmd.get_program().to_string_lossy(), "uv");
+        assert_eq!(
+            command_args(&cmd),
+            [
+                "run",
+                "--project",
+                "/repo/train",
+                "python",
+                "/repo/train/export/quantize.py",
+                "--model-dir",
+                "/abs/model",
+                "--output-dir",
+                "/abs/output",
+                "--checkpoint",
+                "/abs/ckpt",
+                "--per-channel",
+                "--verify",
+            ],
+            "チェックポイントが絶対パスで渡され、既定のフラグが付くこと。"
+        );
+    }
+
+    #[test]
+    fn test_build_quantize_command_switches_flags_off() {
+        let cmd = build_quantize_command(
+            Path::new("/repo/train"),
+            Path::new("/repo/train/export/quantize.py"),
+            &sample_args(false, false),
+            Path::new("/abs/model"),
+            Path::new("/abs/output"),
+            Path::new("/abs/ckpt"),
+        );
+        let args = command_args(&cmd);
+        assert_eq!(
+            &args[args.len() - 2..],
+            ["--no-per-channel", "--no-verify"],
+            "無効にしたフラグが否定の形で渡されること。"
         );
     }
 

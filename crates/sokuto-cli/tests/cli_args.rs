@@ -361,19 +361,36 @@ fn test_parse_benchmark_unknown_scenario_fails() {
 
 #[test]
 fn test_parse_quantize_defaults() {
-    let args = ["sokuto", "quantize"];
+    let args = [
+        "sokuto",
+        "quantize",
+        "--checkpoint",
+        "runs/sft/best_checkpoint",
+    ];
     let cli = Cli::try_parse_from(args).expect("引数パースに成功すること。");
 
     match cli.command {
         Commands::Quantize(args) => {
             assert_eq!(args.model_dir, PathBuf::from("models/default"));
             assert_eq!(args.output_dir, PathBuf::from("models/quantized"));
+            assert_eq!(args.checkpoint, PathBuf::from("runs/sft/best_checkpoint"));
             assert!(args.per_channel);
             assert!(args.verify);
             assert_eq!(args.script_path, None);
         }
         _ => panic!("Quantize コマンドがパースされること。"),
     }
+}
+
+#[test]
+fn test_parse_quantize_requires_checkpoint() {
+    let args = ["sokuto", "quantize"];
+    let result = Cli::try_parse_from(args);
+    let err = result.expect_err("チェックポイントを省いた場合にパースエラーで拒否されること。");
+    assert!(
+        err.to_string().contains("--checkpoint"),
+        "エラーに --checkpoint が含まれること: {err}"
+    );
 }
 
 #[test]
@@ -385,6 +402,8 @@ fn test_parse_quantize_custom_options() {
         "input_dir",
         "--output-dir",
         "output_dir",
+        "--checkpoint",
+        "ckpt_dir",
         "--per-channel=false",
         "--verify=false",
         "--script-path",
@@ -396,6 +415,7 @@ fn test_parse_quantize_custom_options() {
         Commands::Quantize(args) => {
             assert_eq!(args.model_dir, PathBuf::from("input_dir"));
             assert_eq!(args.output_dir, PathBuf::from("output_dir"));
+            assert_eq!(args.checkpoint, PathBuf::from("ckpt_dir"));
             assert!(!args.per_channel);
             assert!(!args.verify);
             assert_eq!(args.script_path, Some(PathBuf::from("custom/quantize.py")));

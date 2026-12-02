@@ -29,6 +29,20 @@ NOUL_TYPE_KEY = QuestionType.NOUL.value
 """Noul の型名。損失の型別の内訳 (`TypeLosses`) のキーに使う。"""
 
 
+_FOCAL_BASE_FLOOR = 1e-12
+"""サンプル別の Focal Loss で、変調係数 $(1 - p)^\\gamma$ の底に設ける下限。"""
+
+_CHOICE_TYPE_ID = 0
+_SCORE_TYPE_ID = 1
+_NOUL_TYPE_ID = 2
+_TYPE_IDS = {
+    CHOICE_TYPE_KEY: _CHOICE_TYPE_ID,
+    SCORE_TYPE_KEY: _SCORE_TYPE_ID,
+    NOUL_TYPE_KEY: _NOUL_TYPE_ID,
+}
+"""型名から、損失の計算で行を分類する番号への対応。"""
+
+
 def resolve_question_type_key(question_type: "str | QuestionType | None") -> str:
     """質問種別を、損失の計算で使う型名 (choice, score, noul) に正規化する。
 
@@ -257,6 +271,56 @@ class LabelSmoothedFocalLoss(nn.Module):
 
         return loss.mean()
 
+    def forward_per_sample(
+        self,
+        logits: Tensor,
+        labels: Tensor,
+        op_mask: Tensor,
+    ) -> Tensor:
+        """サンプルごとのラベル平滑化 Focal Loss を一括で算出する。
+
+        各行は、先頭から並ぶ有効候補だけを取り出した単一サンプルとして、`forward` と同じ値、
+        同じ勾配を持つ。有効候補が 0 の行は 0 を返す (呼び出し側が損失から除く)。
+        無効候補の位置の値は、結果にも勾配にも影響しない。
+        有効候補が 1 以下の行は 0 になる。Focal の変調係数の底は、勾配が無限大にならないよう
+        下限 `_FOCAL_BASE_FLOOR` で抑える。
+
+        Args:
+            logits (Tensor): ロジット `[batch_size, num_options]`。
+            labels (Tensor): 正解インデックス `[batch_size]`。
+            op_mask (Tensor): 有効候補マスク `[batch_size, num_options]` (有効: True, 無効: False)。
+                有効候補が各行の先頭から連続して並ぶことを前提とする。
+
+        Returns:
+            Tensor: サンプルごとの損失 `[batch_size]`。
+        """
+        valid = op_mask.bool()
+        num_valid = valid.sum(dim=1)
+        num_options = logits.size(1)
+        log_probs = F.log_softmax(
+            logits.masked_fill(~valid, DEFAULT_MASK_VALUE), dim=-1
+        )
+
+        # 動的ラベル平滑化ターゲット: 有効候補へ ε/K を配り、正解へ 1−ε を足す。
+        option_count = num_valid.clamp(min=1).to(logits.dtype).unsqueeze(1)
+        positions = torch.arange(num_options, device=logits.device).unsqueeze(0)
+        is_label = (labels.unsqueeze(1) == positions).to(logits.dtype)
+        targets = valid.to(logits.dtype) * (
+            self.label_smoothing / option_count
+        ) + is_label * (1.0 - self.label_smoothing)
+
+        if self.focal_gamma > 0.0:
+            probs = torch.exp(log_probs)
+            # 底が 0 だと、0 < γ < 1 で pow の勾配が無限大になり、除外する行の上流の勾配 0 との積で
+            # NaN が漏れる。底は、確率が厳密に 1 になる場合のためだけに下限を設ける。
+            base = (1.0 - probs).clamp(min=_FOCAL_BASE_FLOOR)
+            focal_weights = torch.pow(base, self.focal_gamma)
+            loss = -torch.sum(targets * focal_weights * log_probs, dim=-1)
+        else:
+            loss = -torch.sum(targets * log_probs, dim=-1)
+
+        return torch.where(num_valid > 1, loss, torch.zeros_like(loss))
+
 
 class EarthMoverDistanceLoss(nn.Module):
     """順序尺度空間での累積分布関数 (CDF) 差分に基づく Earth Mover's Distance (EMD) 損失層。
@@ -315,6 +379,49 @@ class EarthMoverDistanceLoss(nn.Module):
             loss = torch.sum(torch.pow(cdf_pred - cdf_true, 2))
 
         return loss
+
+    def forward_per_sample(
+        self,
+        logits: Tensor,
+        labels: Tensor,
+        op_mask: Tensor,
+    ) -> Tensor:
+        """サンプルごとの EMD 損失を一括で算出する。
+
+        各行は、先頭から並ぶ有効候補だけを取り出した単一サンプルとして、`forward` と同じ値、
+        同じ勾配を持つ。有効候補が 0 の行は 0 を返す (呼び出し側が損失から除く)。
+        無効候補の位置の値は、結果にも勾配にも影響しない。
+        有効候補が 1 以下の行は 0 になる。
+
+        Args:
+            logits (Tensor): ロジット `[batch_size, num_options]`。
+            labels (Tensor): 正解インデックス `[batch_size]`。
+            op_mask (Tensor): 有効候補マスク `[batch_size, num_options]` (有効: True, 無効: False)。
+                有効候補が各行の先頭から連続して並ぶことを前提とする。
+
+        Returns:
+            Tensor: サンプルごとの損失 `[batch_size]`。
+        """
+        valid = op_mask.bool()
+        num_valid = valid.sum(dim=1)
+        num_options = logits.size(1)
+        probs = F.softmax(logits.masked_fill(~valid, DEFAULT_MASK_VALUE), dim=-1)
+        positions = torch.arange(num_options, device=logits.device).unsqueeze(0)
+        is_label = (labels.unsqueeze(1) == positions).to(logits.dtype)
+
+        # 累積分布の末尾 (k = K−1) は差が 0 のため除く。行ごとに k < K−1 だけを数える。
+        cdf_pred = torch.cumsum(probs, dim=-1)
+        cdf_true = torch.cumsum(is_label, dim=-1)
+        counted = positions < (num_valid - 1).unsqueeze(1)
+
+        if self.power == 1:
+            distance = F.smooth_l1_loss(
+                cdf_pred, cdf_true, beta=self.beta, reduction="none"
+            )
+        else:
+            distance = torch.pow(cdf_pred - cdf_true, 2)
+        # 有効候補が 1 以下の行は、数える位置が無いため 0 になる。
+        return torch.where(counted, distance, torch.zeros_like(distance)).sum(dim=-1)
 
 
 class RankedProbabilityScoreLoss(nn.Module):
@@ -378,6 +485,47 @@ class RankedProbabilityScoreLoss(nn.Module):
         # 最終ランクを除外した二乗誤差平均
         rps = torch.sum(torch.pow(cdf_pred - cdf_true, 2), dim=-1) / (num_classes - 1)
         return rps.mean()
+
+    def forward_per_sample(
+        self,
+        logits: Tensor,
+        labels: Tensor,
+        op_mask: Tensor,
+    ) -> Tensor:
+        """サンプルごとの RPS 損失を一括で算出する。
+
+        各行は、先頭から並ぶ有効候補だけを取り出した単一サンプルとして、`forward` と同じ値、
+        同じ勾配を持つ。有効候補が 0 の行は 0 を返す (呼び出し側が損失から除く)。
+        無効候補の位置の値は、結果にも勾配にも影響しない。
+        有効候補が 1 以下の行は 0 になる。K−1 での正規化は、行ごとの有効候補数で行う。
+
+        Args:
+            logits (Tensor): ロジット `[batch_size, num_options]`。
+            labels (Tensor): 正解インデックス `[batch_size]`。
+            op_mask (Tensor): 有効候補マスク `[batch_size, num_options]` (有効: True, 無効: False)。
+                有効候補が各行の先頭から連続して並ぶことを前提とする。
+
+        Returns:
+            Tensor: サンプルごとの損失 `[batch_size]`。
+        """
+        valid = op_mask.bool()
+        num_valid = valid.sum(dim=1)
+        num_options = logits.size(1)
+        probs = F.softmax(logits.masked_fill(~valid, DEFAULT_MASK_VALUE), dim=-1)
+        positions = torch.arange(num_options, device=logits.device).unsqueeze(0)
+        is_label = (labels.unsqueeze(1) == positions).to(logits.dtype)
+
+        # 累積分布の末尾 (m = K−1) は差が 0 のため除く。行ごとに m < K−1 だけを数える。
+        cdf_pred = torch.cumsum(probs, dim=-1)
+        cdf_true = torch.cumsum(is_label, dim=-1)
+        counted = positions < (num_valid - 1).unsqueeze(1)
+
+        squared_gap = torch.pow(cdf_pred - cdf_true, 2)
+        squared_sum = torch.where(
+            counted, squared_gap, torch.zeros_like(squared_gap)
+        ).sum(dim=-1)
+        # 有効候補が 1 以下の行は、数える位置が無いため 0 になる (分母は 0 除算を避ける)。
+        return squared_sum / (num_valid - 1).clamp(min=1).to(logits.dtype)
 
 
 class AsymmetricBCELoss(nn.Module):
@@ -451,6 +599,57 @@ class AsymmetricBCELoss(nn.Module):
             target_float,
             pos_weight=pos_weight_tensor,
         )
+
+    def forward_per_sample(
+        self,
+        logits: Tensor,
+        labels: Tensor,
+        op_mask: Tensor,
+    ) -> Tensor:
+        """サンプルごとの二値クロスエントロピー損失を一括で算出する。
+
+        各行は、先頭から並ぶ有効候補だけを取り出した単一サンプルとして、`forward` と同じ値、
+        同じ勾配を持つ。有効候補が 0 の行は 0 を返す (呼び出し側が損失から除く)。
+        無効候補の位置の値は、結果にも勾配にも影響しない。
+        有効候補が 2 の行だけを対象とし、値は先頭 2 候補の差から決まる。
+
+        Args:
+            logits (Tensor): ロジット `[batch_size, num_options]`。
+            labels (Tensor): 正解インデックス `[batch_size]`。
+            op_mask (Tensor): 有効候補マスク `[batch_size, num_options]` (有効: True, 無効: False)。
+                有効候補が各行の先頭から連続して並ぶことを前提とする。
+
+        Returns:
+            Tensor: サンプルごとの損失 `[batch_size]`。
+        """
+        valid = op_mask.bool()
+        if logits.size(1) < 2:
+            return torch.zeros(logits.size(0), device=logits.device, dtype=logits.dtype)
+        both_valid = valid[:, 0] & valid[:, 1]
+
+        # 無効な行の値 (NaN など) が勾配に混入しないよう、先頭 2 候補だけを取り出して置き換える。
+        head = logits[:, :2].masked_fill(~valid[:, :2], 0.0)
+        delta_z = head[:, 0] - head[:, 1]
+        # label 0 (True) -> 1.0, label 1 (False) -> 0.0 を、ε/2 だけ 0.5 に寄せる。
+        target_float = (labels == 0).to(logits.dtype)
+        if self.label_smoothing > 0.0:
+            target_float = (
+                target_float * (1.0 - self.label_smoothing) + self.label_smoothing / 2.0
+            )
+
+        pos_weight_tensor = None
+        if self.pos_weight != 1.0:
+            pos_weight_tensor = torch.tensor(
+                [self.pos_weight], device=logits.device, dtype=logits.dtype
+            )
+
+        loss = F.binary_cross_entropy_with_logits(
+            delta_z,
+            target_float,
+            pos_weight=pos_weight_tensor,
+            reduction="none",
+        )
+        return torch.where(both_valid, loss, torch.zeros_like(loss))
 
 
 class AsymmetricLoss(nn.Module):
@@ -527,6 +726,58 @@ class AsymmetricLoss(nn.Module):
         )
 
         return -torch.mean(loss_pos + loss_neg)
+
+    def forward_per_sample(
+        self,
+        logits: Tensor,
+        labels: Tensor,
+        op_mask: Tensor,
+    ) -> Tensor:
+        """サンプルごとの非対称損失を一括で算出する。
+
+        各行は、先頭から並ぶ有効候補だけを取り出した単一サンプルとして、`forward` と同じ値、
+        同じ勾配を持つ。有効候補が 0 の行は 0 を返す (呼び出し側が損失から除く)。
+        無効候補の位置の値は、結果にも勾配にも影響しない。
+        有効候補が 2 の行だけを対象とし、値は先頭 2 候補の差から決まる。
+
+        Args:
+            logits (Tensor): ロジット `[batch_size, num_options]`。
+            labels (Tensor): 正解インデックス `[batch_size]`。
+            op_mask (Tensor): 有効候補マスク `[batch_size, num_options]` (有効: True, 無効: False)。
+                有効候補が各行の先頭から連続して並ぶことを前提とする。
+
+        Returns:
+            Tensor: サンプルごとの損失 `[batch_size]`。
+        """
+        valid = op_mask.bool()
+        if logits.size(1) < 2:
+            return torch.zeros(logits.size(0), device=logits.device, dtype=logits.dtype)
+        both_valid = valid[:, 0] & valid[:, 1]
+
+        # 無効な行の値 (NaN など) が勾配に混入しないよう、先頭 2 候補だけを取り出して置き換える。
+        head = logits[:, :2].masked_fill(~valid[:, :2], 0.0)
+        delta_z = head[:, 0] - head[:, 1]
+        target_float = (labels == 0).to(logits.dtype)
+
+        probs = torch.sigmoid(delta_z)
+
+        # 正例損失 (Focal 形式)
+        loss_pos = (
+            target_float
+            * torch.log(probs.clamp(min=self.eps))
+            * torch.pow(1.0 - probs, self.gamma_pos)
+        )
+
+        # 負例損失 (マージンシフトによる容易な負例のハードカット)
+        probs_neg = (probs - self.clip_margin).clamp(min=0.0)
+        loss_neg = (
+            (1.0 - target_float)
+            * torch.log((1.0 - probs_neg).clamp(min=self.eps))
+            * torch.pow(probs_neg, self.gamma_neg)
+        )
+
+        loss = -(loss_pos + loss_neg)
+        return torch.where(both_valid, loss, torch.zeros_like(loss))
 
 
 class SymmetryRegularizationLoss(nn.Module):
@@ -648,8 +899,8 @@ class JevMultiTaskLoss(nn.Module):
 
     Attributes:
         choice_loss_fn (LabelSmoothedFocalLoss): Choice 用損失層。
-        score_loss_fn (nn.Module): Score 用損失層 (RPS または EMD)。
-        noul_loss_fn (nn.Module): Noul 用損失層 (`AsymmetricBCELoss` または `AsymmetricLoss`)。
+        score_loss_fn (RankedProbabilityScoreLoss | EarthMoverDistanceLoss): Score 用損失層 (RPS または EMD)。
+        noul_loss_fn (AsymmetricBCELoss | AsymmetricLoss): Noul 用損失層。
         contrastive_loss_fn (InfoNCEContrastiveLoss): 補助対照損失層。
         contrastive_weight (float): 対照損失の結合係数 $\\lambda_c$。
         choice_weight (float): Choice 損失の重み係数。
@@ -719,8 +970,8 @@ class JevMultiTaskLoss(nn.Module):
 
         normalized_score_loss_type = score_loss_type.lower()
         if normalized_score_loss_type == "emd":
-            self.score_loss_fn: nn.Module = EarthMoverDistanceLoss(
-                power=score_loss_power
+            self.score_loss_fn: EarthMoverDistanceLoss | RankedProbabilityScoreLoss = (
+                EarthMoverDistanceLoss(power=score_loss_power)
             )
         elif normalized_score_loss_type == "rps":
             self.score_loss_fn = RankedProbabilityScoreLoss()
@@ -732,7 +983,7 @@ class JevMultiTaskLoss(nn.Module):
 
         normalized_noul_loss_type = noul_loss_type.lower()
         if normalized_noul_loss_type == "bce":
-            self.noul_loss_fn: nn.Module = AsymmetricBCELoss(
+            self.noul_loss_fn: AsymmetricBCELoss | AsymmetricLoss = AsymmetricBCELoss(
                 pos_weight=noul_pos_weight,
                 label_smoothing=noul_label_smoothing,
             )
@@ -759,6 +1010,39 @@ class JevMultiTaskLoss(nn.Module):
         self.insent_weight = insent_weight
         self.description_bias_weight = description_bias_weight
 
+    @staticmethod
+    def _resolve_type_ids(
+        question_types: list[str | QuestionType] | None,
+        batch_size: int,
+        device: torch.device,
+    ) -> Tensor:
+        """サンプルごとの質問種別を、型の番号のテンソルに変換する。
+
+        Args:
+            question_types (list[str | QuestionType] | None): サンプルごとの質問種別。
+                未指定なら全て Choice として扱う。バッチより長い分は無視する。
+            batch_size (int): バッチの大きさ。
+            device (torch.device): テンソルを置くデバイス。
+
+        Returns:
+            Tensor: 型の番号 `[batch_size]` (Choice: 0, Score: 1, Noul: 2)。
+
+        Raises:
+            ValueError: `question_types` がバッチの大きさより短い場合。
+        """
+        if question_types is None:
+            return torch.zeros(batch_size, dtype=torch.long, device=device)
+        if len(question_types) < batch_size:
+            raise ValueError(
+                "question_types の長さがバッチの大きさに足りません: "
+                f"question_types は {len(question_types)} 件、バッチは {batch_size} 件です。"
+            )
+        type_ids = [
+            _TYPE_IDS[resolve_question_type_key(question_type)]
+            for question_type in question_types[:batch_size]
+        ]
+        return torch.tensor(type_ids, dtype=torch.long, device=device)
+
     def forward(
         self,
         logits: Tensor,
@@ -778,8 +1062,11 @@ class JevMultiTaskLoss(nn.Module):
         """異種タスク混在バッチに対する複合数理損失を算出する。
 
         内部ロジック:
-        1. 各サンプル $i$ の有効候補数 $K_i$ を `op_mask` から取得し、スライス抽出する。
-        2. タスク種別 (`choice`, `score`, `noul`) に応じて各サブ損失を計算する。
+        1. 各サンプル $i$ の有効候補数 $K_i$ を `op_mask` から求め、前提 (有効候補が先頭から連続すること、
+           Noul の有効候補数が 2 であること、Choice と Score の正解が $[0, K_i)$ に収まること) を検査する。
+           検査と型別の件数の取り出しは、ホストへの 1 回の転送で行う。
+        2. タスク種別 (`choice`, `score`, `noul`) ごとに、サブ損失をバッチ全体に対するテンソル演算で一度に計算する。
+           無効候補はマスクで遮断し、有効候補が 0 のサンプルと、その型でない行は平均から除く。
         3. `contrastive_weight > 0` かつ特徴量が提供されている場合、有効候補マーカーとの InfoNCE 類似度損失を算出する。
         4. タスクごとに平均損失を求め、タスク重みで合算する (ゼロ除算ガード適用)。
         5. `insent_weight > 0` かつチャンク情報が提供されている場合、InSeNT 対照損失を加算する。
@@ -814,9 +1101,13 @@ class JevMultiTaskLoss(nn.Module):
                 - 型別損失の返却時: (total_loss, type_losses) のタプル。
 
         Raises:
-            ValueError: Noul のサンプルの有効候補数が 1 以上で 2 でない場合。
+            ValueError: 有効候補が各行の先頭から連続していない場合。
+                Noul のサンプルの有効候補数が 1 以上で 2 でない場合。
                 Noul の損失は先頭 2 候補 (真、偽) の差だけを使うため、ほかの候補数では誤った値になる。
                 有効候補が 0 のサンプルは、型によらず損失から除く。
+                有効候補が 2 以上の Choice か Score のサンプルで、正解が有効候補の範囲外の場合
+                (有効候補が 1 以下なら損失は 0 のため、正解は検査しない)。
+                `question_types` がバッチの大きさより短い場合。
                 また、`description_bias_weight > 0` なのに `has_description` が無い場合、
                 `has_description` の形が `logits` と一致しない場合、
                 または `return_dict` と `return_type_losses` を同時に指定した場合。
@@ -831,92 +1122,131 @@ class JevMultiTaskLoss(nn.Module):
                 "has_description を渡す必要があります。"
             )
 
-        batch_size = logits.size(0)
+        batch_size, num_options = logits.shape
         device = logits.device
 
-        choice_losses: list[Tensor] = []
-        score_losses: list[Tensor] = []
-        noul_losses: list[Tensor] = []
-        contrast_losses: list[Tensor] = []
+        type_ids = self._resolve_type_ids(question_types, batch_size, device)
+        valid = op_mask.bool()
+        num_valid = valid.sum(dim=1)
+        has_options = num_valid > 0
+        positions = torch.arange(num_options, device=device).unsqueeze(0)
+        is_noul = type_ids == _NOUL_TYPE_ID
 
-        should_compute_contrast = (
+        # 前提の検査と、型別の件数、有効候補数の取り出しを、ホストへの 1 回の転送にまとめる。
+        is_prefix_row = (positions < num_valid.unsqueeze(1)) == valid
+        noul_row_invalid = is_noul & has_options & (num_valid != 2)
+        needs_label = ~is_noul & (num_valid > 1)
+        label_invalid = needs_label & ((labels < 0) | (labels >= num_valid))
+        summary = torch.cat(
+            [
+                torch.stack(
+                    [
+                        ~is_prefix_row.all(),
+                        noul_row_invalid.any(),
+                        label_invalid.any(),
+                    ]
+                ).long(),
+                torch.stack(
+                    [
+                        ((type_ids == type_id) & has_options).sum()
+                        for type_id in (
+                            _CHOICE_TYPE_ID,
+                            _SCORE_TYPE_ID,
+                            _NOUL_TYPE_ID,
+                        )
+                    ]
+                ).long(),
+                num_valid.long(),
+            ]
+        ).tolist()
+        prefix_violated, noul_violated, label_violated = (bool(x) for x in summary[:3])
+        choice_count, score_count, noul_count = summary[3:6]
+        num_valid_list: list[int] = summary[6:]
+
+        if prefix_violated:
+            first_row = int((~is_prefix_row.all(dim=1)).nonzero()[0].item())
+            raise ValueError(
+                "有効候補は各行の先頭から連続して並ぶ必要があります: "
+                f"サンプル {first_row} の有効候補が先頭から連続していません。"
+            )
+        if noul_violated:
+            first_row = int(noul_row_invalid.nonzero()[0].item())
+            raise ValueError(
+                "Noul のサンプルの有効候補数は 2 (真、偽) である必要があります: "
+                f"サンプル {first_row} の有効候補数は {num_valid_list[first_row]} です。"
+            )
+        if label_violated:
+            first_row = int(label_invalid.nonzero()[0].item())
+            raise ValueError(
+                "Choice と Score の正解は、有効候補の範囲 [0, 有効候補数) に収まる必要があります: "
+                f"サンプル {first_row} の正解は {int(labels[first_row].item())}、"
+                f"有効候補数は {num_valid_list[first_row]} です。"
+            )
+
+        def masked_mean(per_sample: Tensor, type_id: int, count: int) -> Tensor:
+            """型 `type_id` の有効なサンプルだけで、サンプル別の損失を平均する。"""
+            in_type = (type_ids == type_id) & has_options
+            return torch.where(
+                in_type, per_sample, torch.zeros_like(per_sample)
+            ).sum() / float(count)
+
+        zero = torch.tensor(0.0, device=device)
+        mean_choice = (
+            masked_mean(
+                self.choice_loss_fn.forward_per_sample(logits, labels, valid),
+                _CHOICE_TYPE_ID,
+                choice_count,
+            )
+            if choice_count > 0
+            else zero
+        )
+        mean_score = (
+            masked_mean(
+                self.score_loss_fn.forward_per_sample(logits, labels, valid),
+                _SCORE_TYPE_ID,
+                score_count,
+            )
+            if score_count > 0
+            else zero
+        )
+        mean_noul = (
+            masked_mean(
+                self.noul_loss_fn.forward_per_sample(logits, labels, valid),
+                _NOUL_TYPE_ID,
+                noul_count,
+            )
+            if noul_count > 0
+            else zero
+        )
+
+        # 補助対照損失は、既定で無効のため、サンプルごとのループのまま計算する。
+        contrast_losses: list[Tensor] = []
+        if (
             self.contrastive_weight > 0.0
             and state_repr is not None
             and option_repr is not None
-        )
-
-        for i in range(batch_size):
-            # 有効候補数の取得とスライシング (パディング完全遮断)
-            num_valid = int(op_mask[i].sum().item())
-            if num_valid == 0:
-                continue
-
-            l_i = logits[i, :num_valid]
-            target_i = labels[i]
-
-            # タスク種別の正規化
-            q_type_str = resolve_question_type_key(
-                question_types[i] if question_types is not None else None
-            )
-
-            if q_type_str == SCORE_TYPE_KEY:
-                loss_i = self.score_loss_fn(l_i, target_i)
-                score_losses.append(loss_i)
-            elif q_type_str == NOUL_TYPE_KEY:
-                if num_valid != 2:
-                    raise ValueError(
-                        "Noul のサンプルの有効候補数は 2 (真、偽) である必要があります: "
-                        f"サンプル {i} の有効候補数は {num_valid} です。"
+        ):
+            for i, num_valid_i in enumerate(num_valid_list):
+                if num_valid_i == 0:
+                    continue
+                contrast_losses.append(
+                    self.contrastive_loss_fn(
+                        state_repr[i], option_repr[i, :num_valid_i], labels[i]
                     )
-                loss_i = self.noul_loss_fn(l_i, target_i)
-                noul_losses.append(loss_i)
-            else:
-                # デフォルトは Choice
-                loss_i = self.choice_loss_fn(l_i, target_i)
-                choice_losses.append(loss_i)
-
-            # 補助対照損失の計算
-            if should_compute_contrast:
-                assert state_repr is not None
-                assert option_repr is not None
-                s_rep_i = state_repr[i]
-                op_rep_i = option_repr[i, :num_valid]
-                c_loss_i = self.contrastive_loss_fn(s_rep_i, op_rep_i, target_i)
-                contrast_losses.append(c_loss_i)
-
-        # タスク別平均損失の算出 (ゼロ除算防止)
-        mean_choice = (
-            torch.stack(choice_losses).mean()
-            if choice_losses
-            else torch.tensor(0.0, device=device)
-        )
-        mean_score = (
-            torch.stack(score_losses).mean()
-            if score_losses
-            else torch.tensor(0.0, device=device)
-        )
-        mean_noul = (
-            torch.stack(noul_losses).mean()
-            if noul_losses
-            else torch.tensor(0.0, device=device)
-        )
-        mean_contrast = (
-            torch.stack(contrast_losses).mean()
-            if contrast_losses
-            else torch.tensor(0.0, device=device)
-        )
+                )
+        mean_contrast = torch.stack(contrast_losses).mean() if contrast_losses else zero
 
         # タスク損失の加重合成
         total_task_weight = 0.0
         weighted_task_loss = torch.tensor(0.0, device=device)
 
-        if choice_losses:
+        if choice_count > 0:
             weighted_task_loss = weighted_task_loss + self.choice_weight * mean_choice
             total_task_weight += self.choice_weight
-        if score_losses:
+        if score_count > 0:
             weighted_task_loss = weighted_task_loss + self.score_weight * mean_score
             total_task_weight += self.score_weight
-        if noul_losses:
+        if noul_count > 0:
             weighted_task_loss = weighted_task_loss + self.noul_weight * mean_noul
             total_task_weight += self.noul_weight
 
@@ -974,14 +1304,14 @@ class JevMultiTaskLoss(nn.Module):
         if return_type_losses:
             means: dict[str, Tensor] = {}
             counts: dict[str, int] = {}
-            for key, losses, mean in (
-                (CHOICE_TYPE_KEY, choice_losses, mean_choice),
-                (SCORE_TYPE_KEY, score_losses, mean_score),
-                (NOUL_TYPE_KEY, noul_losses, mean_noul),
+            for key, count, mean in (
+                (CHOICE_TYPE_KEY, choice_count, mean_choice),
+                (SCORE_TYPE_KEY, score_count, mean_score),
+                (NOUL_TYPE_KEY, noul_count, mean_noul),
             ):
-                if losses:
+                if count > 0:
                     means[key] = mean
-                    counts[key] = len(losses)
+                    counts[key] = count
             return total_loss, TypeLosses(means=means, counts=counts)
 
         if not return_dict:
@@ -989,9 +1319,11 @@ class JevMultiTaskLoss(nn.Module):
 
         loss_dict: dict[str, float] = {
             "loss": float(total_loss.detach().item()),
-            "loss_choice": float(mean_choice.detach().item()) if choice_losses else 0.0,
-            "loss_score": float(mean_score.detach().item()) if score_losses else 0.0,
-            "loss_noul": float(mean_noul.detach().item()) if noul_losses else 0.0,
+            "loss_choice": float(mean_choice.detach().item())
+            if choice_count > 0
+            else 0.0,
+            "loss_score": float(mean_score.detach().item()) if score_count > 0 else 0.0,
+            "loss_noul": float(mean_noul.detach().item()) if noul_count > 0 else 0.0,
             "loss_contrast": float(mean_contrast.detach().item())
             if contrast_losses
             else 0.0,

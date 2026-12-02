@@ -99,7 +99,9 @@ class QuantizeResult:
         quantized_size_bytes (int): 量子化後のファイルサイズ (バイト)。
         compression_ratio (float): 圧縮率 (1.0 - quantized / original)。
         parity_passed (bool): パリティ検証に合格したかどうか。
-        top1_agreement_rate (float): FP32 と INT8 の Top-1 決定一致率。
+        top1_agreement_rate (float | None): FP32 と INT8 の Top-1 決定一致率。
+            FP32 側の上位 2 候補の確率の差が `PARITY_DECISION_MARGIN` 以上の入力での値。
+            該当する入力が無く、判定の一致を確かめられなかった場合は None。
         max_abs_error (float): ロジットの最大絶対誤差。
         mean_abs_error (float): ロジットの平均絶対誤差。
         excluded_nodes (list[str]): 量子化から除外したノードの名前。
@@ -115,7 +117,7 @@ class QuantizeResult:
     quantized_size_bytes: int
     compression_ratio: float
     parity_passed: bool
-    top1_agreement_rate: float
+    top1_agreement_rate: float | None
     max_abs_error: float
     mean_abs_error: float
     excluded_nodes: list[str]
@@ -463,6 +465,31 @@ REPRESENTATIVE_SAMPLES: list[tuple[str, list[str]]] = [
 ]
 """パリティ検証に使用する代表的な日本語タスクサンプル群。"""
 
+PARITY_DECISION_MARGIN: float = 0.1
+"""判定の一致を数える入力の、FP32 側の上位 2 候補の確率の差の下限。
+
+確率は、ロジットの温度 1 の softmax である。
+拮抗した入力は、量子化の誤差が小さくても判定が入れ替わるため、判定の一致に数えない。
+評価一式で FP32 と量子化後のモデルを比べる判定 (`export.parity_gate.QuantizationGateCriteria`) の
+`decision_margin` と同じ値にする。
+"""
+
+
+def _top_two_probability_margin(logits: np.ndarray) -> float:
+    """ロジットの温度 1 の softmax で、上位 2 候補の確率の差を求める。
+
+    Args:
+        logits (np.ndarray): 1 つの質問の、有効な候補のロジット (1 次元)。
+
+    Returns:
+        float: 上位 2 候補の確率の差。候補が 1 つの場合は、その確率 (1.0)。
+    """
+    shifted = np.exp(logits - np.max(logits))
+    probabilities = np.sort(shifted / shifted.sum())[::-1]
+    if probabilities.size < 2:
+        return float(probabilities[0])
+    return float(probabilities[0] - probabilities[1])
+
 
 def verify_quantized_parity(
     fp32_model_path: Path | str,
@@ -470,13 +497,18 @@ def verify_quantized_parity(
     tokenizer_path: Path | str | None = None,
     num_synthetic_samples: int = 20,
     seq_len: int = 48,
-) -> tuple[bool, float, float, float]:
+) -> tuple[bool, float | None, float, float]:
     """FP32 モデルと INT8 モデルの出力ロジットおよび決定一致率を突き合わせ検証する。
 
     代表的な自然言語サンプルによる意味空間での Top-1 決定一致率、
     および多様な候補数・無効候補パディング (-1) を含む合成テンソルでの
     動的軸ロバスト性とコサイン類似度・MAE を総合評価する。
     グラフに質問の型の入力がある場合は、代表サンプルには Choice を、合成テンソルには 3 つの型を渡す。
+
+    判定の一致は、FP32 側の上位 2 候補の確率の差が `PARITY_DECISION_MARGIN` 以上の入力でだけ数え、
+    その全てが一致することを求める。該当する入力が無い場合は、判定の一致を確かめられないため不合格とする。
+    代表サンプルの判定が 1 件も無い場合 (トークナイザーが無い場合など) は、合成入力の先頭の行で判定を数える。
+    この検証は系列長を推論サーバーと同じ 4 の倍数にそろえないため、値はサーバーの経路の差とは一致しない。
 
     Args:
         fp32_model_path (Path | str): 元の FP32 モデルファイルパス。
@@ -486,7 +518,8 @@ def verify_quantized_parity(
         seq_len (int): 基準系列長 (デフォルト: 48)。
 
     Returns:
-        tuple[bool, float, float, float]: (合格フラグ, Top-1一致率, 最大絶対誤差, 平均絶対誤差)。
+        tuple[bool, float | None, float, float]: (合格フラグ, Top-1一致率, 最大絶対誤差, 平均絶対誤差)。
+            Top-1 一致率は、判定の一致を数えた入力での値。該当する入力が無い場合は None。
     """
     opts = ort.SessionOptions()
     opts.log_severity_level = 3
@@ -503,8 +536,9 @@ def verify_quantized_parity(
         inp.name == TENSOR_QUESTION_TYPE for inp in fp32_sess.get_inputs()
     )
 
+    # 判定を比べた入力の数と、判定の一致を数える入力 (上位 2 候補の差が下限以上) の一致の有無。
     total_decisions = 0
-    agreed_decisions = 0
+    confident_agreements: list[bool] = []
     all_abs_errors: list[float] = []
     cosine_sims: list[float] = []
 
@@ -556,8 +590,8 @@ def verify_quantized_parity(
                     int8_choice = int(np.argmax(int8_out))
 
                     total_decisions += 1
-                    if fp32_choice == int8_choice:
-                        agreed_decisions += 1
+                    if _top_two_probability_margin(fp32_out) >= PARITY_DECISION_MARGIN:
+                        confident_agreements.append(fp32_choice == int8_choice)
 
                     abs_err = np.abs(fp32_out - int8_out)
                     all_abs_errors.extend(abs_err.tolist())
@@ -633,21 +667,34 @@ def verify_quantized_parity(
             # テキスト評価が行われなかった場合の決定一致率フォールバック
             if total_decisions == 0:
                 total_decisions += 1
-                if int(np.argmax(fp32_b)) == int(np.argmax(int8_b)):
-                    agreed_decisions += 1
+                if _top_two_probability_margin(fp32_b) >= PARITY_DECISION_MARGIN:
+                    confident_agreements.append(
+                        int(np.argmax(fp32_b)) == int(np.argmax(int8_b))
+                    )
 
-    agreement_rate = agreed_decisions / max(1, total_decisions)
+    agreement_rate = (
+        float(np.mean(confident_agreements)) if confident_agreements else None
+    )
     max_err = float(np.max(all_abs_errors)) if all_abs_errors else 0.0
     mean_err = float(np.mean(all_abs_errors)) if all_abs_errors else 0.0
     mean_cos = float(np.mean(cosine_sims)) if cosine_sims else 1.0
 
-    # Phase 5 Exit Criteria:
-    # 自然言語 Top-1 一致率 >= 99.0%、平均コサイン類似度 >= 0.99、平均絶対誤差 < 0.25
-    passed = agreement_rate >= 0.99 and mean_err < 0.25 and mean_cos >= 0.99
+    # 判定の一致を数えた入力が全て一致し、平均コサイン類似度が 0.99 以上、平均絶対誤差が 0.25 未満で合格とする。
+    # 判定の一致を数えた入力が無い場合は、一致を確かめられないため不合格とする。
+    passed = agreement_rate == 1.0 and mean_err < 0.25 and mean_cos >= 0.99
 
+    if agreement_rate is None:
+        logger.warning(
+            "上位 2 候補の確率の差が %.2f 以上の入力が無く、判定の一致を確かめられません (判定を比べた入力 %d 件)。",
+            PARITY_DECISION_MARGIN,
+            total_decisions,
+        )
+    agreement_text = "-" if agreement_rate is None else f"{agreement_rate * 100.0:.1f}%"
     logger.info(
-        "パリティ検証完了: Top-1 一致率=%.1f%%, コサイン類似度=%.4f, 最大絶対誤差=%.4f, 平均絶対誤差=%.4f, 合否=%s",
-        agreement_rate * 100.0,
+        "パリティ検証完了: Top-1 一致率=%s (判定の一致を数えた入力 %d/%d 件), コサイン類似度=%.4f, 最大絶対誤差=%.4f, 平均絶対誤差=%.4f, 合否=%s",
+        agreement_text,
+        len(confident_agreements),
+        total_decisions,
         mean_cos,
         max_err,
         mean_err,

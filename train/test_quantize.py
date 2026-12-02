@@ -29,7 +29,9 @@ from contract import (
     TOKEN_OPTION_MARKER,
 )
 from export.exporter import export_onnx_model
+from export.parity_gate import QuantizationGateCriteria
 from export.quantize import (
+    PARITY_DECISION_MARGIN,
     QuantizedModel,
     QuantizeResult,
     audit_quantized_bundle,
@@ -928,6 +930,169 @@ def test_verify_quantized_parity_accepts_graph_without_question_type(
     assert max_error == 0.0
     assert feeds
     assert all(sorted(feed) == sorted(input_names) for feed in feeds)
+
+
+class _ScriptedSession:
+    """代表サンプルの推論に、決めたロジットを順に返す ORT のセッションの代役。
+
+    決めたロジットを使い切った後の推論 (合成入力) には、0 のロジットを返す。
+    0 のロジットは、FP32 と INT8 で差が出ず、コサイン類似度の計算からも外れる。
+    """
+
+    def __init__(self, logits: Sequence[Sequence[float]]) -> None:
+        self._logits = [np.array([row], dtype=np.float32) for row in logits]
+
+    def get_inputs(self) -> list[onnx.ValueInfoProto]:
+        """契約 v2 の 4 つの入力を返す。名前だけを使う。"""
+        names = [
+            TENSOR_INPUT_IDS,
+            TENSOR_ATTENTION_MASK,
+            TENSOR_OP_INDICES,
+            TENSOR_QUESTION_TYPE,
+        ]
+        return [onnx.helper.make_empty_tensor_value_info(name) for name in names]
+
+    def run(
+        self, output_names: Sequence[str], input_feed: Mapping[str, np.ndarray]
+    ) -> list[np.ndarray]:
+        """決めたロジットを先頭から返す。使い切った後は 0 のロジットを返す。"""
+        op_indices = input_feed[TENSOR_OP_INDICES]
+        if self._logits:
+            logits = self._logits.pop(0)
+            assert logits.shape == op_indices.shape, "候補数が代表サンプルと違います。"
+            return [logits]
+        return [np.zeros(op_indices.shape, dtype=np.float32)]
+
+
+def _verify_with_scripted_logits(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    tokenizer: PreTrainedTokenizerFast,
+    fp32_logits: Sequence[Sequence[float]],
+    int8_logits: Sequence[Sequence[float]],
+) -> tuple[bool, float | None, float, float]:
+    """代表サンプルごとのロジットを決めて、量子化のパリティ検証を実行する。
+
+    代表サンプルは、ロジットの行数と候補数に合わせて差し替える。
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): 差し替えに使う fixture。
+        tmp_path (Path): トークナイザーを書き出す一時ディレクトリ。
+        tokenizer (PreTrainedTokenizerFast): `[OP]` を語彙に持つトークナイザー。
+        fp32_logits (Sequence[Sequence[float]]): FP32 側の、代表サンプルごとのロジット。
+        int8_logits (Sequence[Sequence[float]]): INT8 側の、代表サンプルごとのロジット。
+
+    Returns:
+        tuple[bool, float | None, float, float]: `verify_quantized_parity` の戻り値。
+    """
+    samples = [
+        (f"質問{index}です。", [f"候補{option}" for option in range(len(row))])
+        for index, row in enumerate(fp32_logits)
+    ]
+    monkeypatch.setattr("export.quantize.REPRESENTATIVE_SAMPLES", samples)
+    sessions = {
+        "fp32.onnx": _ScriptedSession(fp32_logits),
+        "int8.onnx": _ScriptedSession(int8_logits),
+    }
+    monkeypatch.setattr(
+        ort, "InferenceSession", lambda path, *_args, **_kwargs: sessions[path]
+    )
+    tokenizer.save_pretrained(tmp_path)
+    return verify_quantized_parity(
+        fp32_model_path="fp32.onnx",
+        int8_model_path="int8.onnx",
+        tokenizer_path=tmp_path / "tokenizer.json",
+        num_synthetic_samples=2,
+    )
+
+
+CONFIDENT_LOGITS = [3.0, 0.0, 0.0, 0.0]
+"""上位 2 候補の確率の差が約 0.71 の、判定がはっきりしたロジット。"""
+
+CLOSE_CALL_LOGITS = [1.0, 0.98, 0.5, 0.5]
+"""上位 2 候補の確率の差が約 0.006 の、拮抗したロジット。"""
+
+CLOSE_CALL_FLIPPED_LOGITS = [0.98, 1.0, 0.5, 0.5]
+"""`CLOSE_CALL_LOGITS` の上位 2 候補を入れ替えたロジット。コサイン類似度は約 0.9998。"""
+
+
+def test_verify_quantized_parity_ignores_flip_on_close_call(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """拮抗した入力の判定の入れ替わりは、判定の一致に数えないことを検証する。
+
+    上位 2 候補の確率の差が小さい入力は、量子化の誤差が小さくても判定が入れ替わる。
+    判定がはっきりした入力が全て一致していれば、合格になる。
+    """
+    _, tokenizer = lightweight_model_and_tokenizer
+
+    passed, agreement_rate, _, mean_error = _verify_with_scripted_logits(
+        monkeypatch,
+        tmp_path,
+        tokenizer,
+        fp32_logits=[CONFIDENT_LOGITS, CLOSE_CALL_LOGITS],
+        int8_logits=[CONFIDENT_LOGITS, CLOSE_CALL_FLIPPED_LOGITS],
+    )
+
+    assert agreement_rate == 1.0
+    assert mean_error < 0.25
+    assert passed is True
+
+
+def test_verify_quantized_parity_fails_flip_on_confident_decision(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """判定がはっきりした入力が 1 件でも入れ替わると、不合格になることを検証する。
+
+    入れ替わる入力は、上位 2 候補の確率の差が約 0.105 で、判定の一致を数える下限 (0.1) を超える。
+    ほかの入力を一致させ、コサイン類似度と平均絶対誤差は基準を満たすようにする。
+    """
+    _, tokenizer = lightweight_model_and_tokenizer
+    agreeing = [CONFIDENT_LOGITS] * 9
+
+    passed, agreement_rate, _, mean_error = _verify_with_scripted_logits(
+        monkeypatch,
+        tmp_path,
+        tokenizer,
+        fp32_logits=[[1.0, 0.7, 0.0, 0.0], *agreeing],
+        int8_logits=[[0.85, 0.86, 0.0, 0.0], *agreeing],
+    )
+
+    assert agreement_rate == pytest.approx(0.9)
+    assert mean_error < 0.25
+    assert passed is False
+
+
+def test_verify_quantized_parity_fails_without_confident_decision(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """判定の一致を数える入力が無い場合は、一致率を None とし、不合格にすることを検証する。
+
+    全ての入力が拮抗していると、判定の一致を確かめられない。一致した扱いにしない。
+    """
+    _, tokenizer = lightweight_model_and_tokenizer
+
+    passed, agreement_rate, _, _ = _verify_with_scripted_logits(
+        monkeypatch,
+        tmp_path,
+        tokenizer,
+        fp32_logits=[CLOSE_CALL_LOGITS, CLOSE_CALL_LOGITS],
+        int8_logits=[CLOSE_CALL_LOGITS, CLOSE_CALL_LOGITS],
+    )
+
+    assert agreement_rate is None
+    assert passed is False
+
+
+def test_parity_decision_margin_matches_quantization_gate() -> None:
+    """判定の一致を数える下限が、評価一式で量子化を判定する基準と同じであることを検証する。"""
+    assert PARITY_DECISION_MARGIN == QuantizationGateCriteria().decision_margin
 
 
 def test_create_quantized_bundle_generation(

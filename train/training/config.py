@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from contract import MAX_SEQUENCE_LENGTH
+from data.type_sampler import DEFAULT_TYPE_SAMPLING_ALPHA
 from models.backbone import DEFAULT_BACKBONE_MODEL_ID
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ class SFTConfig:
         dataset_names (list[str]): 学習に使用するデータセット名のリスト。
         negative_ratio (float): 合成ネガティブサンプルの混入比率。
         max_samples_per_dataset (int | None): データセットごとの最大取得サンプル数。データバランシングや高速検証に使用。
+        type_sampling_alpha (float): 質問タイプの温度サンプリングの指数 α。型の抽出確率を件数の α 乗に比例させる。0 で型ごとに均等、1 で件数の比のまま。訓練にだけ使い、検証は全件を同じ順で読む。
         batch_size (int): デバイスあたりのミニバッチサイズ。
         gradient_accumulation_steps (int): 勾配累積ステップ数。
         learning_rate_backbone (float): 事前学習済みバックボーン Transformer レイヤーの学習率。
@@ -74,6 +76,7 @@ class SFTConfig:
     )
     negative_ratio: float = 0.15
     max_samples_per_dataset: int | None = 5000
+    type_sampling_alpha: float = DEFAULT_TYPE_SAMPLING_ALPHA
 
     batch_size: int = 16
     gradient_accumulation_steps: int = 2

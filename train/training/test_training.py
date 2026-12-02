@@ -4,17 +4,20 @@
 多面的メトリクス集計、および小規模学習ループの統合動作を検証する。
 """
 
+from collections import Counter
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 import torch
+from accelerate import Accelerator
 from torch import nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Dataset, SequentialSampler
 from transformers import ModernBertConfig, ModernBertModel, PreTrainedTokenizerFast
 
 from data.formatter import format_prompt
 from data.schema import QuestionType, UnifiedSample
+from data.type_sampler import TypeTemperatureSampler
 from models.backbone import DEFAULT_MODERNBERT_MODEL_ID, prepare_backbone_and_tokenizer
 from models.decision_head import FiLMTypedDecisionHead, JevDecisionModel
 from training.config import SFTConfig
@@ -977,3 +980,206 @@ def test_sft_trainer_train_epoch_passes_has_description_to_loss_fn(
     for received in spy.received:
         assert received is not None
         assert received.tolist() == flags.tolist()
+
+
+def test_sft_config_type_sampling_alpha_default_and_roundtrip(tmp_path: Path) -> None:
+    """`type_sampling_alpha` の既定が 0.5 で、YAML、JSON を経由しても保たれることを確かめる。"""
+    assert SFTConfig().type_sampling_alpha == 0.5
+
+    config = SFTConfig(type_sampling_alpha=1.0)
+    yaml_path = config.save_yaml(tmp_path / "config.yaml")
+    assert SFTConfig.from_yaml(yaml_path).type_sampling_alpha == 1.0
+    json_path = config.save_json(tmp_path / "config.json")
+    assert SFTConfig.from_json(json_path).type_sampling_alpha == 1.0
+
+    # キーが無い旧い設定は、既定値で読み込まれる。
+    assert SFTConfig.from_dict({"batch_size": 8}).type_sampling_alpha == 0.5
+
+
+@pytest.mark.parametrize("alpha", [-0.5, float("nan"), float("inf")])
+def test_sft_trainer_rejects_invalid_type_sampling_alpha(
+    tmp_path: Path, alpha: float
+) -> None:
+    """不正な `type_sampling_alpha` は、データを読む前の構築の時点で `ValueError` になることを確かめる。"""
+    config = SFTConfig(type_sampling_alpha=alpha, output_dir=str(tmp_path / "runs"))
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    with pytest.raises(ValueError, match="alpha"):
+        SFTTrainer(
+            config=config,
+            model=model,
+            tokenizer=cast(PreTrainedTokenizerFast, DummyTokenizer()),
+            op_token_id=99,
+        )
+
+
+def _typed_sample(index: int, question_type: QuestionType) -> UnifiedSample:
+    """型ごとの最小のサンプルを作る。"""
+    criteria = {
+        QuestionType.CHOICE: ({"a": "候補 A", "b": "候補 B"}, "a"),
+        QuestionType.SCORE: ({"0": "低い", "1": "高い"}, "0"),
+        QuestionType.NOUL: ({"true": "真", "false": "偽"}, "true"),
+    }[question_type]
+    return UnifiedSample(
+        dataset_name="fake",
+        sample_id=f"{question_type.value}_{index}",
+        question_type=question_type,
+        state="入力文。",
+        instructions="判定せよ。",
+        criteria=criteria[0],
+        target=criteria[1],
+    )
+
+
+class _FakeNegativeInjector:
+    """注入した合成負例 (Choice) を末尾に足す、テスト用の注入器。"""
+
+    def inject(self, samples: list[UnifiedSample], split: str) -> list[UnifiedSample]:
+        return [*samples, _typed_sample(900, QuestionType.CHOICE)]
+
+
+class _FakeBuilder:
+    """型の偏ったサンプルを返す、テスト用のデータセット構築器。"""
+
+    def __init__(self, seed: int, negative_ratio: float) -> None:
+        self.negative_injector = _FakeNegativeInjector()
+
+    def stream_samples(
+        self,
+        dataset_names: list[str] | None,
+        split: str,
+        max_samples_per_dataset: int | None,
+    ) -> list[UnifiedSample]:
+        counts = {
+            QuestionType.CHOICE: 40,
+            QuestionType.SCORE: 9,
+            QuestionType.NOUL: 16,
+        }
+        samples: list[UnifiedSample] = []
+        for question_type, count in counts.items():
+            samples.extend(_typed_sample(i, question_type) for i in range(count))
+        return samples
+
+
+def _build_trainer_with_fake_builder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alpha: float
+) -> SFTTrainer:
+    """データセット構築器を差し替えた `SFTTrainer` を作る。"""
+    monkeypatch.setattr("training.trainer.UnifiedDatasetBuilder", _FakeBuilder)
+    config = SFTConfig(
+        type_sampling_alpha=alpha,
+        batch_size=4,
+        seed=13,
+        output_dir=str(tmp_path / "runs"),
+    )
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    return SFTTrainer(
+        config=config,
+        model=model,
+        tokenizer=cast(PreTrainedTokenizerFast, DummyTokenizer()),
+        op_token_id=99,
+    )
+
+
+@pytest.mark.parametrize("alpha", [0.0, 0.5, 1.0])
+def test_sft_trainer_prepare_data_uses_type_temperature_sampler_for_train(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alpha: float
+) -> None:
+    """訓練 `DataLoader` が温度サンプラーを使い、設定の α とシードが届くことを確かめる。"""
+    trainer = _build_trainer_with_fake_builder(tmp_path, monkeypatch, alpha=alpha)
+    train_loader, _, _ = trainer.prepare_data()
+
+    sampler = train_loader.sampler
+    assert isinstance(sampler, TypeTemperatureSampler)
+    assert sampler.alpha == alpha
+    assert sampler.seed == 13
+    assert trainer.train_sampler is sampler
+    # 1 エポックの件数は、合成負例を含む全件数 (40 + 9 + 16 + 1) のまま。
+    assert len(sampler) == 66
+    assert len(train_loader) == 17
+
+
+def test_sft_trainer_prepare_data_counts_synthetic_negatives_as_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """合成負例が Choice の件数に数えられ、割当が手計算と一致することを確かめる。"""
+    trainer = _build_trainer_with_fake_builder(tmp_path, monkeypatch, alpha=0.5)
+    train_loader, _, train_dataset = trainer.prepare_data()
+    sampler = cast(TypeTemperatureSampler, train_loader.sampler)
+
+    # 件数は Choice 41 (負例を含む)、Noul 16、Score 9。重みは √ で 6.403 : 4 : 3。
+    # 総数 66 に対する理想値は 30.5、19.1、14.4 で、床の 30、19、14 に端数 3 件が付く。
+    # 小数部は Choice 0.5、Noul 0.1、Score 0.4 のため、Choice、Score、Noul の順に付く。
+    drawn = Counter(train_dataset.samples[i].question_type.value for i in sampler)
+    assert dict(drawn) == {"choice": 31, "noul": 20, "score": 15}
+
+
+def test_sft_trainer_prepare_data_keeps_validation_sequential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """検証 `DataLoader` が、全件を同じ順で読む逐次サンプラーのままであることを確かめる。"""
+    trainer = _build_trainer_with_fake_builder(tmp_path, monkeypatch, alpha=0.5)
+    _, val_loader, _ = trainer.prepare_data()
+    assert isinstance(val_loader.sampler, SequentialSampler)
+
+
+def test_sft_trainer_train_epoch_updates_sampler_epoch(tmp_path: Path) -> None:
+    """`train_epoch` がサンプラーのエポックを更新することを確かめる。
+
+    エポック番号は 1 始まりで、Accelerate が反復回数 (0 始まり) で上書きする値にそろえるため、
+    1 を引いて渡す。
+    """
+    config = SFTConfig(batch_size=2, output_dir=str(tmp_path / "runs"))
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    tokenizer = cast(PreTrainedTokenizerFast, DummyTokenizer())
+    trainer = SFTTrainer(
+        config=config, model=model, tokenizer=tokenizer, op_token_id=99
+    )
+    sampler = TypeTemperatureSampler(["choice", "noul"], alpha=0.5, seed=0)
+    trainer.train_sampler = sampler
+
+    dataset = SFTDataset(samples=[], tokenizer=tokenizer, op_token_id=99)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.0)
+    trainer.train_epoch(
+        epoch=3,
+        model=model,
+        train_loader=cast(DataLoader[dict[str, Any]], []),
+        train_dataset=dataset,
+        optimizer=optimizer,
+        lr_scheduler=None,
+    )
+    assert sampler.epoch == 2
+
+
+def test_accelerate_prepare_drives_type_sampler_epoch_from_iteration_count() -> None:
+    """`accelerator.prepare` 後の `DataLoader` が、反復ごとにサンプラーのエポックを 0 から進めることを確かめる。
+
+    `train_epoch` が 1 始まりのエポック番号から 1 を引いて渡す根拠である。
+    """
+    types = ["choice"] * 12 + ["noul"] * 4 + ["score"] * 3
+    sampler = TypeTemperatureSampler(types, alpha=0.5, seed=21)
+    dataset = cast(Dataset[int], list(range(len(types))))
+    loader: DataLoader[int] = DataLoader(dataset, sampler=sampler, batch_size=4)
+    prepared = Accelerator().prepare(loader)
+
+    def flatten(source: Any) -> list[int]:
+        return [int(i) for batch in source for i in batch]
+
+    def order_at(epoch: int) -> list[int]:
+        fresh = TypeTemperatureSampler(types, alpha=0.5, seed=21)
+        fresh.set_epoch(epoch)
+        return list(fresh)
+
+    first = flatten(prepared)
+    second = flatten(prepared)
+    assert first == order_at(0)
+    assert second == order_at(1)
+    assert first != second

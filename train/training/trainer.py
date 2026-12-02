@@ -35,6 +35,7 @@ from data.builders import UnifiedDatasetBuilder
 from data.dataset import JevDataset, pad_jev_collate_fn
 from data.formatter import format_prompt, tokenize_sample
 from data.schema import QuestionType, UnifiedSample
+from data.type_sampler import TypeTemperatureSampler, validate_type_sampling_alpha
 from models.backbone import prepare_backbone_and_tokenizer, save_tokenizer_for_runtime
 from models.decision_head import FILM_PARAMETER_NAME, JevDecisionModel
 from models.long_context import apply_yarn_to_modernbert
@@ -305,6 +306,7 @@ class SFTTrainer:
             op_token_id (int | None): [OP] トークン ID。
             accelerator (Accelerator | None): Accelerate インスタンス。
         """
+        validate_type_sampling_alpha(config.type_sampling_alpha)
         self.config = config
         self.accelerator = accelerator or Accelerator(
             mixed_precision=config.mixed_precision,
@@ -374,6 +376,9 @@ class SFTTrainer:
         )
         self.metrics_tracker = MetricsTracker()
 
+        # `prepare_data` が訓練 DataLoader 用に作る。差し替えたデータでは None のままである。
+        self.train_sampler: TypeTemperatureSampler | None = None
+
         self.best_metric = -1.0
         self.metrics_history: list[dict[str, Any]] = []
         self.val_samples: list[UnifiedSample] = []
@@ -437,10 +442,16 @@ class SFTTrainer:
             base_seed=self.config.seed,
         )
 
+        # 型の抽出確率を件数の α 乗に比例させる。合成負例は Choice の件数に入る。
+        self.train_sampler = TypeTemperatureSampler(
+            [sample.question_type.value for sample in train_samples],
+            alpha=self.config.type_sampling_alpha,
+            seed=self.config.seed,
+        )
         train_loader: DataLoader[dict[str, Any]] = DataLoader(
             train_dataset,
             batch_size=self.config.batch_size,
-            shuffle=True,
+            sampler=self.train_sampler,
             collate_fn=lambda b: sft_collate_fn(b, pad_token_id=pad_id),
         )
 
@@ -472,6 +483,7 @@ class SFTTrainer:
 
         内部ロジック:
         1. train_dataset.set_epoch(epoch) を呼び出し、候補シャッフルシードを更新する。
+           型のサンプラーがあれば、抽出順も更新する。
         2. 各バッチでフォワード計算、op_mask によるマスク付き損失計算を実施する。
         3. 勾配蓄積と clip_grad_norm_ を経てオプティマイザを更新する。
 
@@ -489,6 +501,10 @@ class SFTTrainer:
         """
         # エポック連動動的シャッフルを更新 (位置バイアス排除)
         train_dataset.set_epoch(epoch)
+        # Accelerate の prepare 後の DataLoader は、反復の開始時に、自身の反復回数 (0 始まり) で、
+        # サンプラーのエポックを上書きする。どの経路でも同じ順序になるよう、1 を引いて渡す。
+        if self.train_sampler is not None:
+            self.train_sampler.set_epoch(epoch - 1)
 
         model.train()
         self.metrics_tracker.reset()

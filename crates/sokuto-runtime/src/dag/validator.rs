@@ -39,7 +39,7 @@ pub enum DagValidationError {
     CycleDetected(String),
 
     /// ノード種別に対する必須プロパティの欠落。
-    #[error("ノード '{node_id}' ({node_type:?}) の定義が不正です: {reason}。")]
+    #[error("ノード '{node_id}' ({node_type:?}) の定義が不正です: {reason}")]
     InvalidNodeSpec {
         /// 不正なノード ID。
         node_id: String,
@@ -54,7 +54,7 @@ pub enum DagValidationError {
     UnreachableNodes(Vec<String>),
 
     /// 条件式のフィールド名・参照先・演算子と値の型が不正。
-    #[error("ノード '{node_id}' の条件式 (field='{field}') が不正です: {reason}。")]
+    #[error("ノード '{node_id}' の条件式 (field='{field}') が不正です: {reason}")]
     InvalidCondition {
         /// 条件式を持つノード ID。
         node_id: String,
@@ -65,7 +65,7 @@ pub enum DagValidationError {
     },
 
     /// プロンプト補間変数 `{node_id.prop}` の参照先またはプロパティ名が不正。
-    #[error("ノード '{node_id}' のプロンプト補間変数 '{{{placeholder}}}' が不正です: {reason}。")]
+    #[error("ノード '{node_id}' のプロンプト補間変数 '{{{placeholder}}}' が不正です: {reason}")]
     InvalidInterpolation {
         /// 補間変数を含むノード ID。
         node_id: String,

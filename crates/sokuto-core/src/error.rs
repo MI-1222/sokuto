@@ -112,7 +112,7 @@ pub enum CoreError {
 
     /// 確率分布の計算やエントロピー算出における数値計算エラー。
     #[error(
-        "{prefix}数値計算エラーが発生しました: {message}。",
+        "{prefix}数値計算エラーが発生しました: {message}",
         prefix = question_prefix(question_id)
     )]
     MathError {
@@ -123,21 +123,21 @@ pub enum CoreError {
     },
 
     /// シリアライズまたはデシリアライズ失敗エラー。
-    #[error("シリアライズ/デシリアライズに失敗しました: {message}。")]
+    #[error("シリアライズ/デシリアライズに失敗しました: {message}")]
     SerializationError {
         /// エラー詳細メッセージ。
         message: String,
     },
 
     /// 確信度ゲーティング設定のバリデーションエラー。
-    #[error("ゲーティング設定が不正です: {message}。")]
+    #[error("ゲーティング設定が不正です: {message}")]
     InvalidGatingConfig {
         /// エラー詳細メッセージ。
         message: String,
     },
 
     /// キャリブレーション設定のバリデーションエラー。
-    #[error("キャリブレーション設定が不正です: {message}。")]
+    #[error("キャリブレーション設定が不正です: {message}")]
     InvalidCalibrationConfig {
         /// エラー詳細メッセージ。
         message: String,
@@ -263,7 +263,7 @@ mod tests {
         };
         assert_eq!(
             err.to_string(),
-            "質問 'category': 数値計算エラーが発生しました: ロジット長が不正です。。"
+            "質問 'category': 数値計算エラーが発生しました: ロジット長が不正です。"
         );
 
         // with_question_id を複数回適用してもプレフィックスが重複せず、question_id のみが更新されること。
@@ -280,7 +280,7 @@ mod tests {
         }
         assert_eq!(
             updated.to_string(),
-            "質問 'urgency': 数値計算エラーが発生しました: ロジット長が不正です。。"
+            "質問 'urgency': 数値計算エラーが発生しました: ロジット長が不正です。"
         );
     }
 

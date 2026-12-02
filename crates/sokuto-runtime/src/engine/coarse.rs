@@ -645,7 +645,7 @@ pub fn filter_top_candidates(
         let scores = scorer.score_candidates_iter(query, &mut unpinned_iter)?;
         if scores.len() != candidate_entries.len() {
             return Err(RuntimeError::InvalidTensorData(format!(
-                "CoarseScorer の返却スコア数不一致: 期待値={}, 実際={}",
+                "CoarseScorer の返却スコア数不一致: 期待値={}, 実際={}。",
                 candidate_entries.len(),
                 scores.len()
             )));

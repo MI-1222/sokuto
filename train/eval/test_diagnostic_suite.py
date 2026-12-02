@@ -1532,18 +1532,29 @@ def run_with_model_dir(
 ) -> tuple[list[object], dict[str, Any]]:
     """サーバーと評価を代わりの関数にして `run --model-dir` を実行する。
 
-    サーバーの起動に渡った設定の並びと、`suite.json` の内容を返す。
+    サーバーの起動に渡った基準時刻の設定の並びと、`suite.json` の内容を返す。
+    """
+    calls, manifest = run_with_fake_server(tmp_path, monkeypatch, extra)
+    return [call.get("settings") for call in calls], manifest
+
+
+def run_with_fake_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: Sequence[str]
+) -> tuple[list[dict[str, object]], dict[str, Any]]:
+    """サーバーと評価を代わりの関数にして `run --model-dir` を実行する。
+
+    サーバーの起動に名前付きで渡った引数の並びと、`suite.json` の内容を返す。
     """
     model_dir = tmp_path / "model"
     model_dir.mkdir()
     (model_dir / "model.onnx").write_bytes(b"onnx")
     sokuto_bin = tmp_path / "sokuto"
     sokuto_bin.write_text("", encoding="utf-8")
-    passed: list[object] = []
+    passed: list[dict[str, object]] = []
 
     @contextlib.contextmanager
     def fake_server(*args: object, **kwargs: object) -> Iterator[str]:
-        passed.append(kwargs.get("settings"))
+        passed.append(dict(kwargs))
         yield "http://127.0.0.1:18077"
 
     monkeypatch.setattr(diagnostic_suite, "managed_server", fake_server)
@@ -1715,6 +1726,166 @@ def test_managed_server_passes_settings_to_process(
         REFERENCE_TIME,
         "--no-attach-reference-time",
     ]
+
+
+# --- 旧構成 (契約 v1) のモデルの互換フラグ ---
+
+ALLOW_V1_ENV = "SOKUTO_ALLOW_CONTRACT_V1"
+
+
+@pytest.mark.parametrize(
+    ("extra", "environ", "expected"),
+    [
+        ([], {}, False),
+        (["--allow-contract-v1"], {}, True),
+        ([], {ALLOW_V1_ENV: "1"}, True),
+        ([], {ALLOW_V1_ENV: "TRUE"}, True),
+        ([], {ALLOW_V1_ENV: "0"}, False),
+        ([], {ALLOW_V1_ENV: "maybe"}, False),
+        (["--allow-contract-v1"], {ALLOW_V1_ENV: "0"}, True),
+    ],
+    ids=["default", "flag", "env_1", "env_true", "env_0", "env_other", "flag_over_env"],
+)
+def test_main_run_passes_and_records_allow_contract_v1(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extra: list[str],
+    environ: dict[str, str],
+    expected: bool,
+) -> None:
+    """互換フラグの設定をサーバーの起動に渡し、同じ値と起動コマンドを `suite.json` に記録することを確かめる。
+
+    起動するサーバーは環境変数を引き継ぐため、引数が無くても環境変数が真なら有効として扱う。
+    """
+    clear_reference_time_env(monkeypatch)
+    monkeypatch.delenv(ALLOW_V1_ENV, raising=False)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+
+    calls, manifest = run_with_fake_server(tmp_path, monkeypatch, extra)
+
+    assert [call.get("allow_contract_v1") for call in calls] == [expected]
+    assert manifest["allow_contract_v1"] is expected
+    assert manifest["server_command"] == server_command(
+        tmp_path / "sokuto",
+        tmp_path / "model",
+        18080,
+        ReferenceTimeSettings(),
+        allow_contract_v1=expected,
+    )
+    assert ("--allow-contract-v1" in manifest["server_command"]) is expected
+
+
+def test_main_run_with_base_url_records_unknown_allow_contract_v1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """起動済みのサーバーの設定は分からないため、環境変数があっても記録を None にすることを確かめる。"""
+    monkeypatch.setenv(ALLOW_V1_ENV, "1")
+    monkeypatch.setattr(
+        diagnostic_suite,
+        "make_step_runner",
+        lambda base_url, timeout_sec: lambda step, out: None,
+    )
+    output_dir = tmp_path / "out"
+    main(
+        [
+            "run",
+            "--base-url",
+            "http://127.0.0.1:1",
+            "--output-dir",
+            str(output_dir),
+            "--steps",
+            "noul_question",
+        ]
+    )
+    manifest = json.loads((output_dir / "suite.json").read_text(encoding="utf-8"))
+    assert manifest["allow_contract_v1"] is None
+
+
+def test_main_run_rejects_allow_contract_v1_with_base_url(tmp_path: Path) -> None:
+    """起動済みのサーバーには互換フラグを渡せないため、何も書かずに終了することを確かめる。"""
+    output_dir = tmp_path / "out"
+    with pytest.raises(SystemExit) as error:
+        main(
+            [
+                "run",
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--output-dir",
+                str(output_dir),
+                "--steps",
+                "noul_question",
+                "--allow-contract-v1",
+            ]
+        )
+    assert "--model-dir" in str(error.value.code)
+    assert "--allow-contract-v1" in str(error.value.code)
+    assert not output_dir.exists()
+
+
+@pytest.mark.parametrize(
+    ("settings", "allow_contract_v1", "extra"),
+    [
+        (None, True, ["--allow-contract-v1"]),
+        (
+            ReferenceTimeSettings(REFERENCE_TIME, False),
+            True,
+            [
+                "--reference-time",
+                REFERENCE_TIME,
+                "--no-attach-reference-time",
+                "--allow-contract-v1",
+            ],
+        ),
+        (
+            ReferenceTimeSettings(REFERENCE_TIME),
+            False,
+            ["--reference-time", REFERENCE_TIME],
+        ),
+    ],
+    ids=["flag_only", "with_reference_time", "without_flag"],
+)
+def test_server_command_allow_contract_v1(
+    settings: ReferenceTimeSettings | None,
+    allow_contract_v1: bool,
+    extra: list[str],
+) -> None:
+    """互換フラグを指定した場合だけ、起動コマンドの末尾に足すことを確かめる。"""
+    base = server_command(Path("bin/sokuto"), Path("models/x"), 18081)
+    assert server_command(
+        Path("bin/sokuto"),
+        Path("models/x"),
+        18081,
+        settings,
+        allow_contract_v1=allow_contract_v1,
+    ) == [*base, *extra]
+
+
+def test_managed_server_passes_allow_contract_v1_to_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """互換フラグを付けて、サーバーのプロセスを起動することを確かめる。"""
+    fake_bin = write_fake_server(tmp_path / "fake-sokuto", "sleep 30")
+    commands: list[list[str]] = []
+    original_popen = diagnostic_suite.subprocess.Popen
+
+    def recording_popen(command: list[str], **kwargs: Any) -> subprocess.Popen[Any]:
+        commands.append(command)
+        return original_popen(command, **kwargs)
+
+    monkeypatch.setattr(diagnostic_suite, "_responds", lambda base_url: False)
+    monkeypatch.setattr(diagnostic_suite, "_is_ready", lambda base_url: True)
+    monkeypatch.setattr(diagnostic_suite.subprocess, "Popen", recording_popen)
+    with diagnostic_suite.managed_server(
+        fake_bin,
+        Path("model"),
+        18099,
+        tmp_path / "server.log",
+        allow_contract_v1=True,
+    ):
+        pass
+    (command,) = commands
+    assert command[-1] == "--allow-contract-v1"
 
 
 # --- 受け皿の意図の指定 ---

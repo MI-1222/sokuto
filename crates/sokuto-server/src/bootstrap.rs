@@ -45,6 +45,41 @@ pub const DEFAULT_STATE_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// State キャッシュ TTL 秒数の既定値。
 pub const DEFAULT_STATE_CACHE_TTL_SECS: u64 = 600;
 
+/// `sokuto-server` の実行ファイルで、`RUST_LOG` が無い場合に使うログのフィルタ。
+///
+/// # Notes
+/// モデルの読み込みで出る警告 (互換フラグで旧構成のモデルを読み込んだ場合など) は
+/// `sokuto_runtime` と `sokuto_core` から出るため、両方を含める。
+pub const DEFAULT_SERVER_LOG_FILTER: &str =
+    "sokuto_server=info,sokuto_runtime=info,sokuto_core=info,tower_http=info";
+
+/// 処理を止めたエラーを、利用者向けの説明 (`Display`) で書き出す。
+///
+/// # Overview
+/// `main` がエラーを返すと、Rust は型の名前 (`Debug`) で表示し、エラー型の説明文が見えない。
+/// 実行ファイルの `main` はこの関数でエラーを書き出し、失敗の終了コードを返す。
+///
+/// # Arguments
+/// - `writer`: 書き出し先。通常は標準エラー出力。
+/// - `error`: 書き出すエラー。
+///
+/// # Errors
+/// - 書き出しに失敗した場合は、その `std::io::Error` を返す。
+///
+/// # Examples
+/// ```
+/// let mut buffer = Vec::new();
+/// let error = std::io::Error::other("モデルを読み込めません。");
+/// sokuto_server::bootstrap::write_fatal_error(&mut buffer, &error).unwrap();
+/// assert_eq!(String::from_utf8(buffer).unwrap(), "エラー: モデルを読み込めません。\n");
+/// ```
+pub fn write_fatal_error(
+    writer: &mut impl std::io::Write,
+    error: &dyn std::error::Error,
+) -> std::io::Result<()> {
+    writeln!(writer, "エラー: {error}")
+}
+
 /// 起動設定の構築およびサーバー起動で発生するエラー型。
 #[derive(Debug, thiserror::Error)]
 pub enum BootstrapError {

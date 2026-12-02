@@ -972,6 +972,8 @@ def test_create_quantized_bundle_generation(
     assert result.parity_passed is True
     assert result.audit_violations == []
     assert result.audit_passed is True
+    assert result.rejected is False
+    assert not (out_bundle_dir / "model.onnx.rejected").exists()
 
     assert (out_bundle_dir / "model.onnx").exists()
     assert (out_bundle_dir / "tokenizer.json").exists()
@@ -1019,6 +1021,7 @@ def test_create_quantized_bundle_generation(
     assert res["quantized_nodes"] == result.quantized_nodes
     assert res["audit_passed"] is True
     assert res["audit_violations"] == []
+    assert res["rejected"] is False
 
 
 def _randomize_film(model: JevDecisionModel) -> None:
@@ -1231,9 +1234,16 @@ def test_create_quantized_bundle_reports_checkpoint_of_another_model(
         for line in result.audit_violations
     )
     assert any(line.startswith("int8:") for line in result.audit_violations)
-    assert (out_dir / "model.onnx").exists()
+    assert not (out_dir / "model.onnx").exists()
+    assert (out_dir / "model.onnx.rejected").is_file()
+    assert result.rejected is True
+    assert result.output_model_path == (out_dir / "model.onnx.rejected").resolve()
     metadata = json.loads((out_dir / "quantize_metadata.json").read_text("utf-8"))
     assert metadata["quantize_result"]["audit_passed"] is False
+    assert metadata["quantize_result"]["rejected"] is True
+    assert metadata["quantize_result"]["output_model_path"] == str(
+        out_dir.resolve() / "model.onnx.rejected"
+    )
     assert metadata["quantize_result"]["audit_violations"] == result.audit_violations
 
 
@@ -1439,6 +1449,7 @@ def test_main_exits_with_code_2_when_audit_fails(
 
     assert exit_info.value.code == 2
     assert json.loads(capsys.readouterr().out)["audit_passed"] is False
+    assert not (tmp_path / "out" / "model.onnx").exists()
 
 
 def test_main_exits_with_code_1_when_checkpoint_is_missing(
@@ -1481,3 +1492,98 @@ def test_main_exits_with_code_2_when_only_parity_fails(
         main(["--checkpoint", str(tmp_path)])
 
     assert exit_info.value.code == 2
+
+
+def test_create_quantized_bundle_rejects_model_when_parity_fails(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """パリティ検証に不合格の場合に、`model.onnx` を出力先に残さないことを検証する。
+
+    配布の手順が `model.onnx` の存在だけで成果物を採用しても、不合格のモデルを同梱しないため。
+    """
+    model, tokenizer = lightweight_model_and_tokenizer
+    _randomize_film(model)
+    src_dir = tmp_path / "src"
+    _export_source_bundle(model, tokenizer, src_dir)
+    checkpoint_dir = _save_checkpoint(model.state_dict(), tmp_path / "ckpt")
+    monkeypatch.setattr(
+        "export.quantize.verify_quantized_parity", lambda **_: (False, 0.5, 1.0, 0.5)
+    )
+    out_dir = tmp_path / "out"
+
+    result = create_quantized_bundle(
+        source_model_dir=src_dir,
+        output_bundle_dir=out_dir,
+        checkpoint_dir=checkpoint_dir,
+        verify=True,
+    )
+
+    assert result.parity_passed is False
+    assert result.audit_passed is True
+    assert result.rejected is True
+    assert not (out_dir / "model.onnx").exists()
+    assert (out_dir / "model.onnx.rejected").is_file()
+    metadata = json.loads((out_dir / "quantize_metadata.json").read_text("utf-8"))
+    assert metadata["quantize_result"]["rejected"] is True
+
+
+def test_create_quantized_bundle_rejects_model_when_audit_raises(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """監査が例外で落ちた場合も、`model.onnx` を出力先に残さず、例外を送出することを検証する。"""
+    model, tokenizer = lightweight_model_and_tokenizer
+    _randomize_film(model)
+    src_dir = tmp_path / "src"
+    _export_source_bundle(model, tokenizer, src_dir)
+    checkpoint_dir = _save_checkpoint(model.state_dict(), tmp_path / "ckpt")
+
+    def _raise(*_: object) -> list[str]:
+        raise ValueError("グラフをたどれません。")
+
+    monkeypatch.setattr("export.quantize.audit_quantized_bundle", _raise)
+    out_dir = tmp_path / "out"
+
+    with pytest.raises(ValueError, match="グラフをたどれません"):
+        create_quantized_bundle(
+            source_model_dir=src_dir,
+            output_bundle_dir=out_dir,
+            checkpoint_dir=checkpoint_dir,
+            verify=False,
+        )
+
+    assert not (out_dir / "model.onnx").exists()
+    assert (out_dir / "model.onnx.rejected").is_file()
+
+
+def test_create_quantized_bundle_rejects_model_when_parity_raises(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """パリティ検証が例外で落ちた場合も、`model.onnx` を出力先に残さないことを検証する。"""
+    model, tokenizer = lightweight_model_and_tokenizer
+    _randomize_film(model)
+    src_dir = tmp_path / "src"
+    _export_source_bundle(model, tokenizer, src_dir)
+    checkpoint_dir = _save_checkpoint(model.state_dict(), tmp_path / "ckpt")
+
+    def _raise(**_: object) -> tuple[bool, float, float, float]:
+        raise RuntimeError("推論に失敗しました。")
+
+    monkeypatch.setattr("export.quantize.verify_quantized_parity", _raise)
+    out_dir = tmp_path / "out"
+
+    with pytest.raises(RuntimeError, match="推論に失敗しました"):
+        create_quantized_bundle(
+            source_model_dir=src_dir,
+            output_bundle_dir=out_dir,
+            checkpoint_dir=checkpoint_dir,
+            verify=True,
+        )
+
+    assert not (out_dir / "model.onnx").exists()
+    assert (out_dir / "model.onnx.rejected").is_file()

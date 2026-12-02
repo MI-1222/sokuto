@@ -59,6 +59,9 @@ SHAPE_ONLY_OP_TYPES: tuple[str, ...] = ("Shape", "Size")
 CHECKPOINT_FILE_NAME: str = "model.pt"
 """チェックポイントのディレクトリに置く、重みのファイル名。"""
 
+REJECTED_MODEL_SUFFIX: str = ".rejected"
+"""検証に不合格のモデルの、改名後のファイル名に足す接尾辞。`model.onnx.rejected` になる。"""
+
 HEAD_HIDDEN_SIZE_KEY: str = "sab.q_proj.weight"
 """ヘッドの隠れ層の次元 (行数) を示す重みの名前。接頭辞は含まない。"""
 
@@ -90,6 +93,7 @@ class QuantizeResult:
     Attributes:
         input_model_path (Path): 入力 FP32 ONNX ファイルパス。
         output_model_path (Path): 出力 INT8 ONNX ファイルパス。
+            不合格の場合は、改名後のパス (`model.onnx.rejected`)。
         bundle_dir (Path): 成果物バンドル格納ディレクトリ。
         original_size_bytes (int): 量子化前のファイルサイズ (バイト)。
         quantized_size_bytes (int): 量子化後のファイルサイズ (バイト)。
@@ -123,6 +127,11 @@ class QuantizeResult:
         """グラフの監査に違反が無かったかどうか。"""
         return not self.audit_violations
 
+    @property
+    def rejected(self) -> bool:
+        """パリティ検証かグラフの監査に不合格で、モデルを改名して退避したかどうか。"""
+        return not self.parity_passed or not self.audit_passed
+
     def to_dict(self) -> dict[str, Any]:
         """辞書形式に変換する。
 
@@ -144,6 +153,7 @@ class QuantizeResult:
             "quantized_nodes": self.quantized_nodes,
             "audit_passed": self.audit_passed,
             "audit_violations": self.audit_violations,
+            "rejected": self.rejected,
         }
 
 
@@ -759,6 +769,28 @@ def audit_quantized_bundle(
     return violations
 
 
+def reject_model(model_path: Path) -> Path:
+    """検証に不合格のモデルを、同じディレクトリで `<名前>.rejected` に改名して退避する。
+
+    配布の手順は `model.onnx` の存在だけで成果物を採用しうるため、
+    不合格のモデルを、その名前では残さない。改名後の名前に同名のファイルがあれば置き換える。
+
+    Args:
+        model_path (Path): 退避するモデルのパス。
+
+    Returns:
+        Path: 改名後のパス。
+    """
+    rejected_path = model_path.with_name(model_path.name + REJECTED_MODEL_SUFFIX)
+    model_path.replace(rejected_path)
+    logger.warning(
+        "検証に不合格のため、モデルを退避しました: %s -> %s",
+        model_path.name,
+        rejected_path.name,
+    )
+    return rejected_path
+
+
 def create_quantized_bundle(
     source_model_dir: Path | str,
     output_bundle_dir: Path | str,
@@ -769,7 +801,8 @@ def create_quantized_bundle(
     """量子化モデルおよび関連設定ファイル群を統合した成果物バンドルを生成する。
 
     量子化の後に、チェックポイントの決定ヘッドを基準にして、量子化の前後のグラフを監査する。
-    監査に違反があっても成果物は残し、結果の `audit_violations` に記録する。
+    パリティ検証か監査に不合格の場合は、`model.onnx` を `model.onnx.rejected` に改名して退避する。
+    結果の `audit_violations` と、メタデータは残す。検証が例外で落ちた場合も、改名してから送出する。
 
     Args:
         source_model_dir (Path | str): 元モデルファイル群が存在するディレクトリ。
@@ -832,18 +865,22 @@ def create_quantized_bundle(
         write_bundle_calibration(src_calib, out_model, out_dir / "calibration.json")
         logger.info("量子化後のモデルの情報を calibration.json に記録しました。")
 
-    # 3. パリティ検証
-    if verify:
-        passed, agreement, max_err, mean_err = verify_quantized_parity(
-            fp32_model_path=src_model,
-            int8_model_path=out_model,
-            tokenizer_path=src_dir / "tokenizer.json",
-        )
-    else:
-        passed, agreement, max_err, mean_err = True, 1.0, 0.0, 0.0
-
-    # 4. グラフの監査
-    audit_violations = audit_quantized_bundle(src_model, out_model, head, quantized)
+    # 3. パリティ検証と、4. グラフの監査。例外で落ちた場合も、不合格のモデルを残さない。
+    try:
+        if verify:
+            passed, agreement, max_err, mean_err = verify_quantized_parity(
+                fp32_model_path=src_model,
+                int8_model_path=out_model,
+                tokenizer_path=src_dir / "tokenizer.json",
+            )
+        else:
+            passed, agreement, max_err, mean_err = True, 1.0, 0.0, 0.0
+        audit_violations = audit_quantized_bundle(src_model, out_model, head, quantized)
+    except Exception:
+        reject_model(out_model)
+        raise
+    if not passed or audit_violations:
+        out_model = reject_model(out_model)
 
     result = QuantizeResult(
         input_model_path=src_model,

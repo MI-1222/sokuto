@@ -6,9 +6,16 @@
 
 import tempfile
 from pathlib import Path
+from typing import cast
 
+import torch
+
+from contract import TOKEN_OPTION_MARKER
+from data.schema import QuestionType, UnifiedSample
 from eval.verify_phase8_criteria import (
+    build_evaluation_dual_models,
     run_all_phase8_criteria,
+    run_niah_model_inference,
     verify_latency_reduction,
     verify_memory_and_cache,
     verify_niah_accuracy,
@@ -108,7 +115,6 @@ def test_verify_niah_accuracy_real() -> None:
 def test_verify_niah_accuracy_checkpoint_asserts_on_failure() -> None:
     """本番チェックポイント指定時に精度未達であれば正当に AssertionError が発生することを検証する。"""
     import pytest
-    import torch
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_ckpt = Path(tmp_dir)
@@ -124,6 +130,47 @@ def test_verify_niah_accuracy_checkpoint_asserts_on_failure() -> None:
                 simulated=False,
                 checkpoint_dir=tmp_ckpt,
             )
+
+
+def test_niah_inference_passes_each_sample_question_type() -> None:
+    """NIAH の推論が、サンプルごとの質問の型を質問評価エンジンに渡すことを検証する。"""
+    state_encoder, query_evaluator, _, tokenizer = build_evaluation_dual_models()
+    op_token_id = cast(int, tokenizer.convert_tokens_to_ids(TOKEN_OPTION_MARKER))
+    question_types = [QuestionType.NOUL, QuestionType.CHOICE]
+    samples = [
+        UnifiedSample(
+            dataset_name="type_check",
+            sample_id=question_type.value,
+            question_type=question_type,
+            state="社内規程の本文。",
+            instructions="規定に該当するか判定すること。",
+            criteria={"true": "該当する", "false": "該当しない"},
+            target="true",
+        )
+        for question_type in question_types
+    ]
+    received: list[object] = []
+
+    def record_question_type(
+        module: torch.nn.Module, args: tuple[object, ...], kwargs: dict[str, object]
+    ) -> None:
+        received.append(kwargs["question_type"])
+
+    handle = query_evaluator.register_forward_pre_hook(
+        record_question_type, with_kwargs=True
+    )
+    try:
+        run_niah_model_inference(
+            samples=samples,
+            state_encoder=state_encoder,
+            query_evaluator=query_evaluator,
+            tokenizer=tokenizer,
+            op_token_id=op_token_id,
+        )
+    finally:
+        handle.remove()
+
+    assert received == question_types
 
 
 def test_verify_memory_and_cache() -> None:

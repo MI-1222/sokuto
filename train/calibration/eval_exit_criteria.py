@@ -1,6 +1,6 @@
 """Phase 4 Exit Criteria 一括自動評価スクリプト。
 
-SFT / RLCD で訓練された最新の JevDecisionModel (SAB + CORAL + ASL) を読み込み、
+SFT / RLCD で訓練された最新の JevDecisionModel を読み込み、
 検証データセット (10,010 件) 全体に対して Exit Criteria の 7 項目を一括評価・判定する。
 """
 

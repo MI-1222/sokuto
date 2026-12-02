@@ -170,6 +170,7 @@ mod tests {
                 intra_threads: None,
                 inter_threads: None,
                 no_mem_arena: false,
+                allow_contract_v1: false,
             },
         };
         assert!(
@@ -214,6 +215,7 @@ mod tests {
                 intra_threads: None,
                 inter_threads: None,
                 no_mem_arena: false,
+                allow_contract_v1: false,
             },
         };
         let config = build_bootstrap_config(&args).unwrap();
@@ -246,6 +248,7 @@ mod tests {
                 intra_threads: None,
                 inter_threads: None,
                 no_mem_arena: false,
+                allow_contract_v1: false,
             },
         };
         let config = build_bootstrap_config(&args).unwrap();
@@ -280,6 +283,7 @@ mod tests {
                 intra_threads: None,
                 inter_threads: None,
                 no_mem_arena: false,
+                allow_contract_v1: false,
             },
         };
         let config = build_bootstrap_config(&args).unwrap();

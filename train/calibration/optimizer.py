@@ -243,14 +243,15 @@ class TemperatureOptimizer:
                 op_indices = batch["op_indices"].to(device)
                 op_mask = batch["op_mask"].to(device)
                 labels = batch["labels"].to(device)
+                batch_qtypes = batch["question_types"]
 
                 batch_logits = model(
                     input_ids=input_ids,
                     attention_mask=attention_mask,
                     op_indices=op_indices,
+                    question_type=batch_qtypes,
                 )
 
-                batch_qtypes = batch["question_types"]
                 batch_counts = op_mask.sum(dim=-1).cpu().tolist()
 
                 logits_list.append(batch_logits.cpu())

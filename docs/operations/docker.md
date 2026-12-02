@@ -58,12 +58,19 @@ docker build -t sokuto:cpu -f docker/Dockerfile.cpu .
 
 ```bash
 # ホスト上の models/modernbert-310m-int8 をマウントして起動
+# 配布モデルは旧構成 (契約 v1) のため、互換フラグを環境変数で指定する
 docker run -d \
   --name sokuto-cpu \
   -p 3000:3000 \
+  -e SOKUTO_ALLOW_CONTRACT_V1=1 \
   -v $(pwd)/models/modernbert-310m-int8:/models/default:ro \
   sokuto:cpu
 ```
+
+> [!NOTE]
+> 互換フラグ `SOKUTO_ALLOW_CONTRACT_V1=1` は、イメージに焼き込まず、`docker run` の `-e` や Compose の `environment` で指定します。
+> 旧構成 (契約 v1) のモデルを既定で拒否する安全装置を、イメージ側で無効にしないためです。
+> 指定を忘れると、コンテナは契約 v1 を理由に起動を終了します (`docker logs` で確認できます)。
 
 ---
 
@@ -141,6 +148,7 @@ docker build \
 docker run -d \
   --name sokuto-standalone \
   -p 3000:3000 \
+  -e SOKUTO_ALLOW_CONTRACT_V1=1 \
   sokuto:allinone-tier2
 ```
 
@@ -155,6 +163,7 @@ docker run -d \
 ### 3.1 構成概要 (`docker-compose.yml`)
 
 `docker-compose.yml` では、用途に応じた 4 種類のサービス／プロファイルが定義されています。
+いずれのサービスも、配布モデルが旧構成 (契約 v1) のため、`environment` で `SOKUTO_ALLOW_CONTRACT_V1=1` を指定しています。
 全コンテナにおいて常駐メモリは 1GB 未満に制限されており、
 実機測定でも Tier 1 は 350MB 未満、Tier 2 は 750MB 未満で安定動作します。
 
@@ -185,7 +194,9 @@ services:
       - SOKUTO_POOL_SIZE=2
       - SOKUTO_INTRA_THREADS=4
       - SOKUTO_INTER_THREADS=1
-      - RUST_LOG=sokuto_server=info,sokuto_cli=info,tower_http=info
+      # 配布モデルは旧構成 (契約 v1) のため、読み込みを許可する互換フラグを指定する。
+      - SOKUTO_ALLOW_CONTRACT_V1=1
+      - RUST_LOG=sokuto_server=info,sokuto_runtime=info,sokuto_core=info,sokuto_cli=info,tower_http=info
       - HF_HUB_OFFLINE=1
       - TRANSFORMERS_OFFLINE=1
     volumes:
@@ -305,6 +316,7 @@ NVIDIA GPU 環境 (CUDA / TensorRT) を利用する場合向けに、`docker/Doc
   docker run -d \
     --gpus all \
     -p 3000:3000 \
+    -e SOKUTO_ALLOW_CONTRACT_V1=1 \
     -v $(pwd)/models/modernbert-310m-int8:/models/default:ro \
     sokuto:cuda \
     serve --model-dir /models/default --provider cuda

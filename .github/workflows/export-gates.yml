@@ -1,0 +1,143 @@
+# ==============================================================================
+# エクスポートの検証ゲート。
+#
+# 層を減らしたランダム初期化の小さなモデルを過学習させて書き出し,
+# FP32 と量子化後のグラフを監査し, データに依存しない振る舞い
+# (置換同変性, パディングの不変性, 型の切り替え) を, Rust のサーバーを含めて確かめる。
+# 量子化後のモデルのパディングの不変性は, 合否に使わない。
+# 続けて, 同じモデルからフィクスチャを作り, 契約 v2 の結合テストで Rust の応答と照合する。
+# 配布モデルと Hugging Face Hub は使わない。実モデルの検証は手元で実行する。
+# ==============================================================================
+
+name: Export Gates
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'train/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - '.github/workflows/export-gates.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'train/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - '.github/workflows/export-gates.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: export-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  tiny-model-gates:
+    name: Export, Audit and Behavior Gates (tiny model)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # onnxruntime のテレメトリの処理が終了時に異常終了すると, 合格でも失敗の終了コードになる。
+      ORT_DISABLE_TELEMETRY: '1'
+      # 過学習の結果は CPU のスレッド数で変わるため, 固定する。
+      OMP_NUM_THREADS: '2'
+    steps:
+      - name: ソースコードのチェックアウト
+        uses: actions/checkout@v4
+
+      # 差の大きさは CPU の命令セットで変わる。実行した機械を, ログと実行の概要に残す。
+      - name: 実行した CPU の記録
+        shell: bash
+        run: |
+          lscpu
+          {
+            echo '### 実行した CPU'
+            echo
+            echo '```text'
+            lscpu | grep -E '^(Architecture|Model name|CPU\(s\)|Thread\(s\) per core):' || true
+            echo "命令セット: $(grep -m1 '^flags' /proc/cpuinfo | grep -oE '\b(avx2|avx512[a-z0-9_]*|avx_vnni|amx[a-z0-9_]*)\b' | sort -u | tr '\n' ' ')"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Rust ツールチェーンのセットアップ
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo ビルドキャッシュの復元
+        uses: Swatinem/rust-cache@v2
+
+      - name: sokuto CLI バイナリのビルド
+        run: cargo build --release --locked -p sokuto-cli
+
+      # `uv.lock` のまま同期すると, Linux では CUDA のライブラリ (約 3 GB) も入る。
+      # torch は CPU 版を指定し, ほかを含む全てのバージョンは `uv.lock` の値に固定する。
+      - name: Python の依存関係のインストール (CPU 版の torch)
+        working-directory: train
+        run: |
+          pipx install uv==0.10.8
+          uv export --frozen --no-dev --no-emit-project --no-hashes \
+            --output-file "${RUNNER_TEMP}/locked.txt" > /dev/null
+          uv export --frozen --no-dev --no-emit-project --no-hashes --prune torch \
+            --output-file "${RUNNER_TEMP}/without-torch.txt" > /dev/null
+          uv venv --python 3.13
+          uv pip install --torch-backend cpu \
+            --constraint "${RUNNER_TEMP}/locked.txt" \
+            --requirement "${RUNNER_TEMP}/without-torch.txt" \
+            torch
+
+      # `uv run` は `uv.lock` のとおりに同期し直すため, 仮想環境の Python を直接起動する。
+      # x86 では動的 INT8 のロジットがパディング量で変わるため, その確認は結果に残すだけにする。
+      - name: エクスポート, グラフの監査, 振る舞いの確認
+        working-directory: train
+        run: |
+          .venv/bin/python -m export.behavior_gate \
+            --output-dir "${RUNNER_TEMP}/export-gates" \
+            --server-bin ../target/release/sokuto \
+            --report-only-int8-padding
+
+      # INT8 の計算は CPU の命令セットで変わるため, 期待値はテストと同じ機械で作る。
+      - name: 契約 v2 の結合テストのフィクスチャの生成
+        working-directory: train
+        run: |
+          .venv/bin/python -m export.contract_fixtures \
+            --gate-dir "${RUNNER_TEMP}/export-gates" \
+            --output-dir "${RUNNER_TEMP}/contract-fixtures"
+
+      # 合格のときも, 期待値との最大差を実行の概要に残す。上限に対する余裕を, 後から確かめるため。
+      - name: 契約 v2 の結合テスト (Rust)
+        shell: bash
+        run: |
+          SOKUTO_CONTRACT_FIXTURE_DIR="${RUNNER_TEMP}/contract-fixtures" \
+            cargo test --release --locked -p sokuto-server --test contract_v2_parity \
+            -- --ignored --nocapture 2>&1 | tee "${RUNNER_TEMP}/contract-v2-parity.log"
+          {
+            echo '### 契約 v2 の期待値との最大差'
+            echo
+            echo '```text'
+            grep '^契約 v2 の最大差' "${RUNNER_TEMP}/contract-v2-parity.log" || true
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: 失敗した実行の記録の保存
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: export-gates-logs
+          path: |
+            ${{ runner.temp }}/export-gates/*.txt
+            ${{ runner.temp }}/export-gates/*.log
+            ${{ runner.temp }}/contract-fixtures/*/fixtures.json
+          if-no-files-found: ignore
+          retention-days: 7

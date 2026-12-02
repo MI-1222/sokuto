@@ -2,6 +2,9 @@
 //!
 //! `sokuto quantize` による動的 INT8 PTQ 量子化と
 //! 成果物バンドルの生成、および Rust ランタイムでのロード可能性を検証する。
+//!
+//! 実モデルの量子化は、`models/default` と、そのエクスポート元のチェックポイントが必要である。
+//! チェックポイントのディレクトリを環境変数 `SOKUTO_QUANTIZE_CHECKPOINT` で指定した場合だけ実行する。
 
 use std::fs;
 use std::path::PathBuf;
@@ -9,8 +12,18 @@ use std::path::PathBuf;
 use sokuto_cli::commands::quantize::{QuantizeArgs, run_quantize};
 use sokuto_runtime::engine::{InferenceEngine, SessionConfig};
 
+/// 実モデルの量子化に使うチェックポイントのディレクトリを指定する環境変数名。
+const CHECKPOINT_ENV: &str = "SOKUTO_QUANTIZE_CHECKPOINT";
+
 #[test]
 fn test_run_quantize_bundle_generation() {
+    let Some(checkpoint) = std::env::var_os(CHECKPOINT_ENV).map(PathBuf::from) else {
+        eprintln!(
+            "スキップ: 環境変数 {CHECKPOINT_ENV} が未指定のため、実モデルの量子化を行いません。"
+        );
+        return;
+    };
+
     let project_root = {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         if let Some(parent) = manifest_dir.parent() {
@@ -33,7 +46,7 @@ fn test_run_quantize_bundle_generation() {
 
     if !model_dir.exists() || !model_dir.join("model.onnx").exists() {
         eprintln!(
-            "models/default/model.onnx が存在しないためスキップします (検索パス: {})。",
+            "スキップ: models/default/model.onnx が存在しません (検索パス: {}).",
             model_dir.display()
         );
         return;
@@ -47,6 +60,7 @@ fn test_run_quantize_bundle_generation() {
     let args = QuantizeArgs {
         model_dir,
         output_dir: temp_output_dir.clone(),
+        checkpoint,
         per_channel: true,
         verify: true,
         script_path: None,
@@ -67,7 +81,7 @@ fn test_run_quantize_bundle_generation() {
         "quantize_metadata.json が生成されていること。"
     );
 
-    // Rust 推論エンジンでのロード可能性スモークテスト
+    // Rust 推論エンジンでのロード可能性スモークテスト (互換フラグ無し)
     let engine = InferenceEngine::new(&quant_model, SessionConfig::cpu_only());
     assert!(
         engine.is_ok(),
@@ -91,6 +105,7 @@ fn test_run_quantize_with_invalid_custom_script_path() {
     let args = QuantizeArgs {
         model_dir: dummy_model_dir,
         output_dir: temp_output_dir,
+        checkpoint: PathBuf::from("dummy_checkpoint"),
         per_channel: true,
         verify: true,
         script_path: Some(PathBuf::from("invalid/path/to/quantize.py")),
@@ -107,5 +122,42 @@ fn test_run_quantize_with_invalid_custom_script_path() {
     assert!(
         err_msg.contains("指定された量子化スクリプトが見つかりません"),
         "適切なエラーメッセージが返されること。"
+    );
+}
+
+#[test]
+fn test_run_quantize_with_missing_checkpoint_directory() {
+    let temp_base = std::env::temp_dir().join("sokuto_test_missing_checkpoint_env");
+    let dummy_model_dir = temp_base.join("dummy_model");
+    let temp_output_dir = temp_base.join("output");
+    let missing_checkpoint = temp_base.join("no_such_checkpoint");
+
+    let _ = fs::create_dir_all(&dummy_model_dir);
+    let _ = fs::write(dummy_model_dir.join("model.onnx"), b"dummy_onnx");
+    let _ = fs::write(dummy_model_dir.join("tokenizer.json"), b"dummy_tok");
+
+    let args = QuantizeArgs {
+        model_dir: dummy_model_dir,
+        output_dir: temp_output_dir,
+        checkpoint: missing_checkpoint,
+        per_channel: true,
+        verify: true,
+        script_path: None,
+    };
+
+    let result = run_quantize(args);
+    let output_dir_created = temp_base.join("output").exists();
+    let _ = fs::remove_dir_all(&temp_base);
+
+    assert!(
+        !output_dir_created,
+        "チェックポイントを開けない場合は、出力先のディレクトリを作らないこと。"
+    );
+    let err_msg = result
+        .expect_err("存在しないチェックポイントを指定した場合はエラーとなること。")
+        .to_string();
+    assert!(
+        err_msg.contains("チェックポイントのディレクトリを開けません"),
+        "チェックポイントの不在を示すエラーメッセージが返されること: {err_msg}"
     );
 }

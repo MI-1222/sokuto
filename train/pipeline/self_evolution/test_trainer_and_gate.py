@@ -181,13 +181,18 @@ class DummyJevDecisionModel(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.encoder = nn.Linear(16, 16)
+        # 呼び出しごとの (型のリスト, 行ごとの [OP] の件数)。
+        self.calls: list[tuple[list[QuestionType], list[int]]] = []
 
     def forward(
         self,
         input_ids: torch.Tensor,
         attention_mask: torch.Tensor,
         op_indices: torch.Tensor,
+        question_type: list[QuestionType],
     ) -> torch.Tensor:
+        op_counts = (input_ids == 1).sum(dim=1).tolist()
+        self.calls.append((list(question_type), op_counts))
         b, num_ops = op_indices.shape
         # 各 [OP] に対応するダミーロジット
         return torch.randn(b, num_ops, requires_grad=True)
@@ -219,14 +224,22 @@ def test_real_model_collate_integration() -> None:
     s2 = UnifiedSample(
         dataset_name="d2",
         sample_id="s2",
-        question_type=QuestionType.CHOICE,
+        question_type=QuestionType.SCORE,
         state="文脈B",
         instructions="指示B",
-        criteria={"0": "選択肢1", "1": "選択肢2"},
+        criteria={"0": "段階1", "1": "段階2", "2": "段階3"},
         target="1",
     )
     buffer.add_gold_samples([s1])
-    buffer.add_silver_samples([s2], soft_labels_list=[{"0": 0.2, "1": 0.8}])
+    buffer.add_silver_samples([s2], soft_labels_list=[{"0": 0.2, "1": 0.5, "2": 0.3}])
 
     loss = trainer.train_epoch(buffer, batch_size=2)
     assert loss >= 0.0
+
+    # 型は行ごとに渡る。候補が 2 件の行は Choice、3 件の行は Score である。
+    assert model.calls
+    type_by_op_count = {2: QuestionType.CHOICE, 3: QuestionType.SCORE}
+    for question_types, op_counts in model.calls:
+        assert question_types == [type_by_op_count[count] for count in op_counts]
+    seen = {q for question_types, _ in model.calls for q in question_types}
+    assert seen == {QuestionType.CHOICE, QuestionType.SCORE}

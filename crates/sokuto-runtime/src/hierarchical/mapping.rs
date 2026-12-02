@@ -176,7 +176,7 @@ impl HierarchicalMapping {
                 .cloned()
                 .collect();
             return Err(RuntimeError::InvalidQuestion(format!(
-                "いずれの大分類にも属していない孤立細分類が存在します: {:?}",
+                "いずれの大分類にも属していない孤立細分類が存在します: {:?}。",
                 missing_keys
             )));
         }

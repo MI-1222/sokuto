@@ -7,15 +7,25 @@
 フィクスチャは生成に使ったモデルの出力であり、照合する
 `crates/sokuto-server/tests/e2e_parity.rs` の前提モデルと一致させる。
 
+バッチの組み方はサーバーに合わせる。同じリクエストの質問は 1 つのバッチにまとめ、
+系列長を 4 の倍数にそろえる。入力 `question_type` を持つモデル (契約 v2) には質問の型を渡し、
+持たないモデル (v1) には渡さない。
+
+サーバーが推論の前に行う State と質問の文字列の前処理 (日時の注記、指示文の書き換え、
+サニタイズなど) は再現しない。ケースには、前処理で書き換わらない入力を使う。
+
 使い方 (`train/` で実行する)::
 
     uv run python -m export.generate_parity_fixtures [--model-dir <モデル>] [--output <出力先>]
 """
 
 import argparse
+import copy
 import json
 import math
 import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -27,11 +37,19 @@ import onnxruntime as ort
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
 from contract import (
+    TENSOR_ATTENTION_MASK,
+    TENSOR_INPUT_IDS,
+    TENSOR_LOGITS,
+    TENSOR_OP_INDICES,
+    TENSOR_QUESTION_TYPE,
     CalibrationConfig,
     compute_composite_confidence,
     compute_normalized_entropy,
     compute_top_margin,
 )
+from data.schema import QuestionType
+from export.sequence_padding import PADDING_TOKEN_ID, padded_sequence_length
+from models.decision_head import QUESTION_TYPE_IDS
 
 WORKSPACE_DIR = Path(__file__).resolve().parent.parent.parent
 """ワークスペースのルートディレクトリ。"""
@@ -48,6 +66,15 @@ DEFAULT_OUTPUT_PATH = (
     / "e2e_parity_fixtures.json"
 )
 """フィクスチャの出力先の既定値。"""
+
+SERVER_CHUNK_SIZE = 16
+"""サーバーが 1 回の推論にまとめる質問数の既定値。`sokuto-server` の `DEFAULT_CHUNK_SIZE` と合わせる。"""
+
+LONG_STATE_CHUNK_LIMITS: tuple[tuple[int, int], ...] = ((1536, 2), (512, 4))
+"""State が長い場合の (トークン数の閾値, 質問数の上限)。閾値を超えると上限が下がる。
+
+閾値の大きい順に並べる。`sokuto-runtime` の `effective_single_model_chunk_size` と合わせる。
+"""
 
 
 def softmax(logits: list[float] | np.ndarray, temperature: float = 1.0) -> list[float]:
@@ -220,48 +247,129 @@ def resolve_temperature(
     return float(calib_config.default_temperature)
 
 
-def run_inference_for_question(
-    session: ort.InferenceSession,
+@dataclass(frozen=True)
+class EncodedQuestion:
+    """トークナイズ済みの 1 問。
+
+    Attributes:
+        question_type (str): 質問の型 ("choice"、"score"、"noul")。
+        input_ids (list[int]): 特殊トークンを含むトークン ID 列。
+        op_indices (list[int]): `[OP]` トークンの位置。
+        option_keys (list[str]): 候補のキー。`op_indices` と同じ順に並ぶ。
+    """
+
+    question_type: str
+    input_ids: list[int]
+    op_indices: list[int]
+    option_keys: list[str]
+
+
+def server_chunk_limit(num_state_tokens: int) -> int:
+    """サーバーが 1 回の推論にまとめる質問数の上限を返す。
+
+    サーバーは質問を `SERVER_CHUNK_SIZE` 件までまとめ、State が長い場合は上限を下げる。
+
+    Args:
+        num_state_tokens (int): State だけのトークン数 (特殊トークンを含まない)。
+
+    Returns:
+        int: 1 回の推論にまとめる質問数の上限。
+    """
+    for threshold, limit in LONG_STATE_CHUNK_LIMITS:
+        if num_state_tokens > threshold:
+            return limit
+    return SERVER_CHUNK_SIZE
+
+
+def build_request_batch(
+    rows: Sequence[EncodedQuestion], pad_token_id: int, include_question_type: bool
+) -> dict[str, np.ndarray]:
+    """複数の質問を、サーバーがモデルに渡す形の 1 つのバッチにまとめる。
+
+    各行を最長の行の長さまで `pad_token_id` で埋めた後、
+    系列長が `SEQUENCE_LENGTH_MULTIPLE` の倍数になるまで `PADDING_TOKEN_ID` を足す。
+    足した位置の attention mask は 0 とし、候補数が足りない行の `op_indices` は -1 で埋める。
+
+    Args:
+        rows (Sequence[EncodedQuestion]): バッチに入れる質問。行はこの順に並ぶ。
+        pad_token_id (int): 最長の行の長さまで埋めるトークン ID。
+        include_question_type (bool): 入力 `question_type` を作るかどうか。
+
+    Returns:
+        dict[str, np.ndarray]: 契約の入力名と int64 の配列。
+            `input_ids` と `attention_mask` の形は `[batch_size, seq_len]`、
+            `op_indices` は `[batch_size, num_options]`、`question_type` は `[batch_size]`。
+
+    Raises:
+        ValueError: `rows` が空の場合、`include_question_type` で未知の型を含む場合。
+    """
+    if not rows:
+        raise ValueError("バッチに入れる質問がありません。")
+
+    longest = max(len(row.input_ids) for row in rows)
+    seq_len = padded_sequence_length(longest)
+    num_options = max(len(row.op_indices) for row in rows)
+
+    input_ids = np.full((len(rows), seq_len), PADDING_TOKEN_ID, dtype=np.int64)
+    input_ids[:, :longest] = pad_token_id
+    attention_mask = np.zeros((len(rows), seq_len), dtype=np.int64)
+    op_indices = np.full((len(rows), num_options), -1, dtype=np.int64)
+    for index, row in enumerate(rows):
+        input_ids[index, : len(row.input_ids)] = row.input_ids
+        attention_mask[index, : len(row.input_ids)] = 1
+        op_indices[index, : len(row.op_indices)] = row.op_indices
+
+    batch = {
+        TENSOR_INPUT_IDS: input_ids,
+        TENSOR_ATTENTION_MASK: attention_mask,
+        TENSOR_OP_INDICES: op_indices,
+    }
+    if include_question_type:
+        type_ids: list[int] = []
+        for row in rows:
+            if row.question_type not in QUESTION_TYPE_IDS:
+                raise ValueError(f"未知の質問タイプです: {row.question_type}。")
+            type_ids.append(QUESTION_TYPE_IDS[QuestionType(row.question_type)])
+        batch[TENSOR_QUESTION_TYPE] = np.array(type_ids, dtype=np.int64)
+    return batch
+
+
+def encode_question(
     tokenizer: PreTrainedTokenizerFast,
     op_token_id: int,
-    state: str,
+    state_ids: Sequence[int],
     instructions: str,
     question_type: str,
     criteria_data: dict[str, str] | list[str] | None,
-    calib_config: CalibrationConfig,
-    gating_config: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """単一の質問に対してトークナイズ、ORT 推論、較正、および Gating を実行する。
+) -> EncodedQuestion:
+    """1 問のプロンプトを組み立て、トークナイズする。
 
     Args:
-        session (ort.InferenceSession): ORT 推論セッション。
         tokenizer (PreTrainedTokenizerFast): トークナイザー。
         op_token_id (int): [OP] トークン ID。
-        state (str): 文脈テキスト。
+        state_ids (Sequence[int]): State のトークン ID 列 (特殊トークンを含まない)。
         instructions (str): 指示文。
         question_type (str): "choice" | "score" | "noul"。
         criteria_data (dict[str, str] | list[str] | None): Criteria 定義。
-        calib_config (CalibrationConfig): 較正設定。
-        gating_config (dict[str, Any] | None): リクエスト指定の Gating 設定。
 
     Returns:
-        dict[str, Any]: 判定結果および期待値メタデータ。
+        EncodedQuestion: トークナイズした質問。
+
+    Raises:
+        ValueError: 質問の型が未知の場合。
     """
     if question_type == "choice":
         assert isinstance(criteria_data, dict)
         criteria_data = dict(sorted(criteria_data.items()))
         option_keys = list(criteria_data.keys())
         criteria_parts = [f"[OP] {criteria_data[k]}" for k in option_keys]
-        temperature = resolve_temperature(calib_config, "choice", len(option_keys))
     elif question_type == "score":
         assert isinstance(criteria_data, list)
         option_keys = [str(i) for i in range(len(criteria_data))]
         criteria_parts = [f"[OP] {desc}" for desc in criteria_data]
-        temperature = resolve_temperature(calib_config, "score", len(criteria_data))
     elif question_type == "noul":
         option_keys = ["true", "false"]
         criteria_parts = ["[OP] 真 (True)", "[OP] 偽 (False)"]
-        temperature = resolve_temperature(calib_config, "noul", 2)
     else:
         raise ValueError(f"未知の質問タイプ: {question_type}。")
 
@@ -270,7 +378,6 @@ def run_inference_for_question(
     suffix_text = f"\nInstructions: {instructions}\nCriteria: {criteria_text}"
 
     prefix_ids = tokenizer.encode(prefix_text, add_special_tokens=False)
-    state_ids = tokenizer.encode(state, add_special_tokens=False)
     suffix_ids = tokenizer.encode(suffix_text, add_special_tokens=False)
 
     leading_special = (
@@ -280,8 +387,9 @@ def run_inference_for_question(
         [tokenizer.sep_token_id] if tokenizer.sep_token_id is not None else []
     )
 
-    input_ids = leading_special + prefix_ids + state_ids + suffix_ids + trailing_special
-    attention_mask = [1] * len(input_ids)
+    input_ids = (
+        leading_special + prefix_ids + list(state_ids) + suffix_ids + trailing_special
+    )
 
     # [OP] トークン位置の検出
     op_indices = [idx for idx, t_id in enumerate(input_ids) if t_id == op_token_id]
@@ -289,15 +397,39 @@ def run_inference_for_question(
         f"[OP] 検出数 ({len(op_indices)}) と候補数 ({len(option_keys)}) が一致しません。"
     )
 
-    # ORT 推論
-    ort_inputs = {
-        "input_ids": np.array([input_ids], dtype=np.int64),
-        "attention_mask": np.array([attention_mask], dtype=np.int64),
-        "op_indices": np.array([op_indices], dtype=np.int64),
-    }
-    ort_outputs = session.run(["logits"], ort_inputs)
-    logits_arr = np.asarray(ort_outputs[0])
-    logits = [float(val) for val in logits_arr[0]]
+    return EncodedQuestion(
+        question_type=question_type,
+        input_ids=input_ids,
+        op_indices=op_indices,
+        option_keys=option_keys,
+    )
+
+
+def build_expected_answer(
+    question_type: str,
+    option_keys: list[str],
+    criteria_data: dict[str, str] | list[str] | None,
+    logits: list[float],
+    calib_config: CalibrationConfig,
+    gating_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """1 問のロジットから、較正と Gating 判定を適用した期待値を作る。
+
+    Args:
+        question_type (str): "choice" | "score" | "noul"。
+        option_keys (list[str]): 候補のキー。`logits` と同じ順に並ぶ。
+        criteria_data (dict[str, str] | list[str] | None): Criteria 定義。
+        logits (list[float]): 有効な候補の生ロジット。
+        calib_config (CalibrationConfig): 較正設定。
+        gating_config (dict[str, Any] | None): リクエスト指定の Gating 設定。
+
+    Returns:
+        dict[str, Any]: 判定結果および期待値メタデータ。
+
+    Raises:
+        ValueError: 質問の型が未知の場合。
+    """
+    temperature = resolve_temperature(calib_config, question_type, len(option_keys))
 
     # Gating 設定の解決
     high_th = calib_config.gating_thresholds.high_threshold
@@ -393,39 +525,88 @@ def run_inference_for_question(
     raise ValueError(f"未知の質問タイプです: {question_type}。")
 
 
-def generate_all_fixtures(model_dir: Path) -> dict[str, Any]:
-    """全パリティ検証用ケースを構築し、Python 側の推論結果を集約する。
+def run_inference_for_request(
+    session: ort.InferenceSession,
+    tokenizer: PreTrainedTokenizerFast,
+    op_token_id: int,
+    state: str,
+    questions: Mapping[str, Mapping[str, Any]],
+    calib_config: CalibrationConfig,
+    gating_config: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """1 リクエスト分の質問を、サーバーと同じバッチの組み方で推論し、期待値を作る。
+
+    グラフに入力 `question_type` があるモデル (契約 v2) には、各質問の型の番号を渡す。
+    無いモデル (v1) には渡さない。
 
     Args:
-        model_dir (Path): 期待値の生成に使うモデルディレクトリ。
+        session (ort.InferenceSession): ORT 推論セッション。
+        tokenizer (PreTrainedTokenizerFast): トークナイザー。
+        op_token_id (int): [OP] トークン ID。
+        state (str): 文脈テキスト。
+        questions (Mapping[str, Mapping[str, Any]]): 質問 ID と質問定義 (`type`、`instructions`、`criteria`)。
+            この順にバッチの行になる。
+        calib_config (CalibrationConfig): 較正設定。
+        gating_config (dict[str, Any] | None): リクエスト指定の Gating 設定。
 
     Returns:
-        dict[str, Any]: フィクスチャ全体の辞書構造。
+        dict[str, dict[str, Any]]: 質問 ID と、判定結果および期待値メタデータ。順は `questions` と同じ。
 
     Raises:
-        FileNotFoundError: モデルまたはトークナイザーが無い場合。
+        ValueError: 質問の型が未知の場合。
     """
-    onnx_path = model_dir / "model.onnx"
-    tok_path = model_dir / "tokenizer.json"
-    calib_path = model_dir / "calibration.json"
+    state_ids = tokenizer.encode(state, add_special_tokens=False)
+    rows = [
+        encode_question(
+            tokenizer=tokenizer,
+            op_token_id=op_token_id,
+            state_ids=state_ids,
+            instructions=question["instructions"],
+            question_type=question["type"],
+            criteria_data=question.get("criteria"),
+        )
+        for question in questions.values()
+    ]
+    include_question_type = TENSOR_QUESTION_TYPE in {
+        graph_input.name for graph_input in session.get_inputs()
+    }
+    # サーバーと同じく、語彙の `<pad>`、`[PAD]` の順に調べ、どちらも無ければ 0 で埋める。
+    vocab = tokenizer.get_vocab()
+    pad_token_id = vocab.get("<pad>", vocab.get("[PAD]", 0))
 
-    if not onnx_path.exists() or not tok_path.exists():
-        raise FileNotFoundError(f"モデルファイルが見つかりません: {model_dir}。")
+    logits_by_row: list[list[float]] = []
+    chunk_limit = server_chunk_limit(len(state_ids))
+    for start in range(0, len(rows), chunk_limit):
+        chunk = rows[start : start + chunk_limit]
+        batch = build_request_batch(chunk, pad_token_id, include_question_type)
+        output = np.asarray(session.run([TENSOR_LOGITS], batch)[0])
+        logits_by_row.extend(
+            [float(value) for value in output[index, : len(row.op_indices)]]
+            for index, row in enumerate(chunk)
+        )
 
-    tokenizer = AutoTokenizer.from_pretrained(str(model_dir))
-    assert isinstance(tokenizer, PreTrainedTokenizerFast)
-    raw_op_token_id = tokenizer.convert_tokens_to_ids("[OP]")
-    assert isinstance(raw_op_token_id, int)
-    op_token_id: int = raw_op_token_id
-    calib_config = (
-        CalibrationConfig.load(calib_path)
-        if calib_path.exists()
-        else CalibrationConfig()
-    )
+    return {
+        question_id: build_expected_answer(
+            question_type=row.question_type,
+            option_keys=row.option_keys,
+            criteria_data=question.get("criteria"),
+            logits=logits,
+            calib_config=calib_config,
+            gating_config=gating_config,
+        )
+        for (question_id, question), row, logits in zip(
+            questions.items(), rows, logits_by_row, strict=True
+        )
+    }
 
-    session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
 
-    test_scenarios: list[dict[str, Any]] = [
+def build_default_scenarios() -> list[dict[str, Any]]:
+    """`e2e_parity.rs` が照合する、標準のケースを返す。
+
+    Returns:
+        list[dict[str, Any]]: ケース (`id`、`state`、`questions`、`gating`) の一覧。
+    """
+    return [
         # 1. Choice 最小構成 (K=2)
         {
             "id": "choice_k2_sentiment",
@@ -510,7 +691,7 @@ def generate_all_fixtures(model_dir: Path) -> dict[str, Any]:
         # 6. 実務再現シナリオ A: EC・ハードウェアトラブル (Roadmap 4.2 シナリオ1)
         {
             "id": "scenario_ec_hardware_defect",
-            "state": "昨日届いたキーボードのBluetoothが途切れて全く接続できません。交換できますか？",
+            "state": "先日届いたキーボードのBluetoothが途切れて全く接続できません。交換できますか？",
             "questions": {
                 "department": {
                     "type": "choice",
@@ -629,43 +810,127 @@ def generate_all_fixtures(model_dir: Path) -> dict[str, Any]:
             },
             "gating": None,
         },
+        # 12. 型の混在: 質問 ID の順に Score、Noul、Choice、Noul、Score が並ぶ。
+        # 型の番号が行の位置とすべて違うため、型を行の位置から決める実装を検出できる。
+        # 指示文の長さと候補数をそろえず、行ごとのパディングも通す。
+        {
+            "id": "mixed_types_five_questions",
+            "state": "先月導入した勤怠システムで、打刻データが二重に登録される不具合が続いています。"
+            "給与の締め日が迫っているため、至急の対応をお願いします。",
+            "questions": {
+                "business_impact": {
+                    "type": "score",
+                    "instructions": "業務への影響の大きさを評価せよ。",
+                    "criteria": [
+                        "影響は軽微",
+                        "一部の業務に支障",
+                        "主要な業務が停止",
+                    ],
+                },
+                "deadline_pressing": {
+                    "type": "noul",
+                    "instructions": "言明「対応の期限が迫っている」の真偽を判定せよ。",
+                },
+                "issue_category": {
+                    "type": "choice",
+                    "instructions": "問い合わせの内容に最も合う分類を、システムの利用状況を踏まえて選択せよ。",
+                    "criteria": {
+                        "bug": "システムの不具合の報告",
+                        "contract": "契約内容や料金の確認",
+                        "feature": "新しい機能の要望",
+                        "howto": "操作方法の質問",
+                    },
+                },
+                "needs_data_fix": {
+                    "type": "noul",
+                    "instructions": "言明「登録済みのデータの修正が必要である」の真偽を判定せよ。",
+                },
+                "response_priority": {
+                    "type": "score",
+                    "instructions": "対応の優先度を判定せよ。",
+                    "criteria": [
+                        "後日でよい",
+                        "今月中",
+                        "今週中",
+                        "翌営業日まで",
+                        "直ちに",
+                    ],
+                },
+            },
+            "gating": None,
+        },
     ]
 
-    fixture_cases = []
 
+def generate_all_fixtures(
+    model_dir: Path, scenarios: Sequence[Mapping[str, Any]] | None = None
+) -> dict[str, Any]:
+    """全パリティ検証用ケースを構築し、Python 側の推論結果を集約する。
+
+    Args:
+        model_dir (Path): 期待値の生成に使うモデルディレクトリ。
+        scenarios (Sequence[Mapping[str, Any]] | None): 使うケース (`id`、`state`、`questions`、
+            `gating`)。変更しない。省略時は `build_default_scenarios` のケース。
+
+    Returns:
+        dict[str, Any]: フィクスチャ全体の辞書構造。
+
+    Raises:
+        FileNotFoundError: モデルまたはトークナイザーが無い場合。
+        ValueError: `scenarios` が空の場合。
+    """
+    if scenarios is not None and not scenarios:
+        raise ValueError("フィクスチャを作るケースがありません。")
+    onnx_path = model_dir / "model.onnx"
+    tok_path = model_dir / "tokenizer.json"
+    calib_path = model_dir / "calibration.json"
+
+    if not onnx_path.exists() or not tok_path.exists():
+        raise FileNotFoundError(f"モデルファイルが見つかりません: {model_dir}。")
+
+    tokenizer = AutoTokenizer.from_pretrained(str(model_dir))
+    assert isinstance(tokenizer, PreTrainedTokenizerFast)
+    raw_op_token_id = tokenizer.convert_tokens_to_ids("[OP]")
+    assert isinstance(raw_op_token_id, int)
+    op_token_id: int = raw_op_token_id
+    calib_config = (
+        CalibrationConfig.load(calib_path)
+        if calib_path.exists()
+        else CalibrationConfig()
+    )
+
+    session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    # 質問と候補の順を整えるときに書き換えるため、指定されたケースは複製する。
+    test_scenarios = (
+        build_default_scenarios()
+        if scenarios is None
+        else [copy.deepcopy(dict(scenario)) for scenario in scenarios]
+    )
+
+    fixture_cases = []
     for scenario in test_scenarios:
         s_id = scenario["id"]
         state = scenario["state"]
         questions_dict = scenario["questions"]
         gating_cfg = scenario["gating"]
 
-        expected_answers: dict[str, Any] = {}
-        routes: list[str] = []
-
         # 複数質問時のプロンプト順序を保証するためキー昇順で整列
         sorted_questions = dict(sorted(questions_dict.items()))
-        for q_id, q_def in sorted_questions.items():
-            q_type = q_def["type"]
-            instructions = q_def["instructions"]
+        for q_def in sorted_questions.values():
             criteria = q_def.get("criteria")
             if isinstance(criteria, dict):
-                criteria = dict(sorted(criteria.items()))
-                q_def["criteria"] = criteria
+                q_def["criteria"] = dict(sorted(criteria.items()))
 
-            ans = run_inference_for_question(
-                session=session,
-                tokenizer=tokenizer,
-                op_token_id=op_token_id,
-                state=state,
-                instructions=instructions,
-                question_type=q_type,
-                criteria_data=criteria,
-                calib_config=calib_config,
-                gating_config=gating_cfg,
-            )
-
-            expected_answers[q_id] = ans
-            routes.append(ans["gating"]["route"])
+        expected_answers = run_inference_for_request(
+            session=session,
+            tokenizer=tokenizer,
+            op_token_id=op_token_id,
+            state=state,
+            questions=sorted_questions,
+            calib_config=calib_config,
+            gating_config=gating_cfg,
+        )
+        routes = [answer["gating"]["route"] for answer in expected_answers.values()]
 
         agg_route = determine_aggregate_route(routes)
 

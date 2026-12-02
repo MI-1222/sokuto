@@ -82,11 +82,13 @@ if ! docker image inspect "${IMAGE_NAME}" >/dev/null 2>&1; then
 fi
 
 # 3. 外部ネットワーク完全遮断 (--network none) 下でのインプロセス推論テスト
+# 配布モデルは旧構成 (契約 v1) のため、読み込みを許可する互換フラグを環境変数で指定する。
 echo ""
 echo ">>> Step 1: --network none でのインプロセス推論ベンチマーク実行"
 docker run --rm \
     --network none \
     -v "${MODEL_DIR}:/models/default:ro" \
+    -e SOKUTO_ALLOW_CONTRACT_V1=1 \
     "${IMAGE_NAME}" \
     benchmark \
         --model-dir /models/default \
@@ -107,6 +109,7 @@ docker run -d \
     --name "${CONTAINER_NAME}" \
     --network none \
     -v "${MODEL_DIR}:/models/default:ro" \
+    -e SOKUTO_ALLOW_CONTRACT_V1=1 \
     "${IMAGE_NAME}" \
     serve \
         --host 127.0.0.1 \

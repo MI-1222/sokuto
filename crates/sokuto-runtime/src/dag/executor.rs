@@ -26,7 +26,7 @@ use crate::tokenizer::JevTokenizer;
 #[derive(Debug, thiserror::Error)]
 pub enum DagError {
     /// 静的検証エラー。
-    #[error("DAG 検証エラー: {0}。")]
+    #[error("DAG 検証エラー: {0}")]
     Validation(#[from] DagValidationError),
 
     /// DAG 全体実行のタイムアウト。
@@ -42,11 +42,11 @@ pub enum DagError {
     NodeNotFound(String),
 
     /// ランタイム推論エンジン由来のエラー。
-    #[error("推論ランタイムエラー: {0}。")]
+    #[error("推論ランタイムエラー: {0}")]
     Runtime(#[from] RuntimeError),
 
     /// 並行タスクジョインエラーなど。
-    #[error("DAG 実行失敗: {0}。")]
+    #[error("DAG 実行失敗: {0}")]
     ExecutionFailed(String),
 }
 

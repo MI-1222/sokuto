@@ -178,9 +178,11 @@ jobs:
           # (macOS でセキュリティ機能 Gatekeeper によりブロックされる場合)
           # xattr -d com.apple.quarantine ./bin/sokuto
 
-          # サーバー起動 (Tier 2 モデルを指定)
-          ./bin/sokuto serve --model-dir ./models/modernbert-310m-int8 --port 3000
+          # サーバー起動 (Tier 2 モデルを指定。配布モデルは旧構成 (契約 v1) のため、互換フラグを環境変数で指定)
+          SOKUTO_ALLOW_CONTRACT_V1=1 ./bin/sokuto serve --model-dir ./models/modernbert-310m-int8 --port 3000
           ```
+
+          配布モデルは旧構成 (契約 v1) のため、互換フラグの環境変数 `SOKUTO_ALLOW_CONTRACT_V1=1` が必要です。
           EOF
 
           # 4. tar.gz アーカイブおよび SHA256 チェックサムの生成
@@ -327,9 +329,9 @@ jobs:
           ### 📦 配布バイナリ & コンテナ
           - **スタンドアロンバイナリ (推奨・Docker/Clone不要)**:
             下記 Assets より対象 OS/Arch の \`sokuto-${VERSION}-*.tar.gz\` をダウンロード・展開してください (ONNX Runtime 共有ライブラリ同梱)。
-            展開後、同梱の \`./download_models.sh tier2\` でモデルを取得し、\`./bin/sokuto serve --model-dir ./models/modernbert-310m-int8 --port 3000\` で起動します。
+            展開後、同梱の \`./download_models.sh tier2\` でモデルを取得し、\`SOKUTO_ALLOW_CONTRACT_V1=1 ./bin/sokuto serve --model-dir ./models/modernbert-310m-int8 --port 3000\` で起動します (配布モデルは旧構成のため、互換フラグの環境変数が必要です)。
           - **Multi-Arch Docker イメージ (GHCR・Clone不要)**:
-            \`docker run -d -p 3000:3000 -v ./models/modernbert-310m-int8:/models/default:ro ghcr.io/${{ github.repository }}:${VERSION}\`
+            \`docker run -d -p 3000:3000 -e SOKUTO_ALLOW_CONTRACT_V1=1 -v ./models/modernbert-310m-int8:/models/default:ro ghcr.io/${{ github.repository }}:${VERSION}\`
 
           ### 🤗 Hugging Face Hub モデル成果物
           推論実行に必要な最適化済み ONNX モデル・較正設定は Hugging Face Hub で管理されています:

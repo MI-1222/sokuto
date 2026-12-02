@@ -2,7 +2,8 @@
 
 長文 State(契約書、規程、カルテ等)を 1 回だけ ModernBERT で処理して最終層隠れ状態を抽出し、
 質問側(Instructions + Criteria + [OP])のエンコード結果と 2 層 Multi-Head Cross-Attention および
-Context-Aware Gating で融合した後に、Pre-Gather 置換同変自己注意(SAB) を経て決定ロジットを算出する。
+Context-Aware Gating で融合した後に、`[OP]` の表現を抽出し、単一モデルと同じ型付きヘッド
+(型の FiLM 変調、置換同変自己注意 (SAB)、共有 MLP) で決定ロジットを算出する。
 """
 
 import logging
@@ -19,14 +20,16 @@ from contract import (
     TENSOR_OP_INDICES,
     TENSOR_QUERY_IDS,
     TENSOR_QUERY_MASK,
+    TENSOR_QUESTION_TYPE,
     TENSOR_STATE_HIDDEN_STATES,
     TENSOR_STATE_MASK,
 )
+from data.schema import QuestionType
 from models.decision_head import (
     DEFAULT_MASK_VALUE,
-    ChoiceHead,
+    FiLMTypedDecisionHead,
     OptionGatherLayer,
-    SetAttentionBlock,
+    build_question_type_ids,
 )
 
 logger = logging.getLogger(__name__)
@@ -365,8 +368,12 @@ class SokutoQueryEvaluator(nn.Module):
     2. 2層 Multi-Head Cross-Attention による State 集約
     3. Context-Aware Gating による動的文脈融合
     4. OptionGatherLayer による `[OP]` マーカー位置抽出
-    5. SetAttentionBlock (SAB) による置換同変自己注意
-    6. Choice 射影ヘッドによるロジット出力
+    5. `FiLMTypedDecisionHead` による型の変調、候補間の比較、ロジット出力
+
+    Attributes:
+        backbone (PreTrainedModel): 質問のエンコードに使うバックボーン。
+        gather_layer (OptionGatherLayer): `[OP]` 位置の隠れベクトルを取り出す層。
+        decision_head (FiLMTypedDecisionHead): 質問の型を受け取るデシジョンヘッド。
     """
 
     def __init__(
@@ -388,7 +395,7 @@ class SokutoQueryEvaluator(nn.Module):
             num_cross_heads (int): Cross-Attention のヘッド数。
             num_cross_layers (int): Cross-Attention の積層数。
             num_sab_heads (int): SAB のヘッド数。
-            mlp_hidden_size (int | None): Choice ヘッド MLP 中間層次元数。
+            mlp_hidden_size (int | None): デシジョンヘッドの MLP 中間層次元数。
             dropout (float): ドロップアウト率。
             use_anchor_pooling (bool): Anchor Pooling 層を適用するかどうか。
         """
@@ -409,16 +416,12 @@ class SokutoQueryEvaluator(nn.Module):
         )
         self.gating = ContextAwareGating(hidden_size=hidden_size)
         self.gather_layer = OptionGatherLayer()
-        self.sab = SetAttentionBlock(
-            hidden_size=hidden_size,
-            num_heads=num_sab_heads,
-            dropout=dropout,
-        )
-        self.choice_head = ChoiceHead(
+        self.decision_head = FiLMTypedDecisionHead(
             hidden_size=hidden_size,
             mlp_hidden_size=mlp_hidden_size,
-            dropout=dropout,
-            mask_value=DEFAULT_MASK_VALUE,
+            num_attention_heads=num_sab_heads,
+            sab_dropout=dropout,
+            head_dropout=dropout,
         )
 
     def forward(
@@ -426,6 +429,13 @@ class SokutoQueryEvaluator(nn.Module):
         query_ids: Tensor,
         query_mask: Tensor,
         op_indices: Tensor,
+        question_type: (
+            str
+            | QuestionType
+            | list[str | QuestionType]
+            | tuple[str | QuestionType, ...]
+            | Tensor
+        ),
         state_hidden_states: Tensor,
         state_mask: Tensor,
     ) -> Tensor:
@@ -435,12 +445,25 @@ class SokutoQueryEvaluator(nn.Module):
             query_ids (Tensor): 質問トークン列 `[batch_size, query_seq_len]`。
             query_mask (Tensor): 質問アテンションマスク `[batch_size, query_seq_len]`。
             op_indices (Tensor): 候補マーカー位置インデックス `[batch_size, num_options]`。
+            question_type (str | QuestionType | list | tuple | Tensor): 質問種別 (`choice`, `score`, `noul`)。省略不可。
+                指定の形は `build_question_type_ids` に従う。
+                ONNX のグラフの入力は、型の番号 `[batch_size]` (int64) になる。
             state_hidden_states (Tensor): State 側最終層隠れ状態 `[batch_size, state_seq_len, hidden_size]`。
             state_mask (Tensor): State 側マスク `[batch_size, state_seq_len]`。
 
         Returns:
-            Tensor: 候補ロジットテンソル `[batch_size, num_options]`。
+            Tensor: 候補ごとの FP32 のロジット `[batch_size, num_options]`。無効候補はマスク値になる。
+
+        Raises:
+            ValueError: 質問種別が `None` や未知の値の場合、リストの件数がバッチサイズと違う場合、
+                またはテンソルが int64 の `[batch_size]` でない場合。
+            IndexError: PyTorch の CPU 実行で、範囲外の型の番号を渡した場合。
         """
+        # 型の誤りは、バックボーンの計算より前に検出する。
+        question_type_ids = build_question_type_ids(
+            question_type, query_ids.size(0), query_ids.device
+        )
+
         outputs = self.backbone(input_ids=query_ids, attention_mask=query_mask)
         q_hidden: Tensor = outputs.last_hidden_state
 
@@ -457,10 +480,8 @@ class SokutoQueryEvaluator(nn.Module):
         fused_hidden = self.gating(q_hidden, cross_hidden)
 
         op_mask = op_indices != -1
-        raw_op_vectors = self.gather_layer(fused_hidden, op_indices)
-        sab_op_vectors = self.sab(raw_op_vectors, op_mask=op_mask)
-        logits = self.choice_head(sab_op_vectors, op_mask=op_mask)
-        return logits
+        option_vectors = self.gather_layer(fused_hidden, op_indices)
+        return self.decision_head(option_vectors, op_mask, question_type_ids)
 
     def get_input_names(self) -> list[str]:
         """ONNX エクスポート用の入力テンソル名一覧を取得する。
@@ -472,6 +493,7 @@ class SokutoQueryEvaluator(nn.Module):
             TENSOR_QUERY_IDS,
             TENSOR_QUERY_MASK,
             TENSOR_OP_INDICES,
+            TENSOR_QUESTION_TYPE,
             TENSOR_STATE_HIDDEN_STATES,
             TENSOR_STATE_MASK,
         ]
@@ -494,6 +516,7 @@ class SokutoQueryEvaluator(nn.Module):
             TENSOR_QUERY_IDS: {0: "batch_size", 1: "query_seq_len"},
             TENSOR_QUERY_MASK: {0: "batch_size", 1: "query_seq_len"},
             TENSOR_OP_INDICES: {0: "batch_size", 1: "num_options"},
+            TENSOR_QUESTION_TYPE: {0: "batch_size"},
             TENSOR_STATE_HIDDEN_STATES: {0: "batch_size", 1: "state_seq_len"},
             TENSOR_STATE_MASK: {0: "batch_size", 1: "state_seq_len"},
             TENSOR_LOGITS: {0: "batch_size", 1: "num_options"},
@@ -528,6 +551,13 @@ class DualSeqDecisionModel(nn.Module):
         query_ids: Tensor,
         query_mask: Tensor,
         op_indices: Tensor,
+        question_type: (
+            str
+            | QuestionType
+            | list[str | QuestionType]
+            | tuple[str | QuestionType, ...]
+            | Tensor
+        ),
     ) -> Tensor:
         """State をエンコードし、その隠れ状態を用いて質問の決定ロジットを算出する。
 
@@ -537,9 +567,14 @@ class DualSeqDecisionModel(nn.Module):
             query_ids (Tensor): 質問トークン列 `[batch_size, query_seq_len]`。
             query_mask (Tensor): 質問アテンションマスク `[batch_size, query_seq_len]`。
             op_indices (Tensor): 候補マーカー位置インデックス `[batch_size, num_options]`。
+            question_type (str | QuestionType | list | tuple | Tensor): 質問種別。省略不可。
+                指定の形は `SokutoQueryEvaluator.forward` と同じ。
 
         Returns:
             Tensor: 候補ロジットテンソル `[batch_size, num_options]`。
+
+        Raises:
+            ValueError: 質問種別の指定が不正な場合。
         """
         state_hidden = self.state_encoder(
             input_ids=state_ids, attention_mask=state_mask
@@ -548,6 +583,7 @@ class DualSeqDecisionModel(nn.Module):
             query_ids=query_ids,
             query_mask=query_mask,
             op_indices=op_indices,
+            question_type=question_type,
             state_hidden_states=state_hidden,
             state_mask=state_mask,
         )

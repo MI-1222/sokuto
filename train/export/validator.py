@@ -1,16 +1,23 @@
-"""ONNX 数値整合性検証 (Parity Test) モジュール。
+"""エクスポートした ONNX を検証するモジュール。
 
-PyTorch モデルと ONNX Runtime (ORT) の推論結果を多次元バリエーションで突き合わせ、
-契約形状、動的軸の自由度、および数値的一致 (許容誤差 < 1e-5) を機械的に検証する。
+`validate_export` は、次の 2 つをまとめて実行する。どちらも学習データとサーバーを要しない。
+
+    - 形状の検証 (`validate_onnx_parity`): パディングの無い複数の形状で、
+      PyTorch と ONNX Runtime (ORT) の推論結果を突き合わせる (絶対誤差の上限は既定 1e-5)。
+    - 検証ゲート (`run_export_gates`): グラフの監査、
+      型と長さと候補数が混ざったバッチでの数値の一致 (上限 1e-4)、置換同変性、パディングの不変性。
+
+量子化後のモデルの監査と評価、Rust のサーバーとの照合、型の切り替えの確認は扱わない。
 """
 
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import onnx
 import onnxruntime as ort
 import torch
 from torch import Tensor
@@ -20,8 +27,9 @@ from contract import (
     TENSOR_INPUT_IDS,
     TENSOR_LOGITS,
     TENSOR_OP_INDICES,
+    TENSOR_QUESTION_TYPE,
 )
-from models.decision_head import JevDecisionModel
+from models.decision_head import NUM_QUESTION_TYPES, JevDecisionModel
 
 logger = logging.getLogger(__name__)
 
@@ -66,21 +74,40 @@ class TestCaseResult:
     error_message: str | None = None
 
 
-@dataclass
-class ValidationResult:
-    """ONNX パリティ検証全体の集約結果。
+@dataclass(frozen=True)
+class GateCheckResult:
+    """検証ゲート 1 つの結果。
 
     Attributes:
-        passed (bool): 全テストケースに合格したか。
-        max_abs_error (float): 全テストケースを通じて検出された最大絶対誤差。
-        test_case_results (list[TestCaseResult]): 各テストケースの個別結果リスト。
+        name (str): ゲートの識別名。`graph_audit`、`torch_onnx_parity`、`permutation`、`padding` のいずれか。
+        passed (bool): 合格フラグ。
+        max_abs_error (float | None): 比較で検出した最大絶対誤差。数値を比べないゲートは None。
+        failures (tuple[str, ...]): 満たさなかった基準の説明。
+    """
+
+    name: str
+    passed: bool
+    max_abs_error: float | None = None
+    failures: tuple[str, ...] = ()
+
+
+@dataclass
+class ValidationResult:
+    """ONNX の検証全体の集約結果。
+
+    Attributes:
+        passed (bool): 全てのテストケースと、実行した全てのゲートに合格したか。
+        max_abs_error (float): 形状の検証の全テストケースを通じて検出された最大絶対誤差。
+        test_case_results (list[TestCaseResult]): 形状の検証の個別結果リスト。
         onnx_path (str): 検証対象となった ONNX ファイルパス。
+        gates (list[GateCheckResult]): 検証ゲートの結果。ゲートを実行しない場合は空。
     """
 
     passed: bool
     max_abs_error: float
     test_case_results: list[TestCaseResult] = field(default_factory=list)
     onnx_path: str = ""
+    gates: list[GateCheckResult] = field(default_factory=list)
 
     def summary(self) -> dict[str, Any]:
         """サマリー辞書を生成する。
@@ -105,6 +132,15 @@ class ValidationResult:
                     "passed": r.passed,
                 }
                 for r in self.test_case_results
+            ],
+            "gates": [
+                {
+                    "name": gate.name,
+                    "passed": gate.passed,
+                    "max_abs_error": gate.max_abs_error,
+                    "failures": list(gate.failures),
+                }
+                for gate in self.gates
             ],
         }
 
@@ -135,6 +171,8 @@ def validate_onnx_parity(
     seed: int = 42,
 ) -> ValidationResult:
     """PyTorch モデルと ONNX Runtime の推論結果を多次元形状で比較検証する。
+
+    質問の型の番号は、行ごとに順に変え、開始する番号をケースごとにずらす。
 
     Args:
         model (JevDecisionModel): 基準となる PyTorch 決定モデル。
@@ -168,7 +206,7 @@ def validate_onnx_parity(
     model.requires_grad_(False)
     vocab_size = getattr(model.backbone.config, "vocab_size", 50368)
 
-    for name, batch_size, seq_len, num_options in cases:
+    for case_index, (name, batch_size, seq_len, num_options) in enumerate(cases):
         logger.info(
             "テストケース実行中: '%s' [B=%d, L=%d, K=%d]...",
             name,
@@ -190,11 +228,16 @@ def validate_onnx_parity(
         step = max(1, (seq_len - 2) // num_options)
         op_positions = [min(seq_len - 1, 1 + i * step) for i in range(num_options)]
         op_indices = torch.tensor([op_positions] * batch_size, dtype=torch.long)
+        question_type_ids = (
+            torch.arange(batch_size, dtype=torch.long) + case_index
+        ) % NUM_QUESTION_TYPES
 
         # 2. PyTorch モデルでの推論
         with torch.no_grad():
             t0 = time.perf_counter()
-            pt_logits_tensor: Tensor = model(input_ids, attention_mask, op_indices)
+            pt_logits_tensor: Tensor = model(
+                input_ids, attention_mask, op_indices, question_type_ids
+            )
             duration_ms = (time.perf_counter() - t0) * 1000.0
 
         pt_logits = pt_logits_tensor.cpu().numpy()
@@ -204,6 +247,7 @@ def validate_onnx_parity(
             TENSOR_INPUT_IDS: input_ids.cpu().numpy(),
             TENSOR_ATTENTION_MASK: attention_mask.cpu().numpy(),
             TENSOR_OP_INDICES: op_indices.cpu().numpy(),
+            TENSOR_QUESTION_TYPE: question_type_ids.cpu().numpy(),
         }
         ort_outputs = session.run([TENSOR_LOGITS], ort_inputs)
         ort_logits: np.ndarray = np.asarray(ort_outputs[0])
@@ -308,4 +352,141 @@ def validate_onnx_parity(
         max_abs_error=overall_max_diff,
         test_case_results=results,
         onnx_path=str(onnx_file),
+    )
+
+
+def run_export_gates(
+    model: JevDecisionModel,
+    onnx_path: Path | str,
+    seed: int = 42,
+) -> list[GateCheckResult]:
+    """エクスポートした FP32 ONNX に、学習データとサーバーを要しない検証ゲートを実行する。
+
+    実行順は次のとおり。不合格のゲートがあっても、残りのゲートを実行する。
+
+    1. `graph_audit`: グラフに型の入力と契約の版があり、決定ヘッドの重みを使うこと。
+    2. `torch_onnx_parity`: 型と長さと候補数が混ざったバッチで、PyTorch と ORT のロジットが一致すること。
+    3. `permutation`: Choice の候補の読み取り順を入れ替えると、ロジットも同じ順に入れ替わること。
+    4. `padding`: 系列長と候補数のパディングを変えても、有効な候補のロジットが変わらないこと。
+
+    `permutation` と `padding` は ORT で実行し、2 と同じ形の乱数の入力を使う。
+    出力の差が小さく欠陥を見分けられない行は、不合格になる。
+
+    Args:
+        model (JevDecisionModel): 基準となる PyTorch の決定モデル (CPU 上)。
+        onnx_path (Path | str): 検証対象の FP32 ONNX のパス。
+        seed (int): 入力の乱数のシード。バッチごとに 1 ずつずらす。
+
+    Returns:
+        list[GateCheckResult]: 実行順のゲートの結果。
+
+    Raises:
+        FileNotFoundError: `onnx_path` が無い場合。
+        ValueError: グラフの接続をたどれない場合。
+    """
+    # 各ゲートのモジュールは、`export.bundle` を経て本モジュールを読み込み、単体の CLI としても起動する。
+    # 読み込みの循環と、起動時の二重読み込みの警告を避けるため、ここで読み込む。
+    from export.behavior_gate import (
+        check_padding_invariance,
+        check_permutation_equivariance,
+        onnx_logits_runner,
+    )
+    from export.graph_audit import audit_exported_graph
+    from export.parity_gate import (
+        DEFAULT_MIXED_BATCHES,
+        build_mixed_type_batch,
+        run_torch_onnx_parity,
+    )
+
+    onnx_file = Path(onnx_path)
+    if not onnx_file.is_file():
+        raise FileNotFoundError(f"ONNX ファイルが見つかりません: {onnx_file}。")
+
+    violations = audit_exported_graph(
+        onnx.load_model(str(onnx_file)), model.decision_head
+    )
+    gates = [
+        GateCheckResult(
+            name="graph_audit", passed=not violations, failures=tuple(violations)
+        )
+    ]
+
+    parity = run_torch_onnx_parity(model, onnx_file, seed=seed)
+    gates.append(
+        GateCheckResult(
+            name="torch_onnx_parity",
+            passed=parity.passed,
+            max_abs_error=parity.max_abs_error,
+            failures=parity.failures,
+        )
+    )
+
+    vocab_size = int(model.backbone.config.vocab_size)
+    batches = [
+        build_mixed_type_batch(rows, vocab_size=vocab_size, seed=seed + index)
+        for index, rows in enumerate(DEFAULT_MIXED_BATCHES)
+    ]
+    run = onnx_logits_runner(onnx_file)
+    for name, check in (
+        ("permutation", check_permutation_equivariance),
+        ("padding", check_padding_invariance),
+    ):
+        report = check(run, batches)
+        gates.append(
+            GateCheckResult(
+                name=name,
+                passed=report.passed,
+                max_abs_error=report.max_abs_error,
+                failures=report.failures,
+            )
+        )
+
+    for gate in gates:
+        error = (
+            "" if gate.max_abs_error is None else f" (最大差 {gate.max_abs_error:.3e})"
+        )
+        if gate.passed:
+            logger.info("ゲート '%s' 合格%s。", gate.name, error)
+        else:
+            logger.error(
+                "ゲート '%s' 不合格%s: %s", gate.name, error, " ".join(gate.failures)
+            )
+    return gates
+
+
+def validate_export(
+    model: JevDecisionModel,
+    onnx_path: Path | str,
+    tolerance_atol: float = DEFAULT_ATOL,
+    tolerance_rtol: float = DEFAULT_RTOL,
+    seed: int = 42,
+) -> ValidationResult:
+    """形状の検証と検証ゲートをまとめて実行し、全てに合格した場合を合格とする。
+
+    Args:
+        model (JevDecisionModel): 基準となる PyTorch の決定モデル (CPU 上)。
+        onnx_path (Path | str): 検証対象の FP32 ONNX のパス。
+        tolerance_atol (float): 形状の検証の最大絶対誤差の許容値。ゲートの上限は変えない。
+        tolerance_rtol (float): 形状の検証の相対誤差の許容値。
+        seed (int): 入力の乱数のシード。
+
+    Returns:
+        ValidationResult: 形状の検証の結果に、ゲートの結果と総合の合否を加えたもの。
+
+    Raises:
+        FileNotFoundError: `onnx_path` が無い場合。
+        ValueError: グラフの接続をたどれない場合。
+    """
+    matrix = validate_onnx_parity(
+        model=model,
+        onnx_path=onnx_path,
+        tolerance_atol=tolerance_atol,
+        tolerance_rtol=tolerance_rtol,
+        seed=seed,
+    )
+    gates = run_export_gates(model, onnx_path, seed=seed)
+    return replace(
+        matrix,
+        passed=matrix.passed and all(gate.passed for gate in gates),
+        gates=gates,
     )

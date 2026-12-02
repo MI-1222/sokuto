@@ -32,6 +32,9 @@ Choice、Score、Noul、OOD の各評価モジュールを順に呼び、最後�
 - 基準時刻の設定 (`--reference-time`、`--no-attach-reference-time`、同じ内容の環境変数) は、`--model-dir` で
   起動するサーバーに引数として渡し、`suite.json` の `reference_time_settings` に記録する。
   `--base-url` のサーバーの設定は分からないため、記録は null となる。
+- 旧構成 (契約 v1) のモデルを測る場合は、`--allow-contract-v1` (または環境変数 `SOKUTO_ALLOW_CONTRACT_V1`) を
+  指定する。サーバーは既定で旧構成のモデルを拒否する。`--model-dir` で起動するサーバーに引数として渡し、
+  `suite.json` の `allow_contract_v1` に記録する。`--base-url` のサーバーの設定は分からないため、記録は null となる。
 - Banking77-ja の受け皿の意図は、既定で除く。`--include-catch-all` を指定すると、
   Choice と OOD の評価に同じ引数を渡して含め、`suite.json` の `include_catch_all` に記録する。
 """
@@ -162,6 +165,9 @@ REFERENCE_TIME_ENV = "SOKUTO_REFERENCE_TIME"
 
 NO_ATTACH_REFERENCE_TIME_ENV = "SOKUTO_NO_ATTACH_REFERENCE_TIME"
 """State の末尾への基準時刻の付加を止めるサーバーの環境変数。"""
+
+ALLOW_CONTRACT_V1_ENV = "SOKUTO_ALLOW_CONTRACT_V1"
+"""旧構成 (契約 v1) のモデルの読み込みを許すサーバーの環境変数。"""
 
 ENV_TRUE_VALUES: tuple[str, ...] = ("1", "true", "yes", "on")
 """サーバーが環境変数の真と解釈する値 (大文字小文字は区別しない)。サーバーの解釈と揃える。"""
@@ -543,11 +549,28 @@ def resolve_reference_time_settings(
     )
 
 
+def resolve_allow_contract_v1(flag: bool, environ: Mapping[str, str]) -> bool:
+    """引数と環境変数から、起動するサーバーで旧構成 (契約 v1) のモデルの読み込みを許すかを決める。
+
+    起動するサーバーは環境変数を引き継ぐため、引数が無くても、環境変数が真ならサーバーは読み込みを許す。
+    環境変数は `ENV_TRUE_VALUES` の場合 (大文字小文字は区別しない) だけ真とし、サーバーの解釈と揃える。
+
+    Args:
+        flag (bool): `--allow-contract-v1` を指定したか。
+        environ (Mapping[str, str]): 起動するサーバーに引き継ぐ環境変数。
+
+    Returns:
+        bool: 読み込みを許す場合は True。
+    """
+    return flag or environ.get(ALLOW_CONTRACT_V1_ENV, "").lower() in ENV_TRUE_VALUES
+
+
 def server_command(
     sokuto_bin: Path,
     model_dir: Path,
     port: int,
     settings: ReferenceTimeSettings | None = None,
+    allow_contract_v1: bool = False,
 ) -> list[str]:
     """評価用のサーバーを起動するコマンドを作る。
 
@@ -558,6 +581,7 @@ def server_command(
         model_dir (Path): モデルのバンドルのディレクトリ。
         port (int): 待ち受けるポート。
         settings (ReferenceTimeSettings | None): 基準時刻の設定。None または既定値なら引数を足さない。
+        allow_contract_v1 (bool): 旧構成 (契約 v1) のモデルの読み込みを許すか。True なら互換フラグを足す。
 
     Returns:
         list[str]: コマンドの並び。
@@ -579,6 +603,8 @@ def server_command(
             command += ["--reference-time", settings.reference_time]
         if not settings.attach_reference_time:
             command.append("--no-attach-reference-time")
+    if allow_contract_v1:
+        command.append("--allow-contract-v1")
     return command
 
 
@@ -828,6 +854,7 @@ def managed_server(
     log_path: Path,
     startup_timeout_sec: float = SERVER_STARTUP_TIMEOUT_SEC,
     settings: ReferenceTimeSettings | None = None,
+    allow_contract_v1: bool = False,
 ) -> Iterator[str]:
     """評価用のサーバーを起動し、推論の準備が済む (`GET /ready` が 200) まで待ってからベース URL を渡す。終了時にサーバーを止める。
 
@@ -842,6 +869,7 @@ def managed_server(
         log_path (Path): サーバーの出力の保存先 (追記する)。
         startup_timeout_sec (float): 起動を待つ秒数の上限。
         settings (ReferenceTimeSettings | None): 起動コマンドに足す基準時刻の設定。
+        allow_contract_v1 (bool): 旧構成 (契約 v1) のモデルの読み込みを許す互換フラグを足すか。
 
     Yields:
         str: サーバーのベース URL。
@@ -852,7 +880,9 @@ def managed_server(
     base_url = f"http://127.0.0.1:{port}"
     if _responds(base_url):
         raise RuntimeError(f"ポート {port} で既に別のサーバーが応答しています。")
-    command = server_command(sokuto_bin, model_dir, port, settings)
+    command = server_command(
+        sokuto_bin, model_dir, port, settings, allow_contract_v1=allow_contract_v1
+    )
     with log_path.open("a", encoding="utf-8") as log:
         log.write(f"=== [{_now()}] サーバーを起動: {' '.join(command)} ===\n")
         log.flush()
@@ -902,6 +932,8 @@ class SuiteManifest:
         server_command (list[str] | None): サーバーの起動コマンド。
         reference_time_settings (ReferenceTimeSettings | None): 起動したサーバーの基準時刻の設定。
             起動済みのサーバーを使った場合は、設定が分からないため None。
+        allow_contract_v1 (bool | None): 起動したサーバーで、旧構成 (契約 v1) のモデルの読み込みを許したか。
+            起動済みのサーバーを使った場合は、設定が分からないため None。
         inputs (dict[str, str | None]): 外部データのパス。
         include_catch_all (bool): Banking77-ja の受け皿の意図を含めて測ったか。
         steps (list[dict[str, Any]]): 評価ごとの結果 (`StepResult`)。
@@ -921,6 +953,7 @@ class SuiteManifest:
     model_sha256: str | None = None
     server_command: list[str] | None = None
     reference_time_settings: ReferenceTimeSettings | None = None
+    allow_contract_v1: bool | None = None
     include_catch_all: bool = False
     steps: list[dict[str, Any]] = field(default_factory=list)
     derived: str | None = None
@@ -969,6 +1002,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--no-attach-reference-time",
         action="store_true",
         help="起動するサーバーで、State の末尾への基準時刻の付加を止める。--model-dir と併用する。",
+    )
+    run.add_argument(
+        "--allow-contract-v1",
+        action="store_true",
+        help="起動するサーバーで、旧構成 (契約 v1) のモデルの読み込みを許す。--model-dir と併用する。",
     )
     run.add_argument("--output-dir", type=Path, required=True)
     run.add_argument(
@@ -1054,6 +1092,7 @@ def _run_suite(args: argparse.Namespace, argv: list[str]) -> None:
         raise SystemExit(str(error)) from error
     problems = missing_inputs(steps, inputs)
     settings: ReferenceTimeSettings | None = None
+    allow_contract_v1: bool | None = None
     if args.model_dir is not None:
         try:
             settings = resolve_reference_time_settings(
@@ -1061,6 +1100,9 @@ def _run_suite(args: argparse.Namespace, argv: list[str]) -> None:
             )
         except ValueError as error:
             problems.append(str(error))
+        allow_contract_v1 = resolve_allow_contract_v1(
+            args.allow_contract_v1, os.environ
+        )
         if not (args.model_dir / "model.onnx").is_file():
             problems.append(f"モデルがありません: {args.model_dir / 'model.onnx'}。")
         if not args.sokuto_bin.is_file():
@@ -1071,6 +1113,7 @@ def _run_suite(args: argparse.Namespace, argv: list[str]) -> None:
             for option, is_given in (
                 ("--reference-time", args.reference_time is not None),
                 ("--no-attach-reference-time", args.no_attach_reference_time),
+                ("--allow-contract-v1", args.allow_contract_v1),
             )
             if is_given
         ]
@@ -1094,6 +1137,7 @@ def _run_suite(args: argparse.Namespace, argv: list[str]) -> None:
             args.port,
             output_dir / "server.log",
             settings=settings,
+            allow_contract_v1=bool(allow_contract_v1),
         )
     else:
         server = contextlib.nullcontext(args.base_url)
@@ -1115,9 +1159,14 @@ def _run_suite(args: argparse.Namespace, argv: list[str]) -> None:
             manifest.model_dir = str(args.model_dir)
             manifest.model_sha256 = file_sha256(args.model_dir / "model.onnx")
             manifest.server_command = server_command(
-                args.sokuto_bin, args.model_dir, args.port, settings
+                args.sokuto_bin,
+                args.model_dir,
+                args.port,
+                settings,
+                allow_contract_v1=bool(allow_contract_v1),
             )
             manifest.reference_time_settings = settings
+            manifest.allow_contract_v1 = allow_contract_v1
         manifest.write(output_dir)
 
         def on_result(result: StepResult) -> None:

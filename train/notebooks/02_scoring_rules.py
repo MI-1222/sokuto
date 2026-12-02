@@ -450,6 +450,7 @@ def _(
                     input_ids=_input_ids,
                     attention_mask=_attention_mask,
                     op_indices=_op_indices,
+                    question_type=_q_types,
                 )
 
                 _evaluator.update(

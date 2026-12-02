@@ -175,7 +175,8 @@ impl InferenceEngine {
 
     /// 事前パッキング済みバッチトークン列を受け取り、推論結果を指定されたスライスに書き込む。
     ///
-    /// 借用ビュー (`TensorRef`) によりゼロコピーで ONNX Runtime に渡される。
+    /// 推論は [`InferenceEngine::forward_raw_into`] で行う。系列長が 4 の倍数でない場合は、
+    /// 同じメソッドが入力を複製して末尾を足すため、`batch` の系列長とモデルに渡す系列長は異なる。
     ///
     /// # 引数
     /// - `batch`: パディングおよび平坦化済みのバッチトークナイズ結果。
@@ -189,6 +190,7 @@ impl InferenceEngine {
             &batch.input_ids,
             &batch.attention_mask,
             &batch.op_indices,
+            &batch.question_types,
             batch.dims,
             out_logits,
         )
@@ -1188,7 +1190,9 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use super::*;
-    use sokuto_core::contract::model_spec::{MAX_NUM_OPTIONS, ModelInputDimensions};
+    use sokuto_core::contract::model_spec::{
+        MAX_NUM_OPTIONS, ModelInputDimensions, question_type_id,
+    };
     use sokuto_core::gating::DecisionRoute;
 
     #[test]
@@ -1282,6 +1286,10 @@ mod tests {
             input_ids: vec![],
             attention_mask: vec![],
             op_indices: vec![],
+            question_types: vec![
+                question_type_id(QuestionType::Choice),
+                question_type_id(QuestionType::Noul),
+            ],
             dims: ModelInputDimensions {
                 batch_size: 2,
                 sequence_length: 1,
@@ -1503,6 +1511,10 @@ mod tests {
             input_ids: vec![],
             attention_mask: vec![],
             op_indices: vec![],
+            question_types: vec![
+                question_type_id(QuestionType::Choice),
+                question_type_id(QuestionType::Noul),
+            ],
             dims: ModelInputDimensions {
                 batch_size: 2,
                 sequence_length: 1,

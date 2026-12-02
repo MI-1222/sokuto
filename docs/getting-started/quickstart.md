@@ -74,6 +74,10 @@ cd sokuto
 docker compose up -d sokuto-cpu
 ```
 
+> [!NOTE]
+> 配布モデルは旧構成(契約 v1)のため、`docker-compose.yml` は互換フラグを環境変数 `SOKUTO_ALLOW_CONTRACT_V1=1` で指定しています。
+> 詳細は [インストールガイド](installation.md#配布モデルと互換フラグ) を参照してください。
+
 コンテナログを確認して、モデルのロード完了とサーバー起動を確認します。
 
 ```bash
@@ -84,6 +88,7 @@ docker compose logs -f sokuto-cpu
 
 ```text
 INFO sokuto_cli::commands::serve: sokuto サーバーを起動します (モデル: /models/default, アドレス: 0.0.0.0:3000, セッションプール数: 2)...
+WARN sokuto_runtime::engine::session: 互換フラグにより、契約 v1 (旧構成) のモデルを読み込みます。
 INFO sokuto_cli::commands::serve: 較正温度設定をロードしました: /models/default/calibration.json
 INFO sokuto_server: HTTP サーバーを起動します (アドレス: http://0.0.0.0:3000)...
 INFO sokuto_server: Swagger UI: http://0.0.0.0:3000/swagger-ui

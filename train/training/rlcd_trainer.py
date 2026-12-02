@@ -28,7 +28,7 @@ from transformers import (
 )
 
 from models.backbone import save_tokenizer_for_runtime
-from models.decision_head import JevDecisionModel
+from models.decision_head import FILM_PARAMETER_NAME, JevDecisionModel
 from training.metrics import MetricsTracker
 from training.rlcd_config import RLCDConfig
 from training.rlcd_loss import RLCDLoss
@@ -161,7 +161,7 @@ def create_rlcd_optimizer_param_groups(
     """層別学習率 (Differential LR) および重み減衰除外を考慮したパラメータグループを構築する。
 
     数理仕様:
-    1. デシジョンヘッド層 (ChoiceHead, CoralOrdinalHead, NoulHead, SAB, OptionGatherLayer):
+    1. デシジョンヘッド層 (decision_head / gather_layer):
        学習率 lr_head (デフォルト: config.learning_rate)。
     2. 入力埋め込み層 ([OP] トークンを含む Embedding Layer):
        学習率 lr_embed (デフォルト: config.learning_rate * 0.5)。
@@ -169,6 +169,7 @@ def create_rlcd_optimizer_param_groups(
        学習率 lr_backbone (デフォルト: config.learning_rate * config.backbone_lr_ratio)。
     4. バイアスおよび LayerNorm パラメータ:
        重み減衰 (weight decay) をゼロとし、過度な正則化によるバイアス崩壊を防ぐ。
+       FiLM の埋め込み (`FILM_PARAMETER_NAME` を名前に含むもの) も重み減衰をゼロとする。
 
     Args:
         model (torch.nn.Module): 最適化対象のポリシーモデル。
@@ -193,6 +194,7 @@ def create_rlcd_optimizer_param_groups(
         "layer_norm.weight",
         "norm.weight",
         "norm.bias",
+        FILM_PARAMETER_NAME,
     ]
 
     head_decay: list[torch.nn.Parameter] = []
@@ -208,16 +210,7 @@ def create_rlcd_optimizer_param_groups(
 
         is_no_decay = any(nd in name for nd in no_decay)
 
-        if name.startswith(
-            (
-                "decision_head",
-                "choice_head",
-                "score_head",
-                "noul_head",
-                "sab",
-                "gather_layer",
-            )
-        ):
+        if name.startswith(("decision_head", "gather_layer")):
             if is_no_decay:
                 head_no_decay.append(param)
             else:
@@ -284,7 +277,7 @@ def _forward_decision_model(
 
     数理・実装仕様:
     モデルが `question_type` や `op_mask` 引数をサポートしている場合 (JevDecisionModel 等) は
-    質問タイプ (CORAL / Noul / Choice) に応じた決定ヘッドへ動的ルーティングする。
+    質問タイプと有効候補マスクをモデルに渡す。
     単体テスト用ダミーモデルなど追加引数を受け取らないモデルに対しては
     自動的にキーワード引数なしのシグネチャへフォールバックする。
 
@@ -375,14 +368,7 @@ class RLCDTrainer:
 
         # バックボーン完全凍結フラグが有効な場合、ポリシー側のバックボーンも凍結
         if self.config.freeze_backbone:
-            head_prefixes = (
-                "decision_head",
-                "choice_head",
-                "score_head",
-                "noul_head",
-                "sab",
-                "gather_layer",
-            )
+            head_prefixes = ("decision_head", "gather_layer")
             for name, param in self.policy_model.named_parameters():
                 if not name.startswith(head_prefixes):
                     param.requires_grad = False

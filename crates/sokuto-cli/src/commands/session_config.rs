@@ -3,9 +3,11 @@
 //! CLI 引数に基づき ONNX Runtime の `SessionConfig` を構築するビルダーおよび
 //! Execution Provider のパース処理を提供する。
 
+use std::convert::Infallible;
+
 use crate::error::CliError;
 use sokuto_runtime::engine::{ExecutionProvider, SessionConfig};
-use sokuto_server::bootstrap::preferred_providers_for;
+use sokuto_server::bootstrap::{preferred_providers_for, resolve_allow_contract_v1};
 
 /// CLI 引数用の Execution Provider (実行バックエンド) 指定。
 #[derive(
@@ -114,6 +116,25 @@ pub struct SessionArgs {
     /// CPU メモリアリーナを無効化する (OS アロケータ mimalloc に都度返却)。
     #[arg(long, env = "SOKUTO_NO_MEM_ARENA", default_value_t = false)]
     pub no_mem_arena: bool,
+
+    /// 契約 v1 (旧構成) のモデルの読み込みを許可する。
+    ///
+    /// 未指定の場合は読み込みを拒否する。
+    /// 環境変数は `1`, `true`, `yes`, `on` で有効になり、解釈できない値は無効とする。
+    #[arg(
+        long,
+        env = "SOKUTO_ALLOW_CONTRACT_V1",
+        action = clap::ArgAction::SetTrue,
+        value_parser = parse_allow_contract_v1
+    )]
+    pub allow_contract_v1: bool,
+}
+
+/// `--allow-contract-v1` の値を、`sokuto-server` の環境変数と同じ規則で解釈する。
+///
+/// フラグを指定した場合は `true` が、環境変数を指定した場合はその値が渡される。
+fn parse_allow_contract_v1(raw: &str) -> Result<bool, Infallible> {
+    Ok(resolve_allow_contract_v1(Some(raw)))
 }
 
 /// [`SessionArgs`] の型エイリアス。
@@ -133,6 +154,7 @@ impl SessionArgs {
             .inter_threads(self.inter_threads)
             .provider_opt(self.provider)
             .enable_mem_arena(self.enable_mem_arena())
+            .allow_contract_v1(self.allow_contract_v1)
     }
 
     /// 設定内容から [`SessionConfig`] を構築する。
@@ -149,6 +171,7 @@ pub struct SessionConfigBuilder {
     inter_threads: Option<usize>,
     provider: Option<ExecutionProvider>,
     enable_mem_arena: Option<bool>,
+    allow_contract_v1: bool,
 }
 
 impl Default for SessionConfigBuilder {
@@ -159,6 +182,7 @@ impl Default for SessionConfigBuilder {
             inter_threads: None,
             provider: None,
             enable_mem_arena: None,
+            allow_contract_v1: false,
         }
     }
 }
@@ -217,6 +241,12 @@ impl SessionConfigBuilder {
         self
     }
 
+    /// 契約 v1 (旧構成) のモデルの読み込みの可否を設定する。
+    pub fn allow_contract_v1(mut self, allow: bool) -> Self {
+        self.allow_contract_v1 = allow;
+        self
+    }
+
     /// 設定内容から [`SessionConfig`] を構築する。
     ///
     /// `Auto` の場合はデフォルトの優先リストを、特定プロバイダの場合は
@@ -228,6 +258,7 @@ impl SessionConfigBuilder {
             pool_size: self.pool_size.max(1),
             intra_threads: self.intra_threads,
             inter_threads: self.inter_threads.or(Some(1)),
+            allow_contract_v1: self.allow_contract_v1,
             ..Default::default()
         };
 
@@ -386,6 +417,7 @@ mod tests {
             intra_threads: Some(2),
             inter_threads: Some(1),
             no_mem_arena: false,
+            allow_contract_v1: false,
         };
         assert!(args.enable_mem_arena());
         let config = args.build_config();

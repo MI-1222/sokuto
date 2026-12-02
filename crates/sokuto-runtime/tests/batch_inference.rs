@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
-use sokuto_core::contract::{CalibrationConfig, OP_INDEX_PADDING};
+use sokuto_core::contract::{CalibrationConfig, OP_INDEX_PADDING, question_type_id};
 use sokuto_core::schema::Question;
 use sokuto_runtime::engine::{BatchScratchpad, InferenceEngine, SessionConfig};
 use sokuto_runtime::tokenizer::JevTokenizer;
@@ -183,8 +183,11 @@ fn collect_parity_logits(model_dir: &Path) -> Option<Vec<ParityLogits>> {
     }
 
     let tokenizer = JevTokenizer::from_file(&tokenizer_path).expect("トークナイザーロード失敗。");
-    let engine =
-        InferenceEngine::new(&model_path, SessionConfig::cpu_only()).expect("モデルロード失敗。");
+    let engine = InferenceEngine::new(
+        &model_path,
+        SessionConfig::cpu_only().with_allow_contract_v1(true),
+    )
+    .expect("モデルロード失敗。");
 
     let state = "システム監視ログ: サーバー CPU 使用率が 98% に達し、応答遅延が発生しています。";
 
@@ -240,6 +243,7 @@ fn collect_parity_logits(model_dir: &Path) -> Option<Vec<ParityLogits>> {
                     &tokenized.input_ids,
                     &tokenized.attention_mask,
                     &tokenized.op_indices,
+                    &[question_type_id(tokenized.question_type)],
                     dims,
                 )
                 .expect("単一推論失敗。")[0]
@@ -346,8 +350,11 @@ fn test_gather_safety_with_disparate_candidate_counts() {
     }
 
     let tokenizer = JevTokenizer::from_file(&tokenizer_path).expect("トークナイザーロード失敗。");
-    let engine =
-        InferenceEngine::new(&model_path, SessionConfig::cpu_only()).expect("モデルロード失敗。");
+    let engine = InferenceEngine::new(
+        &model_path,
+        SessionConfig::cpu_only().with_allow_contract_v1(true),
+    )
+    .expect("モデルロード失敗。");
 
     let state = "顧客サポート問い合わせ: 決済エラーが発生しました。";
 
@@ -451,8 +458,11 @@ fn test_evaluate_batch_questions_and_scratchpad_parity() {
     }
 
     let tokenizer = JevTokenizer::from_file(&tokenizer_path).expect("トークナイザーロード失敗。");
-    let engine =
-        InferenceEngine::new(&model_path, SessionConfig::cpu_only()).expect("モデルロード失敗。");
+    let engine = InferenceEngine::new(
+        &model_path,
+        SessionConfig::cpu_only().with_allow_contract_v1(true),
+    )
+    .expect("モデルロード失敗。");
 
     let calib_config = if calib_path.exists() {
         let content = std::fs::read_to_string(&calib_path).expect("較正ファイル読み込み失敗。");
@@ -538,8 +548,11 @@ fn test_chunked_batch_inference_parity() {
     }
 
     let tokenizer = JevTokenizer::from_file(&tokenizer_path).expect("トークナイザーロード失敗。");
-    let engine =
-        InferenceEngine::new(&model_path, SessionConfig::cpu_only()).expect("モデルロード失敗。");
+    let engine = InferenceEngine::new(
+        &model_path,
+        SessionConfig::cpu_only().with_allow_contract_v1(true),
+    )
+    .expect("モデルロード失敗。");
 
     let calib_config = if calib_path.exists() {
         let content = std::fs::read_to_string(&calib_path).expect("較正ファイル読み込み失敗。");
@@ -593,8 +606,11 @@ fn test_batch_questions_empty_consistency() {
     }
 
     let tokenizer = JevTokenizer::from_file(&tokenizer_path).expect("トークナイザーのロード失敗。");
-    let engine =
-        InferenceEngine::new(&model_path, SessionConfig::cpu_only()).expect("モデルロード失敗。");
+    let engine = InferenceEngine::new(
+        &model_path,
+        SessionConfig::cpu_only().with_allow_contract_v1(true),
+    )
+    .expect("モデルロード失敗。");
 
     let calib_config = CalibrationConfig::default();
     let state = "ユーザーからのフィードバック: テスト用共通文脈。";

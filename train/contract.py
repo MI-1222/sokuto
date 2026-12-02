@@ -18,6 +18,9 @@ TENSOR_ATTENTION_MASK: str = "attention_mask"
 TENSOR_OP_INDICES: str = "op_indices"
 """オプションマーカー位置インデックステンソル名。"""
 
+TENSOR_QUESTION_TYPE: str = "question_type"
+"""質問の型の番号テンソル名 (int64、形状 [batch_size]。0: Choice、1: Score、2: Noul)。"""
+
 TENSOR_LOGITS: str = "logits"
 """決定ヘッド出力ロジットテンソル名。"""
 
@@ -38,6 +41,12 @@ TOKEN_OPTION_MARKER: str = "[OP]"
 
 MAX_SEQUENCE_LENGTH: int = 8192
 """許容される最大入力トークン系列長。"""
+
+METADATA_KEY_CONTRACT_VERSION: str = "sokuto.contract_version"
+"""ONNX の `metadata_props` に契約の版を記録するキー。"""
+
+CONTRACT_VERSION: str = "2.0"
+"""現行の契約の版。入力に `question_type` を持つモデルが対象。"""
 
 MAX_NUM_OPTIONS: int = 255
 """単一質問あたりの最大候補数。"""
@@ -236,20 +245,32 @@ class CalibrationConfig:
         default_temperature (float): バケットに合致しない場合に使用するフォールバック温度。
         temperature_map (TemperatureMap): プリミティブ別の温度テーブル。
         gating_thresholds (GatingThresholds): 確信度ゲーティング閾値設定。
+        contract_version (str | None): 対応するモデルの契約の版。版を持たないモデルや、
+            モデルと対応付けていない設定は None。
+        model_sha256 (str | None): 対応する `model.onnx` の SHA-256 (小文字の 16 進表記)。
+            モデルと対応付けていない設定は None。
     """
 
     version: str = "1.0"
     default_temperature: float = 1.0
     temperature_map: TemperatureMap = field(default_factory=TemperatureMap)
     gating_thresholds: GatingThresholds = field(default_factory=GatingThresholds)
+    contract_version: str | None = None
+    model_sha256: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """辞書オブジェクトへ変換する。
 
+        `contract_version` と `model_sha256` は、None の場合にキーを含めない。
+
         Returns:
             dict[str, Any]: シリアライズ可能な辞書表現。
         """
-        return asdict(self)
+        data = asdict(self)
+        for key in ("contract_version", "model_sha256"):
+            if data[key] is None:
+                del data[key]
+        return data
 
     def to_json(self, indent: int = 2) -> str:
         """JSON 文字列へ変換する。
@@ -307,4 +328,6 @@ class CalibrationConfig:
             default_temperature=data.get("default_temperature", 1.0),
             temperature_map=temp_map,
             gating_thresholds=gating_thresholds,
+            contract_version=data.get("contract_version"),
+            model_sha256=data.get("model_sha256"),
         )

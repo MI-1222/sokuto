@@ -3,6 +3,7 @@
 長文 State エンコーダ (`state_encoder.onnx`) と質問評価エンジン (`query_evaluator.onnx`) を
 独立した 2 つの ONNX 計算グラフとして出力し、動的軸の適合性および
 PyTorch Eager 実行との数値パリティ (Atol <= 1e-4) を検証する。
+質問側のグラフは質問の型の番号 `question_type` を入力に持ち、契約の版を `metadata_props` に記録する。
 """
 
 import argparse
@@ -16,15 +17,20 @@ import torch
 from torch import Tensor
 
 from contract import (
+    CONTRACT_VERSION,
+    METADATA_KEY_CONTRACT_VERSION,
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
     TENSOR_OP_INDICES,
     TENSOR_QUERY_IDS,
     TENSOR_QUERY_MASK,
+    TENSOR_QUESTION_TYPE,
     TENSOR_STATE_HIDDEN_STATES,
     TENSOR_STATE_MASK,
 )
+from export.exporter import build_dummy_inputs
 from models.backbone import DEFAULT_BACKBONE_MODEL_ID, prepare_backbone_and_tokenizer
+from models.decision_head import NUM_QUESTION_TYPES
 from models.dual_seq import SokutoQueryEvaluator, SokutoStateEncoder
 
 logger = logging.getLogger(__name__)
@@ -38,7 +44,7 @@ def export_dual_models(
     query_evaluator: SokutoQueryEvaluator,
     output_dir: Path | str,
     opset_version: int = DEFAULT_DUAL_OPSET_VERSION,
-    dummy_batch_size: int = 1,
+    dummy_batch_size: int = NUM_QUESTION_TYPES,
     dummy_state_seq_len: int = 32,
     dummy_query_seq_len: int = 16,
     dummy_num_options: int = 3,
@@ -51,19 +57,22 @@ def export_dual_models(
     内部処理手順:
     1. 両モデルを評価モード (`eval()`) に設定し勾配追跡を無効化する。
     2. バックボーンのアテンション実装を `eager` に設定して未サポートカーネルを回避する。
-    3. `state_encoder.onnx` 用のダミー入力を生成し、エクスポートおよびトポロジー検証を実行する。
-    4. `query_evaluator.onnx` 用のダミー入力を生成し、エクスポートおよびトポロジー検証を実行する。
-    5. `verify_parity=True` の場合、ONNX Runtime で推論を実行し、Eager 実行との絶対誤差が `atol` 以下であることを確認する。
+    3. `build_dummy_inputs` で、3 つの型と -1 の候補を含む質問側のダミー入力を生成する。
+    4. `state_encoder.onnx` 用のダミー入力を生成し、エクスポートおよびトポロジー検証を実行する。
+       エクスポートは、2 つのグラフとも TorchScript 方式 (`dynamo=False`) で行う。
+    5. `query_evaluator.onnx` をエクスポートし、契約の版を `metadata_props` に記録してトポロジーを検証する。
+       `state_encoder.onnx` には版を記録しない (ランタイムは質問側のモデルで版を判定する)。
+    6. `verify_parity=True` の場合、ONNX Runtime で推論を実行し、Eager 実行との絶対誤差が `atol` 以下であることを確認する。
 
     Args:
         state_encoder (SokutoStateEncoder): エクスポート対象の State エンコーダ。
         query_evaluator (SokutoQueryEvaluator): エクスポート対象の Query 評価エンジン。
         output_dir (Path | str): 出力先ディレクトリ。
         opset_version (int): ONNX Opset バージョン (デフォルト: 18)。
-        dummy_batch_size (int): トレーシングに使用するバッチサイズ。
+        dummy_batch_size (int): トレーシングに使用するバッチサイズ (型の種類数以上)。
         dummy_state_seq_len (int): トレーシングに使用する State 系列長。
-        dummy_query_seq_len (int): トレーシングに使用する Query 系列長。
-        dummy_num_options (int): トレーシングに使用する候補数。
+        dummy_query_seq_len (int): トレーシングに使用する Query 系列長 (`dummy_num_options` より大きい値)。
+        dummy_num_options (int): トレーシングに使用する候補数 (2 以上)。
         verbose (bool): 詳細ログ出力フラグ。
         verify_parity (bool): エクスポート後に ONNX Runtime パリティ検証を行うかどうか。
         atol (float): 許容最大絶対誤差 (デフォルト: 1e-4)。
@@ -72,7 +81,9 @@ def export_dual_models(
         tuple[Path, Path]: 保存された (state_encoder.onnx, query_evaluator.onnx) のパス。
 
     Raises:
-        ValueError: トポロジー検査またはパリティ検証に失敗した場合。
+        ValueError: トポロジー検査またはパリティ検証に失敗した場合、
+            ダミー入力のバッチサイズか候補数が下限より小さい場合、
+            または `dummy_query_seq_len` が `dummy_num_options` 以下の場合。
     """
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -94,7 +105,21 @@ def export_dual_models(
 
     vocab_size = getattr(state_encoder.backbone.config, "vocab_size", 50368)
 
-    # 3. StateEncoder ダミー入力作成
+    # 3. QueryEvaluator ダミー入力作成。
+    # 大きさの指定が不正な場合に片方の ONNX だけが残らないように、エクスポートより先に作る。
+    (
+        dummy_query_ids,
+        dummy_query_mask,
+        dummy_op_indices,
+        dummy_question_type,
+    ) = build_dummy_inputs(
+        vocab_size=vocab_size,
+        batch_size=dummy_batch_size,
+        seq_len=dummy_query_seq_len,
+        num_options=dummy_num_options,
+    )
+
+    # 4. StateEncoder ダミー入力作成
     dummy_state_input_ids: Tensor = torch.randint(
         0,
         min(vocab_size, 1000),
@@ -112,6 +137,8 @@ def export_dual_models(
         opset_version,
     )
 
+    # 単一モデルのエクスポート (`export_onnx_model`) と方式をそろえ、2 つのグラフとも
+    # TorchScript 方式 (`dynamo=False`) に固定する。
     torch.onnx.export(
         state_encoder,
         (dummy_state_input_ids, dummy_state_attention_mask),
@@ -130,25 +157,7 @@ def export_dual_models(
     onnx.checker.check_model(state_model_proto)
     logger.info("StateEncoder ONNX トポロジー検査に合格しました。")
 
-    # 4. QueryEvaluator ダミー入力作成
-    dummy_query_ids: Tensor = torch.randint(
-        0,
-        min(vocab_size, 1000),
-        (dummy_batch_size, dummy_query_seq_len),
-        dtype=torch.long,
-    )
-    dummy_query_mask: Tensor = torch.ones(
-        (dummy_batch_size, dummy_query_seq_len),
-        dtype=torch.long,
-    )
-
-    step = max(1, dummy_query_seq_len // (dummy_num_options + 1))
-    op_pos_list = [step * (i + 1) for i in range(dummy_num_options)]
-    dummy_op_indices: Tensor = torch.tensor(
-        [op_pos_list] * dummy_batch_size,
-        dtype=torch.long,
-    )
-
+    # 5. QueryEvaluator のエクスポート
     # StateEncoder の出力または同形状のダミー隠れ状態
     with torch.no_grad():
         dummy_state_hidden: Tensor = state_encoder(
@@ -167,6 +176,7 @@ def export_dual_models(
             dummy_query_ids,
             dummy_query_mask,
             dummy_op_indices,
+            dummy_question_type,
             dummy_state_hidden,
             dummy_state_attention_mask,
         ),
@@ -180,12 +190,16 @@ def export_dual_models(
         verbose=verbose,
     )
 
-    # QueryEvaluator トポロジー検証
+    # QueryEvaluator トポロジー検証と、契約の版の記録
     query_model_proto = onnx.load(str(query_onnx_path))
     onnx.checker.check_model(query_model_proto)
     logger.info("QueryEvaluator ONNX トポロジー検査に合格しました。")
+    query_model_proto.metadata_props.add(
+        key=METADATA_KEY_CONTRACT_VERSION, value=CONTRACT_VERSION
+    )
+    onnx.save_model(query_model_proto, str(query_onnx_path))
 
-    # 5. 数値パリティ検証
+    # 6. 数値パリティ検証
     if verify_parity:
         logger.info("ONNX Runtime パリティ検証を開始します (許容 Atol: %e)...", atol)
         opts = ort.SessionOptions()
@@ -223,6 +237,7 @@ def export_dual_models(
                 dummy_query_ids,
                 dummy_query_mask,
                 dummy_op_indices,
+                dummy_question_type,
                 dummy_state_hidden,
                 dummy_state_attention_mask,
             )
@@ -231,6 +246,7 @@ def export_dual_models(
             TENSOR_QUERY_IDS: dummy_query_ids.cpu().numpy(),
             TENSOR_QUERY_MASK: dummy_query_mask.cpu().numpy(),
             TENSOR_OP_INDICES: dummy_op_indices.cpu().numpy(),
+            TENSOR_QUESTION_TYPE: dummy_question_type.cpu().numpy(),
             TENSOR_STATE_HIDDEN_STATES: ort_state_hidden,
             TENSOR_STATE_MASK: dummy_state_attention_mask.cpu().numpy(),
         }

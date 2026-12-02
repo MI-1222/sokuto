@@ -45,6 +45,41 @@ pub const DEFAULT_STATE_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// State キャッシュ TTL 秒数の既定値。
 pub const DEFAULT_STATE_CACHE_TTL_SECS: u64 = 600;
 
+/// `sokuto-server` の実行ファイルで、`RUST_LOG` が無い場合に使うログのフィルタ。
+///
+/// # Notes
+/// モデルの読み込みで出る警告 (互換フラグで旧構成のモデルを読み込んだ場合など) は
+/// `sokuto_runtime` と `sokuto_core` から出るため、両方を含める。
+pub const DEFAULT_SERVER_LOG_FILTER: &str =
+    "sokuto_server=info,sokuto_runtime=info,sokuto_core=info,tower_http=info";
+
+/// 処理を止めたエラーを、利用者向けの説明 (`Display`) で書き出す。
+///
+/// # Overview
+/// `main` がエラーを返すと、Rust は型の名前 (`Debug`) で表示し、エラー型の説明文が見えない。
+/// 実行ファイルの `main` はこの関数でエラーを書き出し、失敗の終了コードを返す。
+///
+/// # Arguments
+/// - `writer`: 書き出し先。通常は標準エラー出力。
+/// - `error`: 書き出すエラー。
+///
+/// # Errors
+/// - 書き出しに失敗した場合は、その `std::io::Error` を返す。
+///
+/// # Examples
+/// ```
+/// let mut buffer = Vec::new();
+/// let error = std::io::Error::other("モデルを読み込めません。");
+/// sokuto_server::bootstrap::write_fatal_error(&mut buffer, &error).unwrap();
+/// assert_eq!(String::from_utf8(buffer).unwrap(), "エラー: モデルを読み込めません。\n");
+/// ```
+pub fn write_fatal_error(
+    writer: &mut impl std::io::Write,
+    error: &dyn std::error::Error,
+) -> std::io::Result<()> {
+    writeln!(writer, "エラー: {error}")
+}
+
 /// 起動設定の構築およびサーバー起動で発生するエラー型。
 #[derive(Debug, thiserror::Error)]
 pub enum BootstrapError {
@@ -205,6 +240,7 @@ impl ServerBootstrapConfig {
     /// | `SOKUTO_INTRA_THREADS`, `SOKUTO_INTER_THREADS` | ONNX Runtime のスレッド数 |
     /// | `SOKUTO_PROVIDER` | 優先 Execution Provider |
     /// | `SOKUTO_NO_MEM_ARENA` | 真でメモリアリーナを無効化 |
+    /// | `SOKUTO_ALLOW_CONTRACT_V1` | 真で契約 v1 (旧構成) のモデルの読み込みを許可 (既定は拒否) |
     /// | `SOKUTO_CORS_ALLOWED_ORIGINS` | CORS 許可オリジン (カンマ区切り) |
     /// | `SOKUTO_AUTO_HIERARCHICAL` | 透過的粗密ルーティングの有効化 |
     /// | `SOKUTO_STATE_CACHE_*` | [`StateCacheConfig::from_env`] を参照 |
@@ -373,6 +409,17 @@ pub fn resolve_attach_reference_time(raw: Option<&str>) -> bool {
     !parse_env_bool("SOKUTO_NO_ATTACH_REFERENCE_TIME", raw).unwrap_or(false)
 }
 
+/// 環境変数 `SOKUTO_ALLOW_CONTRACT_V1` の値から、契約 v1 (旧構成) のモデルの読み込みを許可するかを決める。
+///
+/// `sokuto-server` と `sokuto serve`, `sokuto benchmark` が同じ解釈を使うための関数である。
+/// 値の解釈は [`parse_env_bool`] に従う。未指定または解釈できない値の場合は許可しない。
+///
+/// # 引数
+/// - `raw`: 指定された値。未指定の場合は `None`。
+pub fn resolve_allow_contract_v1(raw: Option<&str>) -> bool {
+    parse_env_bool("SOKUTO_ALLOW_CONTRACT_V1", raw).unwrap_or(false)
+}
+
 /// モデルディレクトリと必須成果物 (`model.onnx`, `tokenizer.json`) の存在を検証する。
 ///
 /// ONNX セッションプールの構築は高コストなため、構築前に欠落を検知して Fast-Fail する。
@@ -415,6 +462,9 @@ impl AppState {
     ///
     /// # エラー
     /// - 必須成果物の欠落、エンジンやトークナイザーの構築失敗、`calibration.json` の不正。
+    /// - モデルの契約の版を判定できない場合、または旧構成 (v1) のモデルで
+    ///   [`SessionConfig::allow_contract_v1`] が無効な場合。分離構成のモデルだけが該当する場合は、
+    ///   警告を出して単一モデル構成で起動する。
     /// - 起動設定から組み立てた前処理ガードレール設定の不正。
     pub fn from_model_dir(config: &ServerBootstrapConfig) -> Result<Self, BootstrapError> {
         let model_dir = config.model_dir.as_path();
@@ -561,6 +611,8 @@ fn session_config_from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Sessi
     {
         config.enable_mem_arena = false;
     }
+    config.allow_contract_v1 =
+        resolve_allow_contract_v1(lookup("SOKUTO_ALLOW_CONTRACT_V1").as_deref());
 
     config
 }
@@ -765,6 +817,31 @@ mod tests {
         assert!(!config.session_config.enable_mem_arena);
         assert_eq!(config.cors_config.allowed_origins(), ["https://a.example"]);
         assert!(config.auto_hierarchical);
+    }
+
+    /// 旧構成のモデルの互換フラグは、真とみなせる値を指定した場合に限り有効になる。
+    #[test]
+    fn test_from_lookup_allow_contract_v1_requires_true_value() {
+        let unset = ServerBootstrapConfig::from_lookup(lookup_from(&[])).unwrap();
+        assert!(!unset.session_config.allow_contract_v1);
+
+        for (raw, expected) in [
+            ("1", true),
+            ("true", true),
+            ("YES", true),
+            ("on", true),
+            ("0", false),
+            ("false", false),
+            ("", false),
+            ("maybe", false),
+        ] {
+            let pairs = [("SOKUTO_ALLOW_CONTRACT_V1", raw)];
+            let config = ServerBootstrapConfig::from_lookup(lookup_from(&pairs)).unwrap();
+            assert_eq!(
+                config.session_config.allow_contract_v1, expected,
+                "値 `{raw}` の解釈が不一致。"
+            );
+        }
     }
 
     #[test]

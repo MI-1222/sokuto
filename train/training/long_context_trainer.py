@@ -9,7 +9,8 @@ import logging
 
 from torch import Tensor
 
-from models.decision_head import JevDecisionModel
+from data.schema import QuestionType
+from models.decision_head import JevDecisionModel, build_question_type_ids
 from models.long_context import (
     LateChunkingPooling,
     apply_yarn_to_modernbert,
@@ -100,7 +101,7 @@ class LongContextTrainer:
         """1 ステップの順伝播とマルチタスク損失 (タスク損失 + InSeNT 損失) を計算する。
 
         内部ロジック:
-        1. バックボーンの隠れ状態を出力し、[OP] マーカー位置から決定ロジットを算出。
+        1. バックボーンの隠れ状態を出力し、[OP] マーカー位置と質問の型から決定ロジットを算出。
         2. 全文隠れ状態から LateChunkingPooling によりチャンク表現 V_chunks を抽出。
         3. タスク損失 L_task (Choice/Score/Noul) を計算。
         4. target_chunk_indices が提供されている場合、InSeNT 対照損失 L_insent を計算。
@@ -117,10 +118,21 @@ class LongContextTrainer:
             chunk_ends (Tensor | None): チャンク終了テンソル `[B, N]`.
             target_chunk_indices (Tensor | None): 正解チャンクインデックス `[B]`.
             question_types (list[str] | None): 質問種別リスト。
+                未指定時は、ロジットと損失の両方を全て Choice として計算する。
 
         Returns:
             tuple[Tensor, dict[str, float]]: (総損失テンソル, メトリクス内訳辞書)。
+
+        Raises:
+            ValueError: 質問種別が未知の値の場合、またはリストの件数がバッチサイズと違う場合。
         """
+        # 型の誤りは、バックボーンの計算より前に検出する。
+        question_type_ids = build_question_type_ids(
+            QuestionType.CHOICE if question_types is None else question_types,
+            input_ids.size(0),
+            input_ids.device,
+        )
+
         # バックボーンで全文エンコード (単一フォワードパス)
         backbone_outputs = self.model.backbone(
             input_ids=input_ids,
@@ -131,8 +143,7 @@ class LongContextTrainer:
 
         # 1. 決定ロジットの算出 (抽出された隠れ状態からデシジョンヘッドへ伝播)
         option_vectors = self.model.gather_layer(hidden_states, op_indices)
-        sab_option_vectors = self.model.sab(option_vectors, op_mask)
-        logits = self.model.choice_head(sab_option_vectors, op_mask)
+        logits = self.model.decision_head(option_vectors, op_mask, question_type_ids)
 
         # 2. タスク損失の計算
 

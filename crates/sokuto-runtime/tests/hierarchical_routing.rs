@@ -88,7 +88,7 @@ fn test_hierarchical_routing_with_real_model() {
     };
 
     let calib_config = init_default_calibration();
-    let session_config = SessionConfig::default();
+    let session_config = SessionConfig::default().with_allow_contract_v1(true);
     let engine = match InferenceEngine::new(&model_path, session_config) {
         Ok(e) => e,
         Err(_) => return,
@@ -175,8 +175,11 @@ fn test_hierarchical_routing_coarse_judgment_quality_gate() {
             return;
         }
     };
-    let engine = InferenceEngine::new(&model_path, SessionConfig::default())
-        .expect("推論エンジンの初期化に成功すること。");
+    let engine = InferenceEngine::new(
+        &model_path,
+        SessionConfig::default().with_allow_contract_v1(true),
+    )
+    .expect("推論エンジンの初期化に成功すること。");
 
     let result = engine
         .evaluate_question_hierarchical(
@@ -217,7 +220,7 @@ fn test_hierarchical_routing_early_exit() {
     };
 
     let calib_config = init_default_calibration();
-    let session_config = SessionConfig::default();
+    let session_config = SessionConfig::default().with_allow_contract_v1(true);
     let engine = match InferenceEngine::new(&model_path, session_config) {
         Ok(e) => e,
         Err(_) => return,
@@ -297,7 +300,7 @@ fn test_hierarchical_routing_with_dirichlet_calibrator() {
     };
 
     let calib_config = init_default_calibration();
-    let session_config = SessionConfig::default();
+    let session_config = SessionConfig::default().with_allow_contract_v1(true);
     let engine = match InferenceEngine::new(&model_path, session_config) {
         Ok(e) => e,
         Err(_) => return,
@@ -359,7 +362,7 @@ fn test_evaluate_batch_questions_hierarchical() {
     };
 
     let calib_config = init_default_calibration();
-    let session_config = SessionConfig::default();
+    let session_config = SessionConfig::default().with_allow_contract_v1(true);
     let engine = match InferenceEngine::new(&model_path, session_config) {
         Ok(e) => e,
         Err(_) => return,
@@ -540,7 +543,7 @@ fn test_hierarchical_routing_new_dual_session_engine() {
     };
 
     let calib_config = init_default_calibration();
-    let session_config = SessionConfig::default();
+    let session_config = SessionConfig::default().with_allow_contract_v1(true);
     let cache_manager = std::sync::Arc::new(sokuto_runtime::engine::StateCacheManager::new(
         64 * 1024 * 1024,
         600,

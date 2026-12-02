@@ -11,12 +11,13 @@ use indexmap::IndexMap;
 
 use sokuto_core::contract::calibration::CalibrationConfig;
 use sokuto_core::contract::model_spec::{
-    ModelInputDimensions, OP_INDEX_PADDING, TENSOR_ATTENTION_MASK, TENSOR_INPUT_IDS, TENSOR_LOGITS,
-    TENSOR_OP_INDICES,
+    ContractVersion, METADATA_KEY_CONTRACT_VERSION, ModelInputDimensions, OP_INDEX_PADDING,
+    TENSOR_ATTENTION_MASK, TENSOR_INPUT_IDS, TENSOR_LOGITS, TENSOR_OP_INDICES,
+    TENSOR_QUESTION_TYPE, question_type_id,
 };
 use sokuto_core::decision::evaluate_question;
 use sokuto_core::gating::GatingConfig;
-use sokuto_core::schema::{Answer, Question};
+use sokuto_core::schema::{Answer, Question, QuestionType};
 
 use ort::session::Session;
 use ort::session::builder::SessionBuilder;
@@ -28,6 +29,7 @@ use crate::engine::coarse::{
 };
 use crate::engine::config::{ExecutionProvider, SessionConfig, auto_intra_threads};
 use crate::engine::gating::{calculate_choice_energy_with_config, evaluate_and_gate_answer};
+use crate::engine::padding::pad_sequences;
 use crate::engine::provider::register_execution_providers;
 use crate::error::{Result, RuntimeError};
 use crate::hierarchical::{
@@ -38,7 +40,7 @@ use crate::tokenizer::{JevTokenizer, TokenizedQuestion};
 /// スレッドセーフな ONNX Runtime 推論エンジン。
 ///
 /// 内部にセッションプールを保持し、複数スレッドからの並行推論要求に対して
-/// アロケーションフリーかつ競合を最小化したフォワードパスを実行する。
+/// 競合を最小化したフォワードパスを実行する。
 /// `Arc<InferenceEngine>` として複数ワーカー間で安全に共有可能である。
 pub struct InferenceEngine {
     /// セッションプール。並行度に応じた複数の ORT セッションを保持する。
@@ -51,6 +53,8 @@ pub struct InferenceEngine {
     input_names: Vec<String>,
     /// モデルが出力するテンソル名一覧。
     output_names: Vec<String>,
+    /// 読み込み時に判定したモデルの契約の版。
+    contract_version: ContractVersion,
 }
 
 impl InferenceEngine {
@@ -59,6 +63,12 @@ impl InferenceEngine {
     /// # 引数
     /// - `model_path`: ONNX モデルファイルのパス。
     /// - `config`: セッション構築設定。
+    ///
+    /// # Errors
+    /// - ファイルまたは必須の入出力テンソルが無い場合は [`RuntimeError::ModelContractViolation`]。
+    /// - 契約の版を判定できない場合、または旧構成 (v1) のモデルで
+    ///   [`SessionConfig::allow_contract_v1`] が無効な場合は [`RuntimeError::Core`]。
+    /// - セッションの構築に失敗した場合は [`RuntimeError::Ort`] など。
     pub fn new(model_path: impl AsRef<Path>, config: SessionConfig) -> Result<Self> {
         let model_path_ref = model_path.as_ref();
         if !model_path_ref.exists() {
@@ -79,7 +89,7 @@ impl InferenceEngine {
         let (sessions, active_provider) =
             build_session_pool(&config, |mut b| b.commit_from_file(model_path_ref))?;
 
-        Self::init_with_sessions(sessions, active_provider)
+        Self::init_with_sessions(sessions, active_provider, config.allow_contract_v1)
     }
 
     /// メモリ上のバイト列からモデルを読み込み、推論エンジンを初期化する。
@@ -87,6 +97,9 @@ impl InferenceEngine {
     /// # 引数
     /// - `model_bytes`: ONNX モデルバイナリデータ。
     /// - `config`: セッション構築設定。
+    ///
+    /// # Errors
+    /// 条件は [`InferenceEngine::new`] と同じ。ファイルの有無は調べない。
     pub fn from_bytes(model_bytes: &[u8], config: SessionConfig) -> Result<Self> {
         let pool_size = config.pool_size.max(1);
 
@@ -99,13 +112,14 @@ impl InferenceEngine {
         let (sessions, active_provider) =
             build_session_pool(&config, |mut b| b.commit_from_memory(model_bytes))?;
 
-        Self::init_with_sessions(sessions, active_provider)
+        Self::init_with_sessions(sessions, active_provider, config.allow_contract_v1)
     }
 
     /// 構築済みセッション群から契約を検証し、エンジンインスタンスを完成させる。
     fn init_with_sessions(
         sessions: Vec<Mutex<Session>>,
         active_provider: ExecutionProvider,
+        allow_contract_v1: bool,
     ) -> Result<Self> {
         let first_session = sessions[0].lock().map_err(|e| {
             RuntimeError::ModelContractViolation(format!("セッションロック獲得失敗: {e}。"))
@@ -140,16 +154,14 @@ impl InferenceEngine {
         }
 
         // 必須出力テンソル契約の検証
-        if !output_names.iter().any(|name| name == TENSOR_LOGITS) {
-            return Err(RuntimeError::ModelContractViolation(format!(
-                "モデルに必須出力テンソル '{TENSOR_LOGITS}' が存在しません: 検出={output_names:?}。"
-            )));
-        }
+        ensure_logits_output(&output_names)?;
+
+        let contract_version = check_contract_version(&first_session, allow_contract_v1)?;
 
         drop(first_session);
 
         tracing::info!(
-            "モデル契約検証が完了しました: 入力={input_names:?}, 出力={output_names:?}, アクティブEP={}",
+            "モデル契約検証が完了しました: 版={contract_version:?}, 入力={input_names:?}, 出力={output_names:?}, アクティブEP={}",
             active_provider.name()
         );
 
@@ -159,6 +171,7 @@ impl InferenceEngine {
             active_provider,
             input_names,
             output_names,
+            contract_version,
         })
     }
 
@@ -177,6 +190,11 @@ impl InferenceEngine {
         &self.output_names
     }
 
+    /// 読み込んだモデルの契約の版を取得する。
+    pub fn contract_version(&self) -> ContractVersion {
+        self.contract_version
+    }
+
     /// セッションプールサイズを取得する。
     pub fn pool_size(&self) -> usize {
         self.sessions.len()
@@ -191,6 +209,7 @@ impl InferenceEngine {
             active_provider: ExecutionProvider::CPU,
             input_names: Vec::new(),
             output_names: Vec::new(),
+            contract_version: ContractVersion::V1,
         }
     }
 
@@ -200,15 +219,20 @@ impl InferenceEngine {
     /// - `input_ids`: トークン ID 列 (`[batch_size * seq_len]`)。
     /// - `attention_mask`: アテンションマスク列 (`[batch_size * seq_len]`)。
     /// - `op_indices`: オプションマーカー位置インデックス (`[batch_size * num_options]`)。
+    /// - `question_types`: 各サンプルの質問の型の番号 (`[batch_size]`)。番号は `question_type_id` で作る。
     /// - `dims`: 入力テンソルの次元情報 (`batch_size`, `sequence_length`, `num_options`)。
     ///
     /// # 戻り値
     /// 各バッチサンプルのロジット配列 (`Vec<Vec<f64>>`)。
+    ///
+    /// # Errors
+    /// 条件は [`InferenceEngine::forward_raw_into`] と同じ。
     pub fn forward_raw(
         &self,
         input_ids: &[i64],
         attention_mask: &[i64],
         op_indices: &[i64],
+        question_types: &[i64],
         dims: ModelInputDimensions,
     ) -> Result<Vec<Vec<f64>>> {
         let total_logits = dims.batch_size * dims.num_options;
@@ -218,6 +242,7 @@ impl InferenceEngine {
             input_ids,
             attention_mask,
             op_indices,
+            question_types,
             dims,
             &mut flat_logits,
         )?;
@@ -232,20 +257,40 @@ impl InferenceEngine {
 
     /// 平坦化された生テンソルスライスを受け取り、推論結果を指定されたスライスに書き込む。
     ///
-    /// 入力テンソルは借用ビュー (`TensorRef`) によりゼロコピーで ORT に渡され、
-    /// 出力も事前確保済みスライスに直接展開されるため、ヒープ確保が発生しない。
+    /// モデルに渡す系列長は 4 の倍数にそろえる。
+    /// 各行の末尾に `<pad>` (トークン ID 3) を足し、足した位置の `attention_mask` は 0 とする。
+    /// 動的 INT8 量子化のモデルで、同じ質問の値がバッチの組み方によって変わらないようにするためである。
+    /// `op_indices` の範囲は、足す前の系列長で検査する。
+    ///
+    /// 入力テンソルは借用ビュー (`TensorRef`) で ORT に渡し、出力は事前確保済みスライスに直接展開する。
+    /// ただし、系列長が 4 の倍数でない場合は、`input_ids` と `attention_mask` を複製して末尾を足す。
+    ///
+    /// 質問の型は、契約 v2 のモデルにだけ `question_type` テンソルとして渡す。
+    /// v1 (旧構成) のモデルは型の入力を持たないため渡さないが、`question_types` の検査は版によらず行う。
     ///
     /// # 引数
     /// - `input_ids`: トークン ID 列 (`[batch_size * seq_len]`)。
     /// - `attention_mask`: アテンションマスク列 (`[batch_size * seq_len]`)。
     /// - `op_indices`: オプションマーカー位置インデックス (`[batch_size * num_options]`)。
+    /// - `question_types`: 各サンプルの質問の型の番号 (`[batch_size]`)。番号は `question_type_id` で作る。
     /// - `dims`: 入力テンソルの次元情報 (`batch_size`, `sequence_length`, `num_options`)。
     /// - `out_logits`: 結果ロジットの書き込み先バッファ (`[batch_size * num_options]`)。
+    ///
+    /// # Errors
+    /// - 入力または出力バッファの長さが `dims` と合わない場合は [`RuntimeError::InvalidTensorData`]。
+    /// - `op_indices` が系列の範囲外を指す場合は [`RuntimeError::InvalidTensorData`]。
+    /// - `question_types` に `question_type_id` の戻り値以外の番号がある場合は [`RuntimeError::InvalidTensorData`]。
+    /// - セッションのロック獲得に失敗した場合は [`RuntimeError::ModelContractViolation`]。
+    /// - 推論に失敗した場合は [`RuntimeError::Ort`]。
+    /// - 出力 `logits` が無い場合、または 2 次元でない場合は [`RuntimeError::ModelContractViolation`]。
+    /// - 出力の次元の大きさが `dims` と合わない場合は [`RuntimeError::Core`]。
+    /// - 出力に NaN または無限大がある場合は [`RuntimeError::InvalidTensorData`]。
     pub fn forward_raw_into(
         &self,
         input_ids: &[i64],
         attention_mask: &[i64],
         op_indices: &[i64],
+        question_types: &[i64],
         dims: ModelInputDimensions,
         out_logits: &mut [f64],
     ) -> Result<()> {
@@ -293,12 +338,15 @@ impl InferenceEngine {
 
         // 2. op_indices の範囲外インデックスチェック (Gather 層クラッシュ・セグフォ防止、パディング -1 は許容)
         validate_op_indices(op_indices, seq_len)?;
+        validate_question_types(question_types, batch_size)?;
 
-        // 3. 入力 ORT TensorRef をゼロコピー借用ビューで構築 (.to_vec() 排除)
-        let input_ids_tensor = TensorRef::from_array_view(([batch_size, seq_len], input_ids))
+        // 3. 系列長を 4 の倍数にそろえ、入力 ORT TensorRef を借用ビューで構築。
+        let padded = pad_sequences(input_ids, attention_mask, seq_len);
+        let input_shape = [batch_size, padded.sequence_length];
+        let input_ids_tensor = TensorRef::from_array_view((input_shape, padded.input_ids.as_ref()))
             .map_err(RuntimeError::Ort)?;
         let attention_mask_tensor =
-            TensorRef::from_array_view(([batch_size, seq_len], attention_mask))
+            TensorRef::from_array_view((input_shape, padded.attention_mask.as_ref()))
                 .map_err(RuntimeError::Ort)?;
         let op_indices_tensor = TensorRef::from_array_view(([batch_size, num_options], op_indices))
             .map_err(RuntimeError::Ort)?;
@@ -313,14 +361,25 @@ impl InferenceEngine {
         // 4. セッションプールから空きセッションを獲得 (非ブロッキング探索 -> ラウンドロビン待機)
         let mut session = acquire_pooled_session(&self.sessions, &self.next_session_idx, "")?;
 
-        // 5. 推論実行
-        let outputs = session
-            .run(ort::inputs![
+        // 5. 推論実行 (質問の型は、型の入力を持つ v2 のモデルにだけ渡す)
+        // 入力の一覧は、後から要素を足すと再確保が起きうるため、版ごとに一度で組み立てる。
+        let inputs = if self.contract_version == ContractVersion::V2 {
+            let question_type_tensor = TensorRef::from_array_view(([batch_size], question_types))
+                .map_err(RuntimeError::Ort)?;
+            ort::inputs![
                 TENSOR_INPUT_IDS => input_ids_tensor,
                 TENSOR_ATTENTION_MASK => attention_mask_tensor,
                 TENSOR_OP_INDICES => op_indices_tensor,
-            ])
-            .map_err(RuntimeError::Ort)?;
+                TENSOR_QUESTION_TYPE => question_type_tensor,
+            ]
+        } else {
+            ort::inputs![
+                TENSOR_INPUT_IDS => input_ids_tensor,
+                TENSOR_ATTENTION_MASK => attention_mask_tensor,
+                TENSOR_OP_INDICES => op_indices_tensor,
+            ]
+        };
+        let outputs = session.run(inputs).map_err(RuntimeError::Ort)?;
 
         // 6. 出力抽出と検証
         let logits_output = outputs.get(TENSOR_LOGITS).ok_or_else(|| {
@@ -370,6 +429,7 @@ impl InferenceEngine {
             &tokenized.input_ids,
             &tokenized.attention_mask,
             &tokenized.op_indices,
+            &[question_type_id(tokenized.question_type)],
             dims,
         )?;
 
@@ -387,22 +447,8 @@ impl InferenceEngine {
     /// 3. 絞り込み後の候補マップを用いて部分質問 `sub_question` を構築。
     /// 4. `tokenizer.encode_question` および `self.forward_question` を実行。
     /// 5. 較正設定 `calib_config` (Fine 候補数 $M$ に対応するバケット) を適用して `sub_answer` を導出。
-    /// 6. `reconstruct_probabilities` により除外候補を確率 0.0 として全候補確率マップを再構成して返却。
-    ///
-    /// 発動条件を満たさない質問 (候補数 $K \le \text{threshold}$、または Score/Noul 型) は、
-    /// 直接通常推論 (`encode_question` -> `forward_question` -> `evaluate_question`) へバイパスする。
-    ///
-    /// # 引数
-    /// 任意の類似度スコアラーを指定して、粗密 2 段階探索 (Coarse-to-Fine) で単一質問を評価する。
-    ///
-    /// # 処理フロー
-    /// 1. `question.question_type == QuestionType::Choice` かつ `criteria.len() > coarse_config.threshold` の場合にのみ 2 段階探索を発動。
-    /// 2. ネガティブ候補保護 (Pinning) およびスコアラーによる Top-M スクリーニングを実施。
-    /// 3. 絞り込み後の候補マップを用いて部分質問 `sub_question` を構築。
-    /// 4. `tokenizer.encode_question` および `self.forward_question` を実行。
-    /// 5. 較正設定 `calib_config` (Fine 候補数 $M$ に対応するバケット) を適用して `sub_answer` を導出。
     /// 6. `reconstruct_probabilities` により除外候補を確率 0.0 として全候補確率マップを再構成。
-    /// 7. 較正設定の閾値またはリクエスト指定設定に基づき、透過的に確信度ゲーティングを適用して返却。
+    /// 7. 較正設定の閾値に基づき、透過的に確信度ゲーティングを適用して返却。
     ///
     /// 発動条件を満たさない質問 (候補数 $K \le \text{threshold}$、または Score/Noul 型) は、
     /// 直接通常推論 (`encode_question` -> `forward_question` -> `evaluate_question`) へバイパスする。
@@ -668,6 +714,66 @@ impl InferenceEngine {
     }
 }
 
+/// モデルの出力テンソル名に、必須の [`TENSOR_LOGITS`] があることを確かめる。
+///
+/// ほかの名前の出力は任意のため、あってもエラーにしない。
+///
+/// # Errors
+/// [`TENSOR_LOGITS`] が無い場合は [`RuntimeError::ModelContractViolation`]。
+pub(crate) fn ensure_logits_output<S: AsRef<str> + std::fmt::Debug>(
+    output_names: &[S],
+) -> Result<()> {
+    if output_names
+        .iter()
+        .any(|name| name.as_ref() == TENSOR_LOGITS)
+    {
+        return Ok(());
+    }
+    Err(RuntimeError::ModelContractViolation(format!(
+        "モデルに必須出力テンソル '{TENSOR_LOGITS}' が存在しません: 検出={output_names:?}。"
+    )))
+}
+
+/// セッションの入力テンソル名とメタデータから契約の版を判定し、読み込みの可否を確かめる。
+///
+/// 単一モデル構成ではそのモデルを、分離構成では質問側のモデルを渡す。
+///
+/// # Errors
+/// - メタデータを取得できない場合は [`RuntimeError::Ort`]。
+/// - 版の宣言の値を文字列として読み取れない場合は [`RuntimeError::ModelContractViolation`]。
+/// - 版を判定できない場合、または旧構成 (v1) で `allow_contract_v1` が無効な場合は [`RuntimeError::Core`]。
+pub(crate) fn check_contract_version(
+    session: &Session,
+    allow_contract_v1: bool,
+) -> Result<ContractVersion> {
+    let input_names: Vec<&str> = session.inputs().iter().map(|input| input.name()).collect();
+    let metadata = session.metadata()?;
+    // `custom` はキーが無い場合も空文字を返すため、宣言の有無はキー一覧で確かめる。
+    let has_declaration = metadata
+        .custom_keys()?
+        .iter()
+        .any(|key| key == METADATA_KEY_CONTRACT_VERSION);
+    let declared = if has_declaration {
+        let value = metadata
+            .custom(METADATA_KEY_CONTRACT_VERSION)
+            .ok_or_else(|| {
+                RuntimeError::ModelContractViolation(format!(
+                    "メタデータ '{METADATA_KEY_CONTRACT_VERSION}' の値を読み取れません。"
+                ))
+            })?;
+        Some(value)
+    } else {
+        None
+    };
+
+    let version = ContractVersion::detect(&input_names, declared.as_deref())?;
+    version.ensure_loadable(allow_contract_v1)?;
+    if version == ContractVersion::V1 {
+        tracing::warn!("互換フラグにより、契約 v1 (旧構成) のモデルを読み込みます。");
+    }
+    Ok(version)
+}
+
 /// 指定された設定とプールサイズに基づいて `SessionBuilder` を構成する内部共通ヘルパー関数。
 ///
 /// グラフ最適化レベル、メモリアリーナ、並列実行モード、物理コア数に応じた
@@ -905,6 +1011,40 @@ pub fn validate_op_indices(op_indices: &[i64], seq_len: usize) -> Result<()> {
         if idx != OP_INDEX_PADDING && (idx < 0 || idx >= seq_len as i64) {
             return Err(RuntimeError::InvalidTensorData(format!(
                 "op_indices[{i}] = {idx} が有効範囲 (-1 または 0..{seq_len}) の範囲外です。"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 質問の型の番号の列が、バッチの全ての行に 1 つずつあり、
+/// `question_type_id` が返す番号だけを含むことを確かめる。単一モデル構成と分離構成で共用する。
+///
+/// モデルのグラフは番号の範囲を検査せず、-1 を末尾の型として計算するため、推論の前に拒否する。
+///
+/// # Errors
+/// 長さが `batch_size` と違う場合と、知らない番号がある場合は [`RuntimeError::InvalidTensorData`]。
+pub(crate) fn validate_question_types(question_types: &[i64], batch_size: usize) -> Result<()> {
+    const KNOWN_TYPES: [QuestionType; 3] = [
+        QuestionType::Choice,
+        QuestionType::Score,
+        QuestionType::Noul,
+    ];
+    // `QuestionType` に型を加えると、この網羅性の検査がコンパイルエラーになる。
+    // ここを直すときは、`KNOWN_TYPES` にも新しい型を加える。
+    const _: () = match QuestionType::Choice {
+        QuestionType::Choice | QuestionType::Score | QuestionType::Noul => (),
+    };
+    if question_types.len() != batch_size {
+        return Err(RuntimeError::InvalidTensorData(format!(
+            "{TENSOR_QUESTION_TYPE} 長さ ({}) が期待値 (batch_size = {batch_size}) と一致しません。",
+            question_types.len()
+        )));
+    }
+    for (i, &id) in question_types.iter().enumerate() {
+        if !KNOWN_TYPES.iter().any(|&t| question_type_id(t) == id) {
+            return Err(RuntimeError::InvalidTensorData(format!(
+                "{TENSOR_QUESTION_TYPE}[{i}] = {id} は質問の型の番号ではありません。"
             )));
         }
     }

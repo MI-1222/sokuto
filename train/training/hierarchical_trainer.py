@@ -28,6 +28,7 @@ from data.hierarchical_dataset import (
     HierarchicalSamplePair,
     hierarchical_collate_fn,
 )
+from data.schema import QuestionType
 from models.backbone import save_tokenizer_for_runtime
 from models.decision_head import JevDecisionModel
 from training.hierarchical_config import HierarchicalSFTConfig
@@ -313,6 +314,7 @@ class HierarchicalSFTTrainer:
                 attention_mask=coarse_attention_mask,
                 op_indices=coarse_op_indices,
                 op_mask=coarse_op_mask,
+                question_type=QuestionType.CHOICE,
             )
             coarse_logits = _extract_logits(coarse_output)
 
@@ -322,6 +324,7 @@ class HierarchicalSFTTrainer:
                 attention_mask=fine_attention_mask,
                 op_indices=fine_op_indices,
                 op_mask=fine_op_mask,
+                question_type=QuestionType.CHOICE,
             )
             fine_logits = _extract_logits(fine_output)
 
@@ -412,6 +415,7 @@ class HierarchicalSFTTrainer:
                 attention_mask=coarse_attention_mask,
                 op_indices=coarse_op_indices,
                 op_mask=coarse_op_mask,
+                question_type=QuestionType.CHOICE,
             )
             coarse_logits = _extract_logits(coarse_output)
             masked_coarse_logits = coarse_logits.masked_fill(~coarse_op_mask, -1e4)
@@ -428,6 +432,7 @@ class HierarchicalSFTTrainer:
                 attention_mask=fine_attention_mask,
                 op_indices=fine_op_indices,
                 op_mask=fine_op_mask,
+                question_type=QuestionType.CHOICE,
             )
             fine_logits = _extract_logits(fine_output)
             masked_fine_logits = fine_logits.masked_fill(~fine_op_mask, -1e4)

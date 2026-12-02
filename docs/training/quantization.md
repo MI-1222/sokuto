@@ -25,7 +25,7 @@ flowchart TD
     FP32_ONNX --> QuantEngine["onnxruntime.quantization.quantize_dynamic<br/>（per_channel = True）"]
     ExcludeList --> QuantEngine
     QuantEngine --> INT8_ONNX["INT8 ONNX モデル （model.onnx）"]
-    INT8_ONNX --> Parity2["FP32 ↔ INT8 決定パリティ検証 （Top-1 一致率 100%）"]
+    INT8_ONNX --> Parity2["FP32 ↔ INT8 決定パリティ検証 （判定がはっきりした入力で Top-1 全件一致）"]
   end
 
   subgraph BundlePhase ["Phase 3: 成果物バンドル統合 （bundle.py）"]
@@ -194,6 +194,15 @@ uv run python -m export.run_export \
 
 エクスポートされた FP32 バンドルに対して `export.quantize` を実行し、
 INT8 量子化モデルとパリティ検証メタデータを生成します。
+`--checkpoint` には、ステップ 1 と同じチェックポイントを指定します。
+量子化の後に、チェックポイントの決定ヘッドの重みを基準にして、FP32 と INT8 のグラフを監査します
+(ヘッドの重みの有無、ヘッドが FP32 のまま残ること、バックボーンが INT8 化されること、記録との一致)。
+パリティ検証は、代表サンプルのうち FP32 側の上位 2 候補の確率の差が 0.1 以上の入力で、判定がすべて一致することを求めます。該当する入力が無い場合は不合格です。あわせて、平均コサイン類似度 0.99 以上と平均絶対誤差 0.25 未満を求めます。
+パリティ検証か、グラフの監査に不合格の場合は、終了コード 2 で終了します。
+このとき、出力先の `model.onnx` は `model.onnx.rejected` に改名して退避します。配布の手順が `model.onnx` の存在だけで成果物を採用しても、不合格のモデルを同梱しないためです。検証が例外で落ちた場合も同じです。
+結果は `quantize_metadata.json` の `audit_passed` と `audit_violations` に残ります。
+旧契約 (v1) のモデルは、グラフに型の入力が無く、チェックポイントも現行のヘッドで読めないため、量子化できません。
+開発用の `sokuto quantize` も、同じ `--checkpoint` を必須の引数に取り、Python の量子化パイプラインへ渡します。
 
 ```bash
 cd train
@@ -202,6 +211,7 @@ cd train
 uv run python -m export.quantize \
   --model-dir ../models/modernbert-310m-fp32 \
   --output-dir ../models/modernbert-310m-int8 \
+  --checkpoint runs/rlcd_tier2/best_checkpoint \
   --per-channel \
   --verify
 
@@ -209,6 +219,7 @@ uv run python -m export.quantize \
 uv run python -m export.quantize \
   --model-dir ../models/default \
   --output-dir ../models/quantized \
+  --checkpoint runs/rlcd_tier1/best_checkpoint \
   --per-channel \
   --verify
 ```

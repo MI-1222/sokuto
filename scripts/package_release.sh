@@ -176,7 +176,9 @@ services:
       - SOKUTO_POOL_SIZE=2
       - SOKUTO_INTRA_THREADS=2
       - SOKUTO_INTER_THREADS=1
-      - RUST_LOG=sokuto_server=info,sokuto_cli=info,tower_http=info
+      # 配布モデルは旧構成 (契約 v1) のため、読み込みを許可する互換フラグを指定する。
+      - SOKUTO_ALLOW_CONTRACT_V1=1
+      - RUST_LOG=sokuto_server=info,sokuto_runtime=info,sokuto_core=info,sokuto_cli=info,tower_http=info
       - HF_HUB_OFFLINE=1
       - TRANSFORMERS_OFFLINE=1
     volumes:
@@ -278,6 +280,8 @@ export LD_LIBRARY_PATH="${DIR}/lib:${LD_LIBRARY_PATH:-}"
 export DYLD_LIBRARY_PATH="${DIR}/lib:${DYLD_LIBRARY_PATH:-}"
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
+# 配布モデルは旧構成 (契約 v1) のため、読み込みを許可する互換フラグを指定する。
+export SOKUTO_ALLOW_CONTRACT_V1=1
 
 echo ">>> Sokuto ネイティブサーバーを起動します (ポート 3000)..."
 exec "${DIR}/bin/sokuto" serve \
@@ -325,8 +329,12 @@ Docker を使用せず直接ネイティブプロセスとして実行するこ�
 
 または直接バイナリを実行:
 \`\`\`bash
-./bin/sokuto serve --model-dir ./models/default --port 3000
+SOKUTO_ALLOW_CONTRACT_V1=1 ./bin/sokuto serve --model-dir ./models/default --port 3000
 \`\`\`
+
+> [!NOTE]
+> 配布モデルは旧構成 (契約 v1) のため、互換フラグの環境変数 \`SOKUTO_ALLOW_CONTRACT_V1=1\` を指定しないと、起動を拒否します。
+> \`deploy.sh\` と同梱の \`docker-compose.yml\` は、環境変数で指定済みです。
 
 > [!NOTE]
 > **macOS で実行する場合の注意**

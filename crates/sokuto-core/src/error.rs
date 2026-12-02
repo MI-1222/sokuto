@@ -5,7 +5,8 @@
 use thiserror::Error;
 
 use crate::contract::model_spec::{
-    MAX_NUM_OPTIONS, MAX_SCORE_LEVELS, MIN_NUM_OPTIONS, MIN_SCORE_LEVELS,
+    MAX_NUM_OPTIONS, MAX_SCORE_LEVELS, METADATA_KEY_CONTRACT_VERSION, MIN_NUM_OPTIONS,
+    MIN_SCORE_LEVELS, TENSOR_QUESTION_TYPE,
 };
 use crate::schema::QuestionType;
 
@@ -111,7 +112,7 @@ pub enum CoreError {
 
     /// 確率分布の計算やエントロピー算出における数値計算エラー。
     #[error(
-        "{prefix}数値計算エラーが発生しました: {message}。",
+        "{prefix}数値計算エラーが発生しました: {message}",
         prefix = question_prefix(question_id)
     )]
     MathError {
@@ -122,21 +123,21 @@ pub enum CoreError {
     },
 
     /// シリアライズまたはデシリアライズ失敗エラー。
-    #[error("シリアライズ/デシリアライズに失敗しました: {message}。")]
+    #[error("シリアライズ/デシリアライズに失敗しました: {message}")]
     SerializationError {
         /// エラー詳細メッセージ。
         message: String,
     },
 
     /// 確信度ゲーティング設定のバリデーションエラー。
-    #[error("ゲーティング設定が不正です: {message}。")]
+    #[error("ゲーティング設定が不正です: {message}")]
     InvalidGatingConfig {
         /// エラー詳細メッセージ。
         message: String,
     },
 
     /// キャリブレーション設定のバリデーションエラー。
-    #[error("キャリブレーション設定が不正です: {message}。")]
+    #[error("キャリブレーション設定が不正です: {message}")]
     InvalidCalibrationConfig {
         /// エラー詳細メッセージ。
         message: String,
@@ -186,6 +187,34 @@ pub enum CoreError {
         actual: Vec<usize>,
     },
 
+    /// モデルが宣言する契約の版に対応していない場合のエラー。
+    #[error("モデルが宣言する契約の版 '{declared}' に対応していません。対応する版は 2.x です。")]
+    UnsupportedContractVersion {
+        /// モデルが宣言する版。
+        declared: String,
+    },
+
+    /// 版を宣言するモデルに、質問の型の入力テンソルが無い場合のエラー。
+    #[error(
+        "モデルは契約の版 '{declared}' を宣言していますが、入力テンソル '{TENSOR_QUESTION_TYPE}' がありません。"
+    )]
+    ContractMissingQuestionType {
+        /// モデルが宣言する版。
+        declared: String,
+    },
+
+    /// 質問の型の入力テンソルを持つモデルに、版の宣言が無い場合のエラー。
+    #[error(
+        "モデルは入力テンソル '{TENSOR_QUESTION_TYPE}' を持ちますが、メタデータ '{METADATA_KEY_CONTRACT_VERSION}' がありません。モデルをエクスポートし直してください。"
+    )]
+    ContractMissingVersion,
+
+    /// 互換フラグを有効にせずに、旧構成 (契約 v1) のモデルを読み込もうとした場合のエラー。
+    #[error(
+        "モデルは契約 v1 (旧構成) のため、読み込みを拒否しました。読み込む場合は、互換フラグ (`--allow-contract-v1` または環境変数 `SOKUTO_ALLOW_CONTRACT_V1=1`) を指定してください。"
+    )]
+    ContractV1NotAllowed,
+
     /// テンソル間で特定の次元サイズ(バッチサイズなど)や次元数が不一致である場合のエラー。
     #[error(
         "テンソル '{tensor}' の {dimension} が不一致です。期待値: {expected}、実際: {actual}。"
@@ -234,7 +263,7 @@ mod tests {
         };
         assert_eq!(
             err.to_string(),
-            "質問 'category': 数値計算エラーが発生しました: ロジット長が不正です。。"
+            "質問 'category': 数値計算エラーが発生しました: ロジット長が不正です。"
         );
 
         // with_question_id を複数回適用してもプレフィックスが重複せず、question_id のみが更新されること。
@@ -251,7 +280,7 @@ mod tests {
         }
         assert_eq!(
             updated.to_string(),
-            "質問 'urgency': 数値計算エラーが発生しました: ロジット長が不正です。。"
+            "質問 'urgency': 数値計算エラーが発生しました: ロジット長が不正です。"
         );
     }
 

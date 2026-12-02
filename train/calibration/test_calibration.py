@@ -303,7 +303,13 @@ def test_collect_logits_signature() -> None:
             input_ids: torch.Tensor,
             attention_mask: torch.Tensor,
             op_indices: torch.Tensor,
+            question_type: list[str],
         ) -> torch.Tensor:
+            # グラフの入力と同じく、サンプルごとの型が渡る。
+            assert question_type == [
+                QuestionType.CHOICE.value,
+                QuestionType.SCORE.value,
+            ]
             batch_size, num_options = op_indices.shape
             return torch.zeros(batch_size, num_options)
 
@@ -320,7 +326,7 @@ def test_collect_logits_signature() -> None:
                 "labels": torch.tensor([0, 1]),
                 "question_types": [
                     QuestionType.CHOICE.value,
-                    QuestionType.CHOICE.value,
+                    QuestionType.SCORE.value,
                 ],
             }
 
@@ -356,7 +362,9 @@ def test_collect_logits_heterogeneous_options() -> None:
             input_ids: torch.Tensor,
             attention_mask: torch.Tensor,
             op_indices: torch.Tensor,
+            question_type: list[str],
         ) -> torch.Tensor:
+            assert question_type == [QuestionType.CHOICE.value]
             batch_size, num_options = op_indices.shape
             return torch.full((batch_size, num_options), 2.0)
 

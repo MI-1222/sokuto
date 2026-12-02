@@ -257,6 +257,10 @@ class SelfEvolutionDistillationTrainer:
                     input_ids=input_ids,
                     attention_mask=attention_mask,
                     op_indices=op_indices,
+                    question_type=[
+                        dist_sample.unified_sample.question_type
+                        for dist_sample in batch_samples
+                    ],
                 )
 
                 # 教師ソフト確率分布テンソルの編成

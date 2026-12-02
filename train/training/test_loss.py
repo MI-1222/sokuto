@@ -1,7 +1,7 @@
 """数理的複合損失エンジン (JevMultiTaskLoss) の包括的単体テスト。
 
-Choice 型 (Label Smoothing + Focal), Score 型 (EMD / Wasserstein 順序尺度幾何),
-Noul 型 (非対称 BCE), InfoNCE 対照損失、パディング不変性、および
+Choice 型 (Label Smoothing + Focal), Score 型 (正規化 RPS、EMD / Wasserstein 順序尺度幾何),
+Noul 型 (2 候補の softmax の CE、ASL), InfoNCE 対照損失、パディング不変性、および
 異種タスク混在バッチにおける勾配健全性を網羅的に検証する。
 """
 
@@ -370,12 +370,14 @@ def test_jev_decision_model_features_return() -> None:
     op_indices = torch.tensor([[1, 3, 5], [2, 4, 6]], dtype=torch.long)
 
     # 1. 通常呼び出し (logits のみ)
-    logits = model(input_ids, attention_mask, op_indices)
+    logits = model(input_ids, attention_mask, op_indices, "choice")
     assert isinstance(logits, torch.Tensor)
     assert logits.shape == (2, 3)
 
     # 2. return_features=True 呼び出し
-    outputs = model(input_ids, attention_mask, op_indices, return_features=True)
+    outputs = model(
+        input_ids, attention_mask, op_indices, "choice", return_features=True
+    )
     assert isinstance(outputs, tuple)
     assert len(outputs) == 3
     logits_feat, state_repr, option_vectors = outputs
@@ -506,3 +508,303 @@ def test_jev_multitask_loss_with_insent() -> None:
         torch.tensor(loss_dict["loss_choice"] + 0.15 * loss_dict["loss_insent"]),
         atol=1e-4,
     )
+
+
+def _compute_single_type_loss(
+    loss_fn: JevMultiTaskLoss,
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    op_mask: torch.Tensor,
+    question_type: QuestionType,
+) -> torch.Tensor:
+    """全サンプルを同じ型として複合損失を計算する。
+
+    Args:
+        loss_fn (JevMultiTaskLoss): 対象の複合損失。
+        logits (torch.Tensor): ロジット `[batch_size, num_options]`。
+        labels (torch.Tensor): 正解インデックス `[batch_size]`。
+        op_mask (torch.Tensor): 有効候補マスク `[batch_size, num_options]`。
+        question_type (QuestionType): 全サンプルに与える質問の型。
+
+    Returns:
+        torch.Tensor: スカラー損失。
+    """
+    loss = loss_fn(
+        logits=logits,
+        labels=labels,
+        op_mask=op_mask,
+        question_types=[question_type] * logits.size(0),
+    )
+    assert isinstance(loss, torch.Tensor)
+    return loss
+
+
+@pytest.mark.parametrize(
+    ("logits", "label", "expected"),
+    [
+        # 同点なら真と偽のどちらが正解でも ln 2。
+        ([0.0, 0.0], 0, 0.6931471805599453),
+        ([0.0, 0.0], 1, 0.6931471805599453),
+        # 差が ln 3 なら p(真) = 0.75。正解が真なら -ln 0.75、偽なら -ln 0.25。
+        ([1.0986122886681098, 0.0], 0, 0.2876820724517809),
+        ([1.0986122886681098, 0.0], 1, 1.3862943611198906),
+        # 損失は差だけで決まり、両方に同じ値を足しても変わらない。
+        ([6.0986122886681098, 5.0], 0, 0.2876820724517809),
+        # 極端な差でも有限で、正解なら 0、誤りなら差の大きさに近づく。
+        ([50.0, -50.0], 0, 0.0),
+        ([50.0, -50.0], 1, 100.0),
+    ],
+    ids=[
+        "tie_true",
+        "tie_false",
+        "true_by_ln3_label_true",
+        "true_by_ln3_label_false",
+        "shift_invariant",
+        "extreme_correct",
+        "extreme_wrong",
+    ],
+)
+def test_jev_multitask_loss_noul_default_is_two_option_cross_entropy(
+    logits: list[float], label: int, expected: float
+) -> None:
+    """既定の Noul の損失が、2 候補の softmax の CE (= σ(z_真 − z_偽) の BCE) であることを確かめる。"""
+    loss_fn = JevMultiTaskLoss()
+    loss = _compute_single_type_loss(
+        loss_fn,
+        torch.tensor([logits], dtype=torch.float64),
+        torch.tensor([label], dtype=torch.long),
+        torch.ones(1, 2, dtype=torch.bool),
+        QuestionType.NOUL,
+    )
+    assert torch.isfinite(loss)
+    assert loss.item() == pytest.approx(expected, abs=1e-6), (
+        f"Noul の損失が 2 候補の CE と一致しません: {loss.item()} != {expected}。"
+    )
+
+
+def test_jev_multitask_loss_noul_default_ignores_padding_and_mixed_types() -> None:
+    """型が混ざり候補数の違うバッチでも、Noul の損失がパディングによらず 2 候補の CE になることを確かめる。
+
+    差が ln 3 で正解が偽なら -ln 0.25 = 2 ln 2。Choice の行が別にあっても `loss_noul` は変わらない。
+    """
+    loss_fn = JevMultiTaskLoss()
+    logits = torch.tensor(
+        [
+            [1.0986122886681098, 0.0, 999.0, -999.0],
+            [0.0, 1.0, 2.0, 3.0],
+        ],
+        dtype=torch.float64,
+    )
+    op_mask = torch.tensor(
+        [[True, True, False, False], [True, True, True, True]], dtype=torch.bool
+    )
+    result = loss_fn(
+        logits=logits,
+        labels=torch.tensor([1, 0], dtype=torch.long),
+        op_mask=op_mask,
+        question_types=[QuestionType.NOUL, QuestionType.CHOICE],
+        return_dict=True,
+    )
+    assert isinstance(result, tuple)
+    _, loss_dict = result
+    assert loss_dict["loss_noul"] == pytest.approx(1.3862943611198906, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [(0, 3.0 * 0.6931471805599453), (1, 0.6931471805599453)],
+    ids=["true_label_weighted", "false_label_unweighted"],
+)
+def test_jev_multitask_loss_noul_pos_weight_scales_true_label_only(
+    label: int, expected: float
+) -> None:
+    """`noul_pos_weight` が、正解が真のサンプルの損失だけを定数倍することを確かめる。
+
+    同点なら CE は ln 2 で、`noul_pos_weight=3.0` では真の正解だけが 3 ln 2 になる。
+    """
+    loss = _compute_single_type_loss(
+        JevMultiTaskLoss(noul_pos_weight=3.0),
+        torch.zeros(1, 2, dtype=torch.float64),
+        torch.tensor([label], dtype=torch.long),
+        torch.ones(1, 2, dtype=torch.bool),
+        QuestionType.NOUL,
+    )
+    assert loss.item() == pytest.approx(expected, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("num_true", "num_false"),
+    [(1, 1), (3, 1), (1, 4)],
+    ids=["ratio_1_1", "ratio_3_1", "ratio_1_4"],
+)
+def test_jev_multitask_loss_noul_default_optimum_is_empirical_ratio(
+    num_true: int, num_false: int
+) -> None:
+    """既定の Noul の損失が、真の比率をそのまま確率とする点で最小になることを確かめる。
+
+    全サンプルで同じロジット差 d を出すとき、適正な損失なら最適点は σ(d) = 真の比率である。
+    ASL はこの点で勾配が 0 にならず、確率が偏る (真の比率 0.5 で最適出力が 0.6385)。
+    """
+    loss_fn = JevMultiTaskLoss()
+    num_samples = num_true + num_false
+    true_ratio = num_true / num_samples
+    optimal_delta = torch.logit(torch.tensor(true_ratio, dtype=torch.float64))
+
+    delta = optimal_delta.clone().requires_grad_(True)
+    logits = torch.stack([delta, torch.zeros((), dtype=torch.float64)]).expand(
+        num_samples, 2
+    )
+    labels = torch.tensor([0] * num_true + [1] * num_false, dtype=torch.long)
+    loss = _compute_single_type_loss(
+        loss_fn,
+        logits,
+        labels,
+        torch.ones(num_samples, 2, dtype=torch.bool),
+        QuestionType.NOUL,
+    )
+    loss.backward()
+
+    assert delta.grad is not None
+    assert delta.grad.item() == pytest.approx(0.0, abs=1e-9), (
+        f"真の比率 {true_ratio} の点で勾配が 0 になりません: {delta.grad.item()}。"
+    )
+
+
+@pytest.mark.parametrize("noul_loss_type", ["bce", "asl"], ids=["bce", "asl"])
+@pytest.mark.parametrize(
+    "num_valid", [1, 3], ids=["one_valid_option", "three_valid_options"]
+)
+def test_jev_multitask_loss_noul_rejects_non_binary_options(
+    noul_loss_type: str, num_valid: int
+) -> None:
+    """有効候補が 2 でない Noul のサンプルは、損失の計算で `ValueError` になることを確かめる。"""
+    loss_fn = JevMultiTaskLoss(noul_loss_type=noul_loss_type)
+    op_mask = torch.zeros(2, 4, dtype=torch.bool)
+    op_mask[0, :2] = True
+    op_mask[1, :num_valid] = True
+    with pytest.raises(ValueError, match="Noul"):
+        loss_fn(
+            logits=torch.zeros(2, 4),
+            labels=torch.tensor([0, 0], dtype=torch.long),
+            op_mask=op_mask,
+            question_types=[QuestionType.NOUL, QuestionType.NOUL],
+        )
+
+
+@pytest.mark.parametrize("noul_loss_type", ["bce", "asl"], ids=["bce", "asl"])
+def test_jev_multitask_loss_noul_skips_rows_without_valid_options(
+    noul_loss_type: str,
+) -> None:
+    """有効候補が 0 の Noul の行は、例外にならず損失から除かれることを確かめる。
+
+    有効な 1 行 (同点、正解は真) だけの損失と一致する。
+    """
+    loss_fn = JevMultiTaskLoss(noul_loss_type=noul_loss_type)
+    op_mask = torch.tensor([[True, True], [False, False]], dtype=torch.bool)
+    loss = _compute_single_type_loss(
+        loss_fn,
+        torch.tensor([[0.0, 0.0], [5.0, -5.0]], dtype=torch.float64),
+        torch.tensor([0, 1], dtype=torch.long),
+        op_mask,
+        QuestionType.NOUL,
+    )
+    expected = _compute_single_type_loss(
+        loss_fn,
+        torch.zeros(1, 2, dtype=torch.float64),
+        torch.tensor([0], dtype=torch.long),
+        torch.ones(1, 2, dtype=torch.bool),
+        QuestionType.NOUL,
+    )
+    assert loss.item() == pytest.approx(expected.item(), abs=1e-9)
+
+
+def test_jev_multitask_loss_noul_asl_remains_selectable() -> None:
+    """`noul_loss_type="asl"` を指定すれば、Noul に ASL を使えることを確かめる。"""
+    logits = torch.tensor([[0.0, 0.0]], dtype=torch.float64)
+    labels = torch.tensor([1], dtype=torch.long)
+    op_mask = torch.ones(1, 2, dtype=torch.bool)
+
+    loss_asl = _compute_single_type_loss(
+        JevMultiTaskLoss(noul_loss_type="asl"),
+        logits,
+        labels,
+        op_mask,
+        QuestionType.NOUL,
+    )
+    expected = AsymmetricLoss()(logits, labels)
+    assert loss_asl.item() == pytest.approx(expected.item(), abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("logits", "num_valid", "label", "expected"),
+    [
+        # K=2、同点: P = [0.5]、Q = [1]。(0.5)^2 / 1。
+        ([0.0, 0.0, 0.0, 0.0, 0.0], 2, 0, 0.25),
+        # K=3、同点: P = [1/3, 2/3]。
+        # 正解 0 (Q = [1, 1]) と正解 2 (Q = [0, 0]) は (4/9 + 1/9) / 2 = 5/18。
+        ([0.0, 0.0, 0.0, 0.0, 0.0], 3, 0, 5.0 / 18.0),
+        ([0.0, 0.0, 0.0, 0.0, 0.0], 3, 2, 5.0 / 18.0),
+        # 正解 1 (Q = [0, 1]) は (1/9 + 1/9) / 2 = 1/9。
+        ([0.0, 0.0, 0.0, 0.0, 0.0], 3, 1, 1.0 / 9.0),
+        # K=5、正解 2 に確率が集中すれば 0。
+        ([-30.0, -30.0, 30.0, -30.0, -30.0], 5, 2, 0.0),
+        # K=5、確率が段階 0 に集中し、正解が 4 なら、P = [1, 1, 1, 1]、Q = [0, 0, 0, 0] で 4 / 4 = 1。
+        ([30.0, -30.0, -30.0, -30.0, -30.0], 5, 4, 1.0),
+        # K=3 の有効候補の後ろのパディングは、極端な値でも影響しない。
+        ([0.0, 0.0, 0.0, 999.0, -999.0], 3, 1, 1.0 / 9.0),
+        # K=3、ロジット [1, 2, 0.5]: p = [e, e^2, e^0.5] / (e + e^2 + e^0.5)
+        # ≈ [0.2312239, 0.6285317, 0.1402444]、P ≈ [0.2312239, 0.8597556]。
+        # 正解 0 は ((1 - P_0)^2 + (1 - P_1)^2) / 2、正解 1 は (P_0^2 + (1 - P_1)^2) / 2、
+        # 正解 2 は (P_0^2 + P_1^2) / 2。
+        ([1.0, 2.0, 0.5, 0.0, 0.0], 3, 0, 0.3053425912984583),
+        ([1.0, 2.0, 0.5, 0.0, 0.0], 3, 1, 0.03656648892060736),
+        ([1.0, 2.0, 0.5, 0.0, 0.0], 3, 2, 0.39632210575451876),
+        # K=1 は段階の差が無く、損失は 0。
+        ([5.0, 0.0, 0.0, 0.0, 0.0], 1, 0, 0.0),
+    ],
+    ids=[
+        "k2_tie",
+        "k3_tie_label_low",
+        "k3_tie_label_high",
+        "k3_tie_label_middle",
+        "k5_exact",
+        "k5_opposite_extreme",
+        "k3_padding_ignored",
+        "k3_general_label_low",
+        "k3_general_label_middle",
+        "k3_general_label_high",
+        "k1_single_level",
+    ],
+)
+def test_jev_multitask_loss_score_default_is_normalized_rps(
+    logits: list[float], num_valid: int, label: int, expected: float
+) -> None:
+    """既定の Score の損失が、`[OP]` ごとのロジットの softmax に K−1 で正規化した RPS をかけたものであることを確かめる。"""
+    loss_fn = JevMultiTaskLoss()
+    op_mask = torch.zeros(1, len(logits), dtype=torch.bool)
+    op_mask[0, :num_valid] = True
+    loss = _compute_single_type_loss(
+        loss_fn,
+        torch.tensor([logits], dtype=torch.float64),
+        torch.tensor([label], dtype=torch.long),
+        op_mask,
+        QuestionType.SCORE,
+    )
+    assert loss.item() == pytest.approx(expected, abs=1e-9), (
+        f"Score の損失が正規化 RPS と一致しません: {loss.item()} != {expected}。"
+    )
+
+
+def test_jev_multitask_loss_score_emd_remains_selectable() -> None:
+    """`score_loss_type="emd"` を指定すれば、Score に EMD を使えることを確かめる。
+
+    K=3、同点、正解 0 では、EMD (二乗) は K−1 で割らない (4/9 + 1/9 = 5/9)。
+    """
+    loss = _compute_single_type_loss(
+        JevMultiTaskLoss(score_loss_type="emd"),
+        torch.zeros(1, 3, dtype=torch.float64),
+        torch.tensor([0], dtype=torch.long),
+        torch.ones(1, 3, dtype=torch.bool),
+        QuestionType.SCORE,
+    )
+    assert loss.item() == pytest.approx(5.0 / 9.0, abs=1e-9)

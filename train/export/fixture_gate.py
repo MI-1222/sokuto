@@ -3,12 +3,17 @@
 エクスポートの検証ゲートのうち、Python と Rust の推論結果の一致を扱う。モデルごとに次を実行する。
 
     - `export.generate_parity_fixtures` で期待値を作り、同じモデルのサーバーの応答と、
-      生ロジット、確率、Noul の確率、Score の期待値を比べる。差が上限 (既定 1e-5) 以下であることを求める。
+      生ロジット、確率、Noul の確率、Score の期待値を比べる。差が上限以下であることを求める。
+      上限は、生ロジットが 1e-4、確率などの値が 1e-5 である (FP32 と量子化後のモデルで同じ)。
     - 同じサーバーで `eval.batch_drift` を実行し、バッチの組み方で値がずれないことを確かめる。
       その基準には、バッチの組み方による `route` と OOD 判定の反転も含む。
 
 期待値の生成とサーバーの推論は、同じ機械で実行する。INT8 の計算は CPU の命令セットでカーネルが変わるため、
 別の機械で作った期待値との照合は扱わない。期待値との照合では、ルーティング判定と確信度を比べない。
+
+x86 (Docker のエミュレーション) では、同じ機械でも Python と Rust の ONNX Runtime の計算の差で、
+生ロジット (大きさ約 20) の差が FP32 で 1.7e-5、動的 INT8 で 3.6e-5 になった。確率などの値の差は 1e-5 以内だった。
+生ロジットの上限は、この実測に余裕を持たせた値である。実機の x86 では測っていない。
 
 次のモデルは、生成スクリプトがサーバーの計算を再現しないため対象外とする。
 
@@ -43,8 +48,15 @@ from eval.collect_model_outputs import DEFAULT_TIMEOUT_SEC
 from eval.diagnostic_suite import ReferenceTimeSettings, managed_server
 from export.generate_parity_fixtures import generate_all_fixtures
 
-DEFAULT_FIXTURE_MAX_ABS_ERROR: float = 1.0e-5
-"""期待値とサーバーの値の絶対誤差の上限 (この値以下を合格とする)。"""
+DEFAULT_LOGIT_MAX_ABS_ERROR: float = 1.0e-4
+"""期待値とサーバーの生ロジットの絶対誤差の上限 (この値以下を合格とする)。
+
+生ロジットは大きさが 20 前後になり、計算の順序の差が値に出やすい。
+x86 の実測 (最大 3.6e-5) に余裕を持たせた値である。
+"""
+
+DEFAULT_VALUE_MAX_ABS_ERROR: float = 1.0e-5
+"""期待値とサーバーの確率、Noul の確率、Score の期待値の絶対誤差の上限 (この値以下を合格とする)。"""
 
 DEFAULT_SERVER_PORT: int = 18970
 """照合に使うサーバーのポートの既定値。"""
@@ -75,7 +87,8 @@ class FixtureComparisonReport:
         num_answers (int): 値を比べた回答の数。
         max_logit_diff (float): 生ロジットの最大絶対差。非有限値がある場合は `inf`。
         max_value_diff (float): 確率、Noul の確率、Score の期待値の最大絶対差。非有限値がある場合は `inf`。
-        max_abs_error (float): 判定に使った絶対誤差の上限。
+        max_logit_error (float): 生ロジットの判定に使った絶対誤差の上限。
+        max_value_error (float): 確率、Noul の確率、Score の期待値の判定に使った絶対誤差の上限。
         passed (bool): 基準を満たしたか。
         failures (tuple[str, ...]): 満たさなかった基準の説明。
     """
@@ -84,7 +97,8 @@ class FixtureComparisonReport:
     num_answers: int
     max_logit_diff: float
     max_value_diff: float
-    max_abs_error: float
+    max_logit_error: float
+    max_value_error: float
     passed: bool
     failures: tuple[str, ...] = ()
 
@@ -244,15 +258,16 @@ def _max_abs_diff(pairs: Sequence[tuple[float, float]]) -> float:
     return max((abs(actual - expected) for actual, expected in pairs), default=0.0)
 
 
-def _is_valid_limit(max_abs_error: float) -> bool:
+def _is_valid_limit(limit: float) -> bool:
     """誤差の上限が 0 以上の有限値かを返す。"""
-    return math.isfinite(max_abs_error) and max_abs_error >= 0.0
+    return math.isfinite(limit) and limit >= 0.0
 
 
 def compare_fixture_responses(
     fixtures: Mapping[str, Any],
     responses: Mapping[str, tuple[int, Any]],
-    max_abs_error: float = DEFAULT_FIXTURE_MAX_ABS_ERROR,
+    max_logit_error: float = DEFAULT_LOGIT_MAX_ABS_ERROR,
+    max_value_error: float = DEFAULT_VALUE_MAX_ABS_ERROR,
 ) -> FixtureComparisonReport:
     """フィクスチャの期待値と、サーバーの応答を比べる。
 
@@ -262,19 +277,22 @@ def compare_fixture_responses(
     Args:
         fixtures (Mapping[str, Any]): `generate_all_fixtures` の戻り値の形のフィクスチャ。
         responses (Mapping[str, tuple[int, Any]]): ケースの ID と、HTTP ステータスと応答ボディ。
-        max_abs_error (float): 絶対誤差の上限。この値以下を合格とする。
+        max_logit_error (float): 生ロジットの絶対誤差の上限。この値以下を合格とする。
+        max_value_error (float): 確率、Noul の確率、Score の期待値の絶対誤差の上限。この値以下を合格とする。
 
     Returns:
         FixtureComparisonReport: 比較結果と合否。比べた回答が無い場合、応答の欠けや形の違いがある場合、
             非有限値がある場合は不合格とする。
 
     Raises:
-        ValueError: `max_abs_error` が負か非有限値の場合。
+        ValueError: `max_logit_error` か `max_value_error` が負か非有限値の場合。
     """
-    if not _is_valid_limit(max_abs_error):
-        raise ValueError(
-            f"上限は 0 以上の有限値を指定する必要があります: {max_abs_error}。"
-        )
+    for limit in (max_logit_error, max_value_error):
+        if not _is_valid_limit(limit):
+            raise ValueError(
+                f"上限は 0 以上の有限値を指定する必要があります: {limit}。"
+            )
+    limits = {"ロジット": max_logit_error, "値": max_value_error}
 
     failures: list[str] = []
     num_answers = 0
@@ -306,10 +324,10 @@ def compare_fixture_responses(
             for name, pairs in (("ロジット", logit_pairs), ("値", value_pairs)):
                 diff = _max_abs_diff(pairs)
                 max_diffs[name] = max(max_diffs[name], diff)
-                if diff > max_abs_error:
+                if diff > limits[name]:
                     failures.append(
                         f"{location}: {name}の差が {diff:.3e} で、"
-                        f"上限 {max_abs_error:.1e} を超えます。"
+                        f"上限 {limits[name]:.1e} を超えます。"
                     )
 
     if num_answers == 0:
@@ -319,7 +337,8 @@ def compare_fixture_responses(
         num_answers=num_answers,
         max_logit_diff=max_diffs["ロジット"],
         max_value_diff=max_diffs["値"],
-        max_abs_error=max_abs_error,
+        max_logit_error=max_logit_error,
+        max_value_error=max_value_error,
         passed=not failures,
         failures=tuple(failures),
     )
@@ -329,7 +348,8 @@ def verify_server(
     model_dir: Path,
     fixtures: Mapping[str, Any],
     query: QueryFn,
-    max_abs_error: float = DEFAULT_FIXTURE_MAX_ABS_ERROR,
+    max_logit_error: float = DEFAULT_LOGIT_MAX_ABS_ERROR,
+    max_value_error: float = DEFAULT_VALUE_MAX_ABS_ERROR,
 ) -> tuple[ModelGateReport, dict[str, tuple[int, Any]]]:
     """起動済みのサーバーに期待値の照合とずれの測定を実行する。
 
@@ -337,7 +357,8 @@ def verify_server(
         model_dir (Path): サーバーが読んでいるモデルのディレクトリ。結果に記すだけで、読み込まない。
         fixtures (Mapping[str, Any]): このモデルから作ったフィクスチャ。
         query (QueryFn): `POST /v1/systemone` を呼ぶ関数。
-        max_abs_error (float): 期待値との絶対誤差の上限。
+        max_logit_error (float): 期待値との生ロジットの絶対誤差の上限。
+        max_value_error (float): 期待値との確率、Noul の確率、Score の期待値の絶対誤差の上限。
 
     Returns:
         tuple[ModelGateReport, dict[str, tuple[int, Any]]]: 照合結果と、ケースごとの応答。
@@ -345,7 +366,9 @@ def verify_server(
     responses = {
         case["id"]: query(build_case_request(case)) for case in fixtures["cases"]
     }
-    comparison = compare_fixture_responses(fixtures, responses, max_abs_error)
+    comparison = compare_fixture_responses(
+        fixtures, responses, max_logit_error, max_value_error
+    )
     _, _, drift = run_drift_test(query, build_drift_items())
     return ModelGateReport(model_dir, comparison, tuple(drift)), responses
 
@@ -373,9 +396,10 @@ def format_report(reports: Sequence[ModelGateReport]) -> str:
             lines.append(
                 f"フィクスチャの照合: {_verdict(comparison.passed)} "
                 f"(ケース {comparison.num_cases}、回答 {comparison.num_answers}、"
-                f"ロジットの最大差 {comparison.max_logit_diff:.3e}、"
-                f"値の最大差 {comparison.max_value_diff:.3e}、"
-                f"上限 {comparison.max_abs_error:.1e})"
+                f"ロジットの最大差 {comparison.max_logit_diff:.3e} "
+                f"(上限 {comparison.max_logit_error:.1e})、"
+                f"値の最大差 {comparison.max_value_diff:.3e} "
+                f"(上限 {comparison.max_value_error:.1e}))"
             )
             lines.extend(f"  - {failure}" for failure in comparison.failures)
         if report.drift:
@@ -393,7 +417,8 @@ def _verify_model(
     server_bin: Path,
     record_dir: Path,
     port: int,
-    max_abs_error: float,
+    max_logit_error: float,
+    max_value_error: float,
 ) -> ModelGateReport:
     """1 つのモデルの期待値を作り、サーバーを起動して照合する。記録は `record_dir` に保存する。"""
     errors = check_model_dir(model_dir)
@@ -410,7 +435,9 @@ def _verify_model(
             server_bin, model_dir, port, record_dir / "server.log", settings=settings
         ) as base_url:
             query = http_query_fn(base_url, DEFAULT_TIMEOUT_SEC)
-            report, responses = verify_server(model_dir, fixtures, query, max_abs_error)
+            report, responses = verify_server(
+                model_dir, fixtures, query, max_logit_error, max_value_error
+            )
     except (OSError, RuntimeError, ValueError, httpx.HTTPError) as error:
         return ModelGateReport(
             model_dir,
@@ -448,10 +475,16 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--port", type=int, default=DEFAULT_SERVER_PORT)
     parser.add_argument(
-        "--max-abs-error",
+        "--max-logit-error",
         type=float,
-        default=DEFAULT_FIXTURE_MAX_ABS_ERROR,
-        help="期待値との絶対誤差の上限。",
+        default=DEFAULT_LOGIT_MAX_ABS_ERROR,
+        help="期待値との生ロジットの絶対誤差の上限。",
+    )
+    parser.add_argument(
+        "--max-value-error",
+        type=float,
+        default=DEFAULT_VALUE_MAX_ABS_ERROR,
+        help="期待値との確率、Noul の確率、Score の期待値の絶対誤差の上限。",
     )
     return parser.parse_args(argv)
 
@@ -459,10 +492,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> None:
     """モデルごとに期待値の生成、サーバーとの照合、ずれの測定を実行する。不合格があれば終了コード 1 で終わる。"""
     args = _parse_args(argv)
-    if not _is_valid_limit(args.max_abs_error):
-        raise SystemExit(
-            f"上限は 0 以上の有限値を指定する必要があります: {args.max_abs_error}。"
-        )
+    for limit in (args.max_logit_error, args.max_value_error):
+        if not _is_valid_limit(limit):
+            raise SystemExit(
+                f"上限は 0 以上の有限値を指定する必要があります: {limit}。"
+            )
     output_dir: Path = args.output_dir
     if output_dir.exists() and (not output_dir.is_dir() or any(output_dir.iterdir())):
         raise SystemExit(f"出力先が空ではありません: {output_dir}。")
@@ -483,7 +517,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     for index, model_dir in enumerate(model_dirs):
         record_dir = output_dir / f"{index + 1:02d}-{model_dir.name}"
         reports[index] = _verify_model(
-            model_dir, server_bin, record_dir, args.port, args.max_abs_error
+            model_dir,
+            server_bin,
+            record_dir,
+            args.port,
+            args.max_logit_error,
+            args.max_value_error,
         )
         report_path.write_text(format_report(reports) + "\n", encoding="utf-8")
 

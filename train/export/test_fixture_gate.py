@@ -15,6 +15,8 @@ import pytest
 from eval.batch_drift import DEFAULT_BATCH_SIZES
 from export import fixture_gate
 from export.fixture_gate import (
+    DEFAULT_LOGIT_MAX_ABS_ERROR,
+    DEFAULT_VALUE_MAX_ABS_ERROR,
     DRIFT_REFERENCE_TIME,
     FixtureComparisonReport,
     ModelGateReport,
@@ -216,7 +218,10 @@ def test_comparison_judges_each_value_at_the_limit(
         shift(answer_of(responses, case_id, question_id), delta)
 
         report = compare_fixture_responses(
-            make_fixtures(), responses, max_abs_error=LIMIT
+            make_fixtures(),
+            responses,
+            max_logit_error=LIMIT,
+            max_value_error=LIMIT,
         )
 
         assert report.passed is passed
@@ -225,13 +230,87 @@ def test_comparison_judges_each_value_at_the_limit(
             assert any(f"{case_id}/{question_id}" in f for f in report.failures)
 
 
-def test_comparison_default_limit_is_one_hundred_thousandth() -> None:
-    """既定の上限は 1e-5 である。"""
-    for delta, passed in ((9.0e-6, True), (1.1e-5, False)):
+def test_comparison_default_limits_are_logit_1e_4_and_value_1e_5() -> None:
+    """既定の上限は、生ロジットが 1e-4、確率などの値が 1e-5 である。"""
+    assert DEFAULT_LOGIT_MAX_ABS_ERROR == 1.0e-4
+    assert DEFAULT_VALUE_MAX_ABS_ERROR == 1.0e-5
+
+    report = compare_fixture_responses(make_fixtures(), make_responses())
+
+    assert report.max_logit_error == 1.0e-4
+    assert report.max_value_error == 1.0e-5
+
+
+def test_comparison_default_logit_limit_accepts_cross_runtime_difference() -> None:
+    """既定の上限は、x86 で測った生ロジットの差 (最大 3.6e-5) を許し、1e-4 を超える差を許さない。"""
+    for delta, passed in ((3.6e-5, True), (9.0e-5, True), (1.1e-4, False)):
         responses = make_responses()
         answer_of(responses, "mixed", "c")["logits"][0] += delta
 
         assert compare_fixture_responses(make_fixtures(), responses).passed is passed
+
+
+@pytest.mark.parametrize(
+    ("case_id", "question_id", "shift"),
+    [
+        ("mixed", "c", _shift_choice_probability),
+        ("mixed", "s", _shift_score_probability),
+        ("mixed", "s", _shift_score),
+        ("noul", "n", _shift_noul),
+    ],
+    ids=["choice-probability", "score-probability", "score-value", "noul-value"],
+)
+def test_comparison_default_value_limit_is_one_hundred_thousandth(
+    case_id: str, question_id: str, shift: Any
+) -> None:
+    """確率などの値の既定の上限は 1e-5 で、生ロジットの上限 (1e-4) より厳しい。"""
+    for delta, passed in ((9.0e-6, True), (1.1e-5, False), (5.0e-5, False)):
+        responses = make_responses()
+        shift(answer_of(responses, case_id, question_id), delta)
+
+        assert compare_fixture_responses(make_fixtures(), responses).passed is passed
+
+
+def test_comparison_applies_logit_and_value_limits_independently() -> None:
+    """生ロジットの上限は生ロジットだけに、値の上限は確率などの値だけに使う。"""
+    loose_logit = {"max_logit_error": 2.0**-8, "max_value_error": 2.0**-16}
+    loose_value = {"max_logit_error": 2.0**-16, "max_value_error": 2.0**-8}
+    delta = 2.0**-10
+    logit_shifted = make_responses()
+    _shift_logit(answer_of(logit_shifted, "mixed", "c"), delta)
+    value_shifted = make_responses()
+    _shift_choice_probability(answer_of(value_shifted, "mixed", "c"), delta)
+
+    assert compare_fixture_responses(
+        make_fixtures(), logit_shifted, **loose_logit
+    ).passed
+    assert not compare_fixture_responses(
+        make_fixtures(), logit_shifted, **loose_value
+    ).passed
+    assert compare_fixture_responses(
+        make_fixtures(), value_shifted, **loose_value
+    ).passed
+    assert not compare_fixture_responses(
+        make_fixtures(), value_shifted, **loose_logit
+    ).passed
+
+
+def test_comparison_failure_names_the_limit_that_was_exceeded() -> None:
+    """不合格の理由には、超えた差の種類に対応する上限を示す。"""
+    responses = make_responses()
+    _shift_logit(answer_of(responses, "mixed", "c"), 2.0**-8)
+    _shift_noul(answer_of(responses, "noul", "n"), 2.0**-8)
+
+    report = compare_fixture_responses(
+        make_fixtures(), responses, max_logit_error=2.0**-10, max_value_error=2.0**-12
+    )
+
+    (logit_failure,) = [f for f in report.failures if "ロジット" in f]
+    (value_failure,) = [f for f in report.failures if "値の差" in f]
+    assert "mixed/c" in logit_failure
+    assert f"上限 {2.0**-10:.1e}" in logit_failure
+    assert "noul/n" in value_failure
+    assert f"上限 {2.0**-12:.1e}" in value_failure
 
 
 @pytest.mark.parametrize(
@@ -378,13 +457,14 @@ def test_comparison_rejects_empty_fixtures() -> None:
     assert report.num_answers == 0
 
 
+@pytest.mark.parametrize("name", ["max_logit_error", "max_value_error"])
 @pytest.mark.parametrize(
     "limit", [-1.0, math.nan, math.inf], ids=["negative", "nan", "inf"]
 )
-def test_comparison_rejects_invalid_limit(limit: float) -> None:
-    """負や非有限の上限は受け付けない。"""
+def test_comparison_rejects_invalid_limit(name: str, limit: float) -> None:
+    """負や非有限の上限は、生ロジットと値のどちらも受け付けない。"""
     with pytest.raises(ValueError, match="上限"):
-        compare_fixture_responses(make_fixtures(), make_responses(), limit)
+        compare_fixture_responses(make_fixtures(), make_responses(), **{name: limit})
 
 
 # --- リクエスト ---
@@ -554,16 +634,28 @@ def test_verify_server_fails_when_values_drift() -> None:
     assert not report.passed
 
 
-def test_verify_server_passes_limit_to_comparison() -> None:
-    """指定した上限を、期待値の比較に使う。"""
-    fixtures = make_fixtures()
-    fixtures["cases"][0]["expected"]["answers"]["c"]["logits"][0] += 0.125
+def test_verify_server_passes_limits_to_comparison() -> None:
+    """指定した生ロジットの上限と値の上限を、期待値の比較にそれぞれ使う。"""
+    logit_fixtures = make_fixtures()
+    logit_fixtures["cases"][0]["expected"]["answers"]["c"]["logits"][0] += 0.125
+    value_fixtures = make_fixtures()
+    value_fixtures["cases"][1]["expected"]["answers"]["n"]["noul"] += 0.125
 
-    strict, _ = verify_server(Path("m"), fixtures, FakeServer())
-    loose, _ = verify_server(Path("m"), fixtures, FakeServer(), max_abs_error=0.25)
+    for fixtures, limit_name, other_name in (
+        (logit_fixtures, "max_logit_error", "max_value_error"),
+        (value_fixtures, "max_value_error", "max_logit_error"),
+    ):
+        strict, _ = verify_server(Path("m"), fixtures, FakeServer())
+        loose, _ = verify_server(
+            Path("m"), fixtures, FakeServer(), **{limit_name: 0.25}
+        )
+        other, _ = verify_server(
+            Path("m"), fixtures, FakeServer(), **{other_name: 0.25}
+        )
 
-    assert not strict.passed
-    assert loose.passed
+        assert not strict.passed
+        assert loose.passed
+        assert not other.passed
 
 
 # --- 結果の整形 ---
@@ -579,7 +671,9 @@ def test_model_report_requires_both_checks() -> None:
     """比較かずれの判定を実行していない結果と、理由がある結果は不合格にする。"""
     good = passing_report()
     comparison = good.comparison
-    failed = FixtureComparisonReport(1, 1, 1.0, 1.0, 1e-5, False, ("差があります。",))
+    failed = FixtureComparisonReport(
+        1, 1, 1.0, 1.0, 1e-4, 1e-5, False, ("差があります。",)
+    )
 
     assert good.passed
     assert not ModelGateReport(Path("m")).passed
@@ -608,7 +702,7 @@ def test_format_report_shows_each_model_and_overall_verdict() -> None:
 def test_format_report_shows_comparison_failures() -> None:
     """期待値との差の理由を表示する。"""
     failed = FixtureComparisonReport(
-        1, 1, 0.5, 0.0, 1e-5, False, ("mixed/c: ロジットの差があります。",)
+        1, 1, 0.5, 0.0, 1e-4, 1e-5, False, ("mixed/c: ロジットの差があります。",)
     )
 
     text = format_report([ModelGateReport(Path("m"), failed)])
@@ -617,18 +711,42 @@ def test_format_report_shows_comparison_failures() -> None:
 
 
 @pytest.mark.parametrize(
-    ("limit", "shown"),
-    [(1.0e-5, "上限 1.0e-05"), (1.0, "上限 1.0e+00")],
+    ("logit_limit", "value_limit", "shown"),
+    [
+        (
+            1.0e-4,
+            1.0e-5,
+            (
+                "ロジットの最大差 0.000e+00 (上限 1.0e-04)、"
+                "値の最大差 0.000e+00 (上限 1.0e-05)"
+            ),
+        ),
+        (
+            1.0,
+            0.5,
+            (
+                "ロジットの最大差 0.000e+00 (上限 1.0e+00)、"
+                "値の最大差 0.000e+00 (上限 5.0e-01)"
+            ),
+        ),
+    ],
     ids=["default", "loose"],
 )
-def test_format_report_records_limit(limit: float, shown: str) -> None:
-    """緩めた上限で合格した結果を見分けられるように、使った上限を残す。"""
+def test_format_report_records_limits(
+    logit_limit: float, value_limit: float, shown: str
+) -> None:
+    """緩めた上限で合格した結果を見分けられるように、使った 2 つの上限を残す。"""
     report, _ = verify_server(
-        Path("m"), make_fixtures(), FakeServer(), max_abs_error=limit
+        Path("m"),
+        make_fixtures(),
+        FakeServer(),
+        max_logit_error=logit_limit,
+        max_value_error=value_limit,
     )
 
     assert report.comparison is not None
-    assert report.comparison.max_abs_error == limit
+    assert report.comparison.max_logit_error == logit_limit
+    assert report.comparison.max_value_error == value_limit
     assert shown in format_report([report])
 
 
@@ -834,20 +952,70 @@ def test_main_keeps_report_when_generation_crashes(
     assert report.splitlines()[-1] == "総合判定: 不合格"
 
 
-def test_main_applies_limit_option(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """`--max-abs-error` の上限で判定する。"""
-    harness = CliHarness(monkeypatch, tmp_path)
+def _shifted_fixtures(target: str, delta: float) -> dict[str, Any]:
+    """生ロジット (`logit`) か Noul の確率 (`value`) の期待値をずらしたフィクスチャを作る。"""
     fixtures = make_fixtures()
-    fixtures["cases"][0]["expected"]["answers"]["c"]["logits"][0] += 0.125
+    if target == "logit":
+        fixtures["cases"][0]["expected"]["answers"]["c"]["logits"][0] += delta
+    else:
+        fixtures["cases"][1]["expected"]["answers"]["n"]["noul"] += delta
+    return fixtures
+
+
+@pytest.mark.parametrize(
+    ("target", "option", "other_option"),
+    [
+        ("logit", "--max-logit-error", "--max-value-error"),
+        ("value", "--max-value-error", "--max-logit-error"),
+    ],
+)
+def test_main_applies_limit_options(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    target: str,
+    option: str,
+    other_option: str,
+) -> None:
+    """`--max-logit-error` は生ロジット、`--max-value-error` は値の判定にだけ使う。"""
+    harness = CliHarness(monkeypatch, tmp_path)
+    fixtures = _shifted_fixtures(target, 0.125)
     monkeypatch.setattr(
         fixture_gate, "generate_all_fixtures", lambda model_dir: fixtures
     )
     # `FakeServer` は期待値と一致するリクエストを `make_fixtures` から探すため、本文は変えない。
     model = make_model_dir(tmp_path / "m")
 
-    assert harness.run(model, extra=("--max-abs-error", "0.25")) == 0
+    assert harness.run(model, extra=(option, "0.25")) == 0
+    harness.output_dir = tmp_path / "out-other"
+    assert harness.run(model, extra=(other_option, "0.25")) == 1
+
+
+@pytest.mark.parametrize(
+    ("target", "delta", "code"),
+    [
+        ("logit", 5.0e-5, 0),
+        ("logit", 2.0e-4, 1),
+        ("value", 5.0e-6, 0),
+        ("value", 2.0e-5, 1),
+    ],
+    ids=["logit-within", "logit-over", "value-within", "value-over"],
+)
+def test_main_uses_default_limits(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    target: str,
+    delta: float,
+    code: int,
+) -> None:
+    """上限を指定しない場合は、生ロジット 1e-4、値 1e-5 で判定する。"""
+    harness = CliHarness(monkeypatch, tmp_path)
+    fixtures = _shifted_fixtures(target, delta)
+    monkeypatch.setattr(
+        fixture_gate, "generate_all_fixtures", lambda model_dir: fixtures
+    )
+    model = make_model_dir(tmp_path / "m")
+
+    assert harness.run(model) == code
 
 
 def test_main_resolves_relative_paths(
@@ -869,7 +1037,14 @@ def test_main_resolves_relative_paths(
 
 
 @pytest.mark.parametrize(
-    "problem", ["output-not-empty", "output-is-file", "missing-bin", "bad-limit"]
+    "problem",
+    [
+        "output-not-empty",
+        "output-is-file",
+        "missing-bin",
+        "bad-logit-limit",
+        "bad-value-limit",
+    ],
 )
 def test_main_rejects_invalid_arguments(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, problem: str
@@ -885,8 +1060,10 @@ def test_main_rejects_invalid_arguments(
         harness.output_dir.touch()
     elif problem == "missing-bin":
         harness.server_bin.unlink()
+    elif problem == "bad-logit-limit":
+        extra = ("--max-logit-error", "-1")
     else:
-        extra = ("--max-abs-error", "-1")
+        extra = ("--max-value-error", "nan")
 
     with pytest.raises(SystemExit) as error:
         main(

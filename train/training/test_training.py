@@ -16,7 +16,12 @@ from transformers import ModernBertConfig, ModernBertModel, PreTrainedTokenizerF
 from data.schema import QuestionType, UnifiedSample
 from models.decision_head import FiLMTypedDecisionHead, JevDecisionModel
 from training.config import SFTConfig
-from training.loss import MaskedCrossEntropyLoss
+from training.loss import (
+    EarthMoverDistanceLoss,
+    JevMultiTaskLoss,
+    MaskedCrossEntropyLoss,
+    RankedProbabilityScoreLoss,
+)
 from training.metrics import MetricsTracker
 from training.trainer import (
     SFTDataset,
@@ -65,6 +70,53 @@ def test_sft_config_yaml_json_serialization(tmp_path: Path) -> None:
     config.save(auto_yaml)
     assert auto_yaml.exists()
     assert SFTConfig.from_yaml(auto_yaml).batch_size == 8
+
+
+def test_sft_config_score_loss_type_defaults_to_rps_and_roundtrips(
+    tmp_path: Path,
+) -> None:
+    """`score_loss_type` の既定が `rps` で、YAML と JSON を経由しても保たれることを確かめる。
+
+    旧い設定ファイル (キー無し) は既定の `rps` として読み込まれる。
+    """
+    assert SFTConfig().score_loss_type == "rps"
+
+    config = SFTConfig(score_loss_type="emd")
+    yaml_path = tmp_path / "config.yaml"
+    config.save_yaml(yaml_path)
+    assert SFTConfig.from_yaml(yaml_path).score_loss_type == "emd"
+    json_path = tmp_path / "config.json"
+    config.save_json(json_path)
+    assert SFTConfig.from_json(json_path).score_loss_type == "emd"
+
+    legacy = SFTConfig.from_dict({"batch_size": 8})
+    assert legacy.score_loss_type == "rps"
+
+
+@pytest.mark.parametrize(
+    ("score_loss_type", "expected_class"),
+    [("rps", RankedProbabilityScoreLoss), ("emd", EarthMoverDistanceLoss)],
+)
+def test_sft_trainer_passes_score_loss_type_to_loss_fn(
+    tmp_path: Path, score_loss_type: str, expected_class: type[nn.Module]
+) -> None:
+    """設定の `score_loss_type` が、`SFTTrainer` の損失に届くことを確かめる。"""
+    config = SFTConfig(
+        score_loss_type=score_loss_type,
+        output_dir=str(tmp_path / "runs"),
+    )
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    trainer = SFTTrainer(
+        config=config,
+        model=model,
+        tokenizer=cast(PreTrainedTokenizerFast, DummyTokenizer()),
+        op_token_id=99,
+    )
+    assert isinstance(trainer.loss_fn, JevMultiTaskLoss)
+    assert type(trainer.loss_fn.score_loss_fn) is expected_class
 
 
 def test_get_optimizer_grouped_parameters_differential_lr() -> None:

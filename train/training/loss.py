@@ -557,7 +557,7 @@ class JevMultiTaskLoss(nn.Module):
         Args:
             label_smoothing (float): Choice 型のラベル平滑化係数。
             focal_gamma (float): Choice 型の Focal Loss 変調係数。
-            score_loss_type (str): Score 型損失種別 ('rps' または 'emd')。
+            score_loss_type (str): Score 型損失種別 ('rps' または 'emd')。大文字小文字は区別しない。
             score_loss_power (int): Score 型 EMD 損失のべき数 (1: Smooth L1, 2: 二乗)。
             noul_loss_type (str): Noul 型損失種別 ('bce' または 'asl')。既定の 'bce' は、
                 `noul_pos_weight` が 1.0 なら 2 候補の softmax の CE と一致する。
@@ -570,6 +570,9 @@ class JevMultiTaskLoss(nn.Module):
             insent_weight (float): InSeNT 対照損失の重み係数 (0.0 で無効化, 推奨: 0.15)。
             insent_temperature (float): InSeNT 対照損失の温度パラメータ。
             insent_lambda_seq (float): InSeNT の In-Sequence 損失比率。
+
+        Raises:
+            ValueError: `score_loss_type` が 'rps' でも 'emd' でもない場合。
         """
         super().__init__()
         self.choice_loss_fn = LabelSmoothedFocalLoss(
@@ -577,12 +580,18 @@ class JevMultiTaskLoss(nn.Module):
             focal_gamma=focal_gamma,
         )
 
-        if score_loss_type.lower() == "emd":
+        normalized_score_loss_type = score_loss_type.lower()
+        if normalized_score_loss_type == "emd":
             self.score_loss_fn: nn.Module = EarthMoverDistanceLoss(
                 power=score_loss_power
             )
-        else:
+        elif normalized_score_loss_type == "rps":
             self.score_loss_fn = RankedProbabilityScoreLoss()
+        else:
+            raise ValueError(
+                "score_loss_type は 'rps' または 'emd' である必要があります: "
+                f"{score_loss_type!r} が指定されました。"
+            )
 
         if noul_loss_type.lower() == "bce":
             self.noul_loss_fn: nn.Module = AsymmetricBCELoss(pos_weight=noul_pos_weight)

@@ -349,6 +349,7 @@ class SFTTrainer:
         self.loss_fn: nn.Module = JevMultiTaskLoss(
             label_smoothing=config.label_smoothing,
             focal_gamma=config.focal_gamma,
+            score_loss_type=config.score_loss_type,
             score_loss_power=config.score_loss_power,
             noul_pos_weight=config.noul_pos_weight,
             contrastive_weight=config.contrastive_weight,

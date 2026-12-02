@@ -808,3 +808,35 @@ def test_jev_multitask_loss_score_emd_remains_selectable() -> None:
         QuestionType.SCORE,
     )
     assert loss.item() == pytest.approx(5.0 / 9.0, abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("score_loss_type", "expected_class"),
+    [
+        ("rps", RankedProbabilityScoreLoss),
+        ("RPS", RankedProbabilityScoreLoss),
+        ("emd", EarthMoverDistanceLoss),
+        ("EMD", EarthMoverDistanceLoss),
+    ],
+    ids=["rps", "rps_upper", "emd", "emd_upper"],
+)
+def test_jev_multitask_loss_score_loss_type_selects_loss_class(
+    score_loss_type: str, expected_class: type[nn.Module]
+) -> None:
+    """`score_loss_type` が Score の損失層の種類を決め、大文字小文字を区別しないことを確かめる。"""
+    loss_fn = JevMultiTaskLoss(score_loss_type=score_loss_type)
+    assert type(loss_fn.score_loss_fn) is expected_class
+
+
+def test_jev_multitask_loss_score_loss_type_defaults_to_rps() -> None:
+    """`score_loss_type` を省略した場合、Score の損失が RPS になることを確かめる。"""
+    assert type(JevMultiTaskLoss().score_loss_fn) is RankedProbabilityScoreLoss
+
+
+@pytest.mark.parametrize("score_loss_type", ["coral", "emdd", ""])
+def test_jev_multitask_loss_rejects_unknown_score_loss_type(
+    score_loss_type: str,
+) -> None:
+    """未知の `score_loss_type` は、RPS に黙って置き換えず `ValueError` になることを確かめる。"""
+    with pytest.raises(ValueError, match="score_loss_type"):
+        JevMultiTaskLoss(score_loss_type=score_loss_type)

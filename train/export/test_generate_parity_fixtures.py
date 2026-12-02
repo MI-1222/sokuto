@@ -1,5 +1,6 @@
 """E2E パリティのフィクスチャ生成における、バッチの組み方とルーティング判定のテスト。"""
 
+import copy
 import re
 from pathlib import Path
 from typing import Any, cast
@@ -515,3 +516,69 @@ def test_choice_route_keeps_top_margin_guard() -> None:
 
     assert answer["gating"]["top_margin"] < 0.15
     assert answer["gating"]["route"] == "confirm_or_escalate"
+
+
+def patch_fixture_runtime(
+    monkeypatch: pytest.MonkeyPatch, model_dir: Path
+) -> FakeSession:
+    """モデルの読み込みを代用に差し替えて、使うセッションを返す。"""
+    (model_dir / "model.onnx").touch()
+    (model_dir / "tokenizer.json").touch()
+    session = FakeSession()
+    monkeypatch.setattr(
+        fixtures_module.ort, "InferenceSession", lambda *args, **kwargs: session
+    )
+    monkeypatch.setattr(
+        fixtures_module.AutoTokenizer,
+        "from_pretrained",
+        lambda *args, **kwargs: FakeTokenizer(),
+    )
+    monkeypatch.setattr(fixtures_module, "PreTrainedTokenizerFast", FakeTokenizer)
+    return session
+
+
+def test_all_fixtures_use_given_scenarios_without_changing_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """指定したケースだけを質問 ID と候補キーの順に整えて使い、渡した値は変えない。"""
+    session = patch_fixture_runtime(monkeypatch, tmp_path)
+    scenarios = [
+        {
+            "id": "custom",
+            "state": "本文。",
+            "questions": {
+                "q_b": noul_question(),
+                "q_a": {
+                    "type": "choice",
+                    "instructions": "分類せよ。",
+                    "criteria": {"y": "Y", "x": "X"},
+                },
+            },
+            "gating": {"high_threshold": 0.9},
+        }
+    ]
+    original = copy.deepcopy(scenarios)
+
+    fixtures = generate_all_fixtures(tmp_path, scenarios=scenarios)
+
+    assert scenarios == original
+    assert list(scenarios[0]["questions"]) == ["q_b", "q_a"]
+    assert list(scenarios[0]["questions"]["q_a"]["criteria"]) == ["y", "x"]
+    assert fixtures["num_cases"] == 1
+    (case,) = fixtures["cases"]
+    assert case["id"] == "custom"
+    assert case["gating_config"] == {"high_threshold": 0.9}
+    assert list(case["questions"]) == ["q_a", "q_b"]
+    assert list(case["questions"]["q_a"]["criteria"]) == ["x", "y"]
+    assert list(case["expected"]["answers"]) == ["q_a", "q_b"]
+    assert len(session.feeds) == 1
+
+
+def test_all_fixtures_reject_empty_scenarios(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """空のケースの指定は、標準のケースに置き換えずに拒否する。"""
+    patch_fixture_runtime(monkeypatch, tmp_path)
+
+    with pytest.raises(ValueError, match="ケースがありません"):
+        generate_all_fixtures(tmp_path, scenarios=[])

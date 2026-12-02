@@ -95,6 +95,12 @@ REFERENCE_ENGINE: str = "pytorch"
 QUANTIZED_ENGINES: tuple[str, str] = ("onnx_int8", "rust_int8")
 """量子化後のモデルを実行する、ONNX Runtime と Rust のサーバーの名前。ロジットの差は合否に使わない。"""
 
+FP32_BUNDLE_DIR_NAME: str = "bundle"
+"""出力先の下の、FP32 のモデルのバンドルのディレクトリ名。"""
+
+INT8_BUNDLE_DIR_NAME: str = "int8"
+"""出力先の下の、量子化後のモデルのバンドルのディレクトリ名。"""
+
 DEFAULT_SERVER_PORT: int = 18095
 """型の切り替えの確認で起動するサーバーのポートの既定値。"""
 
@@ -793,10 +799,12 @@ def _run_gate(
     if not overfit.converged:
         return False, lines
 
-    bundle_dir = output_dir / "bundle"
+    bundle_dir = output_dir / FP32_BUNDLE_DIR_NAME
     fp32 = export_onnx_model(model, bundle_dir / "model.onnx")
     create_artifact_bundle(bundle_dir, fp32, tokenizer, model.backbone)
-    quantized = quantize_onnx_model(fp32, output_dir / "int8" / "model.onnx")
+    quantized = quantize_onnx_model(
+        fp32, output_dir / INT8_BUNDLE_DIR_NAME / "model.onnx"
+    )
     int8 = quantized.output_path
     int8_dir = int8.parent
     create_artifact_bundle(int8_dir, int8, tokenizer, model.backbone)

@@ -20,6 +20,7 @@
 """
 
 import argparse
+import copy
 import json
 import math
 import sys
@@ -599,39 +600,13 @@ def run_inference_for_request(
     }
 
 
-def generate_all_fixtures(model_dir: Path) -> dict[str, Any]:
-    """全パリティ検証用ケースを構築し、Python 側の推論結果を集約する。
-
-    Args:
-        model_dir (Path): 期待値の生成に使うモデルディレクトリ。
+def build_default_scenarios() -> list[dict[str, Any]]:
+    """`e2e_parity.rs` が照合する、標準のケースを返す。
 
     Returns:
-        dict[str, Any]: フィクスチャ全体の辞書構造。
-
-    Raises:
-        FileNotFoundError: モデルまたはトークナイザーが無い場合。
+        list[dict[str, Any]]: ケース (`id`、`state`、`questions`、`gating`) の一覧。
     """
-    onnx_path = model_dir / "model.onnx"
-    tok_path = model_dir / "tokenizer.json"
-    calib_path = model_dir / "calibration.json"
-
-    if not onnx_path.exists() or not tok_path.exists():
-        raise FileNotFoundError(f"モデルファイルが見つかりません: {model_dir}。")
-
-    tokenizer = AutoTokenizer.from_pretrained(str(model_dir))
-    assert isinstance(tokenizer, PreTrainedTokenizerFast)
-    raw_op_token_id = tokenizer.convert_tokens_to_ids("[OP]")
-    assert isinstance(raw_op_token_id, int)
-    op_token_id: int = raw_op_token_id
-    calib_config = (
-        CalibrationConfig.load(calib_path)
-        if calib_path.exists()
-        else CalibrationConfig()
-    )
-
-    session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
-
-    test_scenarios: list[dict[str, Any]] = [
+    return [
         # 1. Choice 最小構成 (K=2)
         {
             "id": "choice_k2_sentiment",
@@ -886,8 +861,53 @@ def generate_all_fixtures(model_dir: Path) -> dict[str, Any]:
         },
     ]
 
-    fixture_cases = []
 
+def generate_all_fixtures(
+    model_dir: Path, scenarios: Sequence[Mapping[str, Any]] | None = None
+) -> dict[str, Any]:
+    """全パリティ検証用ケースを構築し、Python 側の推論結果を集約する。
+
+    Args:
+        model_dir (Path): 期待値の生成に使うモデルディレクトリ。
+        scenarios (Sequence[Mapping[str, Any]] | None): 使うケース (`id`、`state`、`questions`、
+            `gating`)。変更しない。省略時は `build_default_scenarios` のケース。
+
+    Returns:
+        dict[str, Any]: フィクスチャ全体の辞書構造。
+
+    Raises:
+        FileNotFoundError: モデルまたはトークナイザーが無い場合。
+        ValueError: `scenarios` が空の場合。
+    """
+    if scenarios is not None and not scenarios:
+        raise ValueError("フィクスチャを作るケースがありません。")
+    onnx_path = model_dir / "model.onnx"
+    tok_path = model_dir / "tokenizer.json"
+    calib_path = model_dir / "calibration.json"
+
+    if not onnx_path.exists() or not tok_path.exists():
+        raise FileNotFoundError(f"モデルファイルが見つかりません: {model_dir}。")
+
+    tokenizer = AutoTokenizer.from_pretrained(str(model_dir))
+    assert isinstance(tokenizer, PreTrainedTokenizerFast)
+    raw_op_token_id = tokenizer.convert_tokens_to_ids("[OP]")
+    assert isinstance(raw_op_token_id, int)
+    op_token_id: int = raw_op_token_id
+    calib_config = (
+        CalibrationConfig.load(calib_path)
+        if calib_path.exists()
+        else CalibrationConfig()
+    )
+
+    session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    # 質問と候補の順を整えるときに書き換えるため、指定されたケースは複製する。
+    test_scenarios = (
+        build_default_scenarios()
+        if scenarios is None
+        else [copy.deepcopy(dict(scenario)) for scenario in scenarios]
+    )
+
+    fixture_cases = []
     for scenario in test_scenarios:
         s_id = scenario["id"]
         state = scenario["state"]

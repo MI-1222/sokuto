@@ -1,0 +1,560 @@
+//! # 契約 v2 のモデルの E2E パリティ結合テスト
+//!
+//! 小さなモデルのフィクスチャ (Python の ONNX Runtime で計算した期待値) と、
+//! `POST /v1/systemone` の応答を、生ロジット、確率、Noul の確率、Score の期待値で照合する。
+//! 絶対誤差の上限は、生ロジットが 1e-4、そのほかが 1e-5 である。
+//! x86 では、Python と Rust の ONNX Runtime の計算が、大きさ約 20 のロジットで最大 3.6e-5 (INT8) ずれる。
+//! arm64 では差が 0 である。
+//! モデルは互換フラグ無しで読み込み、契約 v2 と判定されることも確かめる。
+//! ルーティング判定と確信度は照合しない。
+//!
+//! フィクスチャは FP32 と量子化後のモデルの 2 組で、次の環境変数のディレクトリから読む。
+//! 環境変数は `SOKUTO_CONTRACT_FIXTURE_DIR` である。
+//! INT8 の計算は CPU の命令セットで変わるため、テストを実行する機械で作る。
+//! 事前の生成が必要なため `#[ignore]` とし、通常の `cargo test` からは外している。
+//! 指定して実行した場合は、フィクスチャが無ければ失敗する。
+//!
+//! ```text
+//! # train/ で実行する (x86 の CPU では behavior_gate に --report-only-int8-padding を足す)
+//! uv run python -m export.behavior_gate --output-dir <ゲートの出力先> --server-bin ../target/release/sokuto
+//! uv run python -m export.contract_fixtures --gate-dir <ゲートの出力先> --output-dir <フィクスチャ>
+//! # リポジトリの直下で実行する (フィクスチャは絶対パスで指定する)
+//! SOKUTO_CONTRACT_FIXTURE_DIR=<フィクスチャ> cargo test -p sokuto-server --test contract_v2_parity -- --ignored
+//! ```
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use sokuto_core::contract::calibration::CalibrationConfig;
+use sokuto_core::contract::model_spec::ContractVersion;
+use sokuto_core::schema::{Answer, SystemOneResponse};
+use sokuto_runtime::engine::{CoarseToFineConfig, InferenceEngine, SessionConfig};
+use sokuto_runtime::tokenizer::JevTokenizer;
+use sokuto_server::state::{AppState, DEFAULT_CHUNK_SIZE};
+use sokuto_server::{GuardrailConfig, create_router};
+use tower::ServiceExt;
+
+/// フィクスチャのディレクトリを指定する環境変数。
+const FIXTURE_DIR_ENV: &str = "SOKUTO_CONTRACT_FIXTURE_DIR";
+
+/// 確率、Noul の確率、Score の期待値の絶対誤差の上限 (この値以下を合格とする)。
+const PARITY_ATOL: f64 = 1.0e-5;
+
+/// 生ロジットの絶対誤差の上限 (この値以下を合格とする)。ゲート 3 と `e2e_parity` の上限と同じ値である。
+const LOGIT_ATOL: f64 = 1.0e-4;
+
+#[tokio::test]
+#[ignore = "小さなモデルのフィクスチャが必要。SOKUTO_CONTRACT_FIXTURE_DIR を指定して --ignored で実行する"]
+async fn test_contract_v2_fp32_responses_match_fixtures() {
+    assert_responses_match_fixtures("fp32").await;
+}
+
+#[tokio::test]
+#[ignore = "小さなモデルのフィクスチャが必要。SOKUTO_CONTRACT_FIXTURE_DIR を指定して --ignored で実行する"]
+async fn test_contract_v2_int8_responses_match_fixtures() {
+    assert_responses_match_fixtures("int8").await;
+}
+
+/// 指定した名前のモデルを読み込み、全ケースの応答を期待値と照合する。
+///
+/// 不一致は全ケースの分を集めてから失敗させる。
+async fn assert_responses_match_fixtures(model_name: &str) {
+    let model_dir = fixture_root().join(model_name);
+    let fixtures = read_json(&model_dir.join("fixtures.json"));
+    let app = create_router(build_state(&model_dir), None);
+
+    let cases = fixtures["cases"]
+        .as_array()
+        .expect("cases の配列が存在すること。");
+    let mut mismatches = Vec::new();
+    let mut compared_types = BTreeSet::new();
+    for case in cases {
+        let case_id = case["id"].as_str().expect("ケースの ID が存在すること。");
+        let response = query(&app, case_id, case).await;
+        let expected_answers = case["expected"]["answers"]
+            .as_object()
+            .expect("期待する回答が存在すること。");
+        if response.answers.len() != expected_answers.len() {
+            mismatches.push(format!(
+                "{case_id}: 回答の件数が {} で、期待は {} です。",
+                response.answers.len(),
+                expected_answers.len()
+            ));
+        }
+        for (question_id, expected) in expected_answers {
+            let location = format!("{case_id}/{question_id}");
+            let question = &case["questions"][question_id];
+            let Some(actual) = response.answers.get(question_id) else {
+                mismatches.push(format!("{location}: 回答がありません。"));
+                continue;
+            };
+            compare_answer(&location, question, expected, actual, &mut mismatches);
+            compared_types.insert(question["type"].to_string());
+        }
+    }
+
+    assert!(
+        mismatches.is_empty(),
+        "{model_name}: 期待値との不一致が {} 件あります。\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
+    assert_eq!(
+        compared_types.len(),
+        3,
+        "{model_name}: フィクスチャに 3 つの型の質問が揃っていません: {compared_types:?}"
+    );
+}
+
+/// 環境変数からフィクスチャのディレクトリを取得する。未指定の場合は失敗させる。
+fn fixture_root() -> PathBuf {
+    let value = std::env::var_os(FIXTURE_DIR_ENV).unwrap_or_else(|| {
+        panic!("環境変数 {FIXTURE_DIR_ENV} が未指定のため、フィクスチャの読み込みに失敗。")
+    });
+    PathBuf::from(value)
+}
+
+/// ファイルを文字列として読み込む。
+fn read_text(path: &Path) -> String {
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("{} の読み込みに失敗: {e}", path.display()))
+}
+
+/// JSON ファイルを読み込む。
+fn read_json(path: &Path) -> Value {
+    serde_json::from_str(&read_text(path))
+        .unwrap_or_else(|e| panic!("{} の解析に失敗: {e}", path.display()))
+}
+
+/// 互換フラグ無しでモデルを読み込み、`AppState` を構築する。
+///
+/// 期待値の生成はサーバーの前処理を再現しないため、基準時刻の付加と相対日時の注記を止める。
+fn build_state(model_dir: &Path) -> Arc<AppState> {
+    let engine = InferenceEngine::new(model_dir.join("model.onnx"), SessionConfig::cpu_only())
+        .expect("互換フラグ無しでのモデルの読み込みに失敗。");
+    assert_eq!(engine.contract_version(), ContractVersion::V2);
+    let tokenizer = JevTokenizer::from_file(model_dir.join("tokenizer.json"))
+        .expect("トークナイザーの読み込みに失敗。");
+    let calibration =
+        CalibrationConfig::from_json_str(&read_text(&model_dir.join("calibration.json")))
+            .expect("較正設定の読み込みに失敗。");
+
+    let mut guardrail_config = GuardrailConfig::default();
+    guardrail_config.temporal.attach_reference_time = false;
+    guardrail_config.temporal.enable_inline_normalization = false;
+    let gating_config = calibration.gating_config();
+    let state = AppState::with_guardrails(
+        Arc::new(engine),
+        Arc::new(tokenizer),
+        Arc::new(calibration),
+        CoarseToFineConfig::default(),
+        DEFAULT_CHUNK_SIZE,
+        guardrail_config,
+    )
+    .expect("テスト用のガードレール設定が検証を通ること。")
+    .with_gating_config(gating_config);
+    Arc::new(state)
+}
+
+/// 1 ケースを `POST /v1/systemone` に送り、応答を返す。
+async fn query(app: &Router, case_id: &str, case: &Value) -> SystemOneResponse {
+    let mut body = json!({
+        "state": case["state"],
+        "questions": case["questions"],
+        "include_logits": true,
+        "auto_hierarchical": false,
+    });
+    if !case["gating_config"].is_null() {
+        body["gating"] = case["gating_config"].clone();
+    }
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1/systemone")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("リクエストの構築に失敗。");
+
+    let response = app
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("リクエストの処理に失敗。");
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("応答の受信に失敗。")
+        .to_bytes();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{case_id}: 推論に失敗: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{case_id}: 応答の解析に失敗: {e}"))
+}
+
+/// 差が上限を超える場合と、比べられない場合に、説明を不一致の一覧に加える。
+fn compare_value(
+    location: &str,
+    name: &str,
+    actual: Option<f64>,
+    expected: &Value,
+    tolerance: f64,
+    mismatches: &mut Vec<String>,
+) {
+    let expected = expected
+        .as_f64()
+        .unwrap_or_else(|| panic!("{location}: {name} の期待値が数値ではありません。"));
+    let Some(actual) = actual else {
+        mismatches.push(format!("{location}: {name} がありません。"));
+        return;
+    };
+    let diff = (actual - expected).abs();
+    if diff.is_nan() || diff > tolerance {
+        mismatches.push(format!(
+            "{location}: {name} が {actual} で、期待は {expected} です (差 {diff:.3e})。"
+        ));
+    }
+}
+
+/// 1 問の回答の型、生ロジット、型ごとの値を期待値と照合する。
+fn compare_answer(
+    location: &str,
+    question: &Value,
+    expected: &Value,
+    actual: &Answer,
+    mismatches: &mut Vec<String>,
+) {
+    let question_type = question["type"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{location}: 質問の型がありません。"));
+    let actual_type = json!(actual.payload.question_type());
+    if actual_type != question["type"] {
+        mismatches.push(format!(
+            "{location}: 回答の型が {actual_type} で、期待は \"{question_type}\" です。"
+        ));
+        return;
+    }
+
+    let expected_logits = expected["logits"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{location}: 期待する生ロジットがありません。"));
+    let logits = actual.logits.as_deref().unwrap_or_default();
+    if logits.len() != expected_logits.len() {
+        mismatches.push(format!(
+            "{location}: 生ロジットが {} 件で、期待は {} 件です。",
+            logits.len(),
+            expected_logits.len()
+        ));
+    }
+    for (index, value) in expected_logits.iter().enumerate() {
+        let name = format!("生ロジット {index}");
+        compare_value(
+            location,
+            &name,
+            logits.get(index).copied(),
+            value,
+            LOGIT_ATOL,
+            mismatches,
+        );
+    }
+
+    if question_type == "noul" {
+        compare_value(
+            location,
+            "noul",
+            actual.as_noul(),
+            &expected["noul"],
+            PARITY_ATOL,
+            mismatches,
+        );
+        return;
+    }
+
+    // (応答のキー, 期待値のキー) の組。Score の応答は段階の添字を、期待値は段階の説明文をキーにする。
+    let expected_probabilities = expected["probabilities"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{location}: 期待する確率がありません。"));
+    let keys: Vec<(String, String)> = if question_type == "score" {
+        score_keys(location, question)
+    } else {
+        expected_probabilities
+            .keys()
+            .map(|key| (key.clone(), key.clone()))
+            .collect()
+    };
+    let probabilities = actual.probabilities();
+    let num_probabilities = probabilities.map_or(0, |map| map.len());
+    if num_probabilities != keys.len() {
+        mismatches.push(format!(
+            "{location}: 確率が {num_probabilities} 件で、期待は {} 件です。",
+            keys.len()
+        ));
+    }
+    for (actual_key, expected_key) in &keys {
+        compare_value(
+            location,
+            &format!("確率 {actual_key}"),
+            probabilities.and_then(|map| map.get(actual_key).copied()),
+            &expected_probabilities[expected_key],
+            PARITY_ATOL,
+            mismatches,
+        );
+    }
+
+    if question_type == "score" {
+        compare_value(
+            location,
+            "score",
+            actual.as_score(),
+            &expected["score"],
+            PARITY_ATOL,
+            mismatches,
+        );
+    } else {
+        // 確率が同じ候補はどちらが選ばれてもよいため、選んだ候補の期待確率が最大かを調べる。
+        let max_probability = expected_probabilities
+            .values()
+            .filter_map(Value::as_f64)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let chosen = actual.as_choice().unwrap_or_default();
+        let chosen_probability = expected_probabilities.get(chosen).and_then(Value::as_f64);
+        if chosen_probability.is_none_or(|value| value < max_probability - PARITY_ATOL) {
+            mismatches.push(format!(
+                "{location}: 選んだ候補 '{chosen}' の期待確率が最大ではありません。"
+            ));
+        }
+    }
+}
+
+/// Score の応答と期待値の確率のキーを、段階の順に組にする。
+///
+/// 期待値は、段階の説明文が重複や空でなければ説明文を、それ以外は添字をキーにする。
+fn score_keys(location: &str, question: &Value) -> Vec<(String, String)> {
+    let labels: Vec<&str> = question["criteria"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{location}: 段階の一覧がありません。"))
+        .iter()
+        .map(|label| {
+            label
+                .as_str()
+                .unwrap_or_else(|| panic!("{location}: 段階の説明文が文字列ではありません。"))
+        })
+        .collect();
+    let unique = labels.iter().collect::<BTreeSet<_>>().len() == labels.len()
+        && labels.iter().all(|label| !label.is_empty());
+    labels
+        .iter()
+        .enumerate()
+        .map(|(index, label)| {
+            let index = index.to_string();
+            let expected_key = if unique {
+                (*label).to_string()
+            } else {
+                index.clone()
+            };
+            (index, expected_key)
+        })
+        .collect()
+}
+
+/// 比較器の単体テスト。フィクスチャとモデルを使わず、通常の `cargo test` で実行する。
+mod comparator {
+    use super::*;
+    use indexmap::IndexMap;
+
+    /// 1 問の回答を期待値と照合し、不一致の一覧を返す。
+    fn mismatches(question: &Value, expected: &Value, actual: &Answer) -> Vec<String> {
+        let mut found = Vec::new();
+        compare_answer("case/q", question, expected, actual, &mut found);
+        found
+    }
+
+    fn choice_question() -> Value {
+        json!({"type": "choice", "criteria": {"a": "A", "b": "B"}})
+    }
+
+    fn choice_expected() -> Value {
+        json!({"logits": [1.0, -1.0], "probabilities": {"a": 0.8, "b": 0.2}})
+    }
+
+    fn choice_answer(selected: &str, p_a: f64, logits: Option<Vec<f64>>) -> Answer {
+        let probabilities = IndexMap::from([("a".to_string(), p_a), ("b".to_string(), 1.0 - p_a)]);
+        let answer = Answer::choice(selected, probabilities, 0.5);
+        match logits {
+            Some(values) => answer.with_logits(values),
+            None => answer,
+        }
+    }
+
+    fn score_question(labels: &[&str]) -> Value {
+        json!({"type": "score", "criteria": labels})
+    }
+
+    fn score_answer(probabilities: &[f64], score: f64) -> Answer {
+        let stages = probabilities
+            .iter()
+            .enumerate()
+            .map(|(index, p)| (format!("label{index}"), *p));
+        Answer::score(score, stages, 0.5).with_logits(vec![0.0; probabilities.len()])
+    }
+
+    #[test]
+    fn test_matching_choice_answer_has_no_mismatch() {
+        let actual = choice_answer("a", 0.8, Some(vec![1.0, -1.0]));
+        assert_eq!(
+            mismatches(&choice_question(), &choice_expected(), &actual),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn test_logit_tolerance_is_wider_than_value_tolerance() {
+        // 生ロジットは 5e-5 のずれを許し、2e-4 のずれは許さない。
+        let near = choice_answer("a", 0.8, Some(vec![1.0 + 5.0e-5, -1.0]));
+        assert!(mismatches(&choice_question(), &choice_expected(), &near).is_empty());
+        let far = choice_answer("a", 0.8, Some(vec![1.0 + 2.0e-4, -1.0]));
+        assert_eq!(
+            mismatches(&choice_question(), &choice_expected(), &far).len(),
+            1
+        );
+        // 確率は 2e-5 のずれを許さない。
+        let shifted = choice_answer("a", 0.8 + 2.0e-5, Some(vec![1.0, -1.0]));
+        assert_eq!(
+            mismatches(&choice_question(), &choice_expected(), &shifted).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn test_missing_or_short_logits_are_mismatches() {
+        let missing = choice_answer("a", 0.8, None);
+        assert!(!mismatches(&choice_question(), &choice_expected(), &missing).is_empty());
+        let short = choice_answer("a", 0.8, Some(vec![1.0]));
+        assert!(!mismatches(&choice_question(), &choice_expected(), &short).is_empty());
+    }
+
+    #[test]
+    fn test_extra_logits_and_probabilities_are_mismatches() {
+        let extra_logit = choice_answer("a", 0.8, Some(vec![1.0, -1.0, 0.0]));
+        assert_eq!(
+            mismatches(&choice_question(), &choice_expected(), &extra_logit).len(),
+            1
+        );
+        let probabilities = IndexMap::from([
+            ("a".to_string(), 0.8),
+            ("b".to_string(), 0.2),
+            ("c".to_string(), 0.0),
+        ]);
+        let extra_probability =
+            Answer::choice("a", probabilities, 0.5).with_logits(vec![1.0, -1.0]);
+        assert_eq!(
+            mismatches(&choice_question(), &choice_expected(), &extra_probability).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn test_nearly_tied_candidates_are_accepted_within_value_tolerance() {
+        let expected =
+            json!({"logits": [0.0, 0.0], "probabilities": {"a": 0.5, "b": 0.5 + 5.0e-6}});
+        let picks_a = choice_answer("a", 0.5, Some(vec![0.0, 0.0]));
+        // 期待確率の差が 5e-6 の候補は、どちらを選んでもよい。応答の確率 b は 0.5 で、期待との差も上限以内である。
+        assert!(mismatches(&choice_question(), &expected, &picks_a).is_empty());
+        let clear = json!({"logits": [0.0, 0.0], "probabilities": {"a": 0.5, "b": 0.5 + 5.0e-5}});
+        let picks_a = choice_answer("a", 0.5, Some(vec![0.0, 0.0]));
+        assert!(!mismatches(&choice_question(), &clear, &picks_a).is_empty());
+    }
+
+    #[test]
+    fn test_non_finite_values_are_mismatches() {
+        let nan = choice_answer("a", 0.8, Some(vec![f64::NAN, -1.0]));
+        assert!(!mismatches(&choice_question(), &choice_expected(), &nan).is_empty());
+    }
+
+    #[test]
+    fn test_choice_must_select_a_candidate_with_the_largest_expected_probability() {
+        let wrong = choice_answer("b", 0.8, Some(vec![1.0, -1.0]));
+        assert_eq!(
+            mismatches(&choice_question(), &choice_expected(), &wrong).len(),
+            1
+        );
+        // 期待確率が同じ候補は、どちらを選んでもよい。
+        let tied = json!({"logits": [0.0, 0.0], "probabilities": {"a": 0.5, "b": 0.5}});
+        let picks_b = choice_answer("b", 0.5, Some(vec![0.0, 0.0]));
+        assert!(mismatches(&choice_question(), &tied, &picks_b).is_empty());
+    }
+
+    #[test]
+    fn test_answer_of_another_type_is_a_mismatch() {
+        let noul = Answer::noul(0.8).with_logits(vec![1.0, -1.0]);
+        assert_eq!(
+            mismatches(&choice_question(), &choice_expected(), &noul).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn test_noul_probability_is_compared() {
+        let question = json!({"type": "noul"});
+        let expected = json!({"logits": [1.0, -1.0], "noul": 0.7});
+        let matching = Answer::noul(0.7).with_logits(vec![1.0, -1.0]);
+        assert!(mismatches(&question, &expected, &matching).is_empty());
+        let shifted = Answer::noul(0.7 + 2.0e-5).with_logits(vec![1.0, -1.0]);
+        assert_eq!(mismatches(&question, &expected, &shifted).len(), 1);
+    }
+
+    #[test]
+    fn test_score_probabilities_are_matched_by_stage_index() {
+        let question = score_question(&["低", "高"]);
+        let expected =
+            json!({"logits": [0.0, 0.0], "probabilities": {"低": 0.25, "高": 0.75}, "score": 0.75});
+        assert!(mismatches(&question, &expected, &score_answer(&[0.25, 0.75], 0.75)).is_empty());
+        // 段階の順が入れ替わると、確率が合わない。
+        assert_eq!(
+            mismatches(&question, &expected, &score_answer(&[0.75, 0.25], 0.75)).len(),
+            2
+        );
+        // 期待値のずれも検出する。
+        assert_eq!(
+            mismatches(
+                &question,
+                &expected,
+                &score_answer(&[0.25, 0.75], 0.75 + 2.0e-5)
+            )
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn test_score_with_duplicate_or_empty_labels_uses_index_keys() {
+        let expected =
+            json!({"logits": [0.0, 0.0], "probabilities": {"0": 0.25, "1": 0.75}, "score": 0.75});
+        for labels in [["同じ", "同じ"], ["", "高"]] {
+            let question = score_question(&labels);
+            assert!(
+                mismatches(&question, &expected, &score_answer(&[0.25, 0.75], 0.75)).is_empty(),
+                "段階 {labels:?} の添字の照合に失敗。"
+            );
+        }
+    }
+
+    #[test]
+    fn test_score_keys_pair_response_index_with_label() {
+        let keys = score_keys("case/q", &score_question(&["低", "中", "高"]));
+        let expected: Vec<(String, String)> = [("0", "低"), ("1", "中"), ("2", "高")]
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        assert_eq!(keys, expected);
+    }
+}

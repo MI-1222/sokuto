@@ -5,6 +5,7 @@
 # FP32 と量子化後のグラフを監査し, データに依存しない振る舞い
 # (置換同変性, パディングの不変性, 型の切り替え) を, Rust のサーバーを含めて確かめる。
 # 量子化後のモデルのパディングの不変性は, 合否に使わない。
+# 続けて, 同じモデルからフィクスチャを作り, 契約 v2 の結合テストで Rust の応答と照合する。
 # 配布モデルと Hugging Face Hub は使わない。実モデルの検証は手元で実行する。
 # ==============================================================================
 
@@ -92,6 +93,19 @@ jobs:
             --server-bin ../target/release/sokuto \
             --report-only-int8-padding
 
+      # INT8 の計算は CPU の命令セットで変わるため, 期待値はテストと同じ機械で作る。
+      - name: 契約 v2 の結合テストのフィクスチャの生成
+        working-directory: train
+        run: |
+          .venv/bin/python -m export.contract_fixtures \
+            --gate-dir "${RUNNER_TEMP}/export-gates" \
+            --output-dir "${RUNNER_TEMP}/contract-fixtures"
+
+      - name: 契約 v2 の結合テスト (Rust)
+        run: |
+          SOKUTO_CONTRACT_FIXTURE_DIR="${RUNNER_TEMP}/contract-fixtures" \
+            cargo test --release --locked -p sokuto-server --test contract_v2_parity -- --ignored
+
       - name: 失敗した実行の記録の保存
         if: failure()
         uses: actions/upload-artifact@v4
@@ -100,5 +114,6 @@ jobs:
           path: |
             ${{ runner.temp }}/export-gates/*.txt
             ${{ runner.temp }}/export-gates/*.log
+            ${{ runner.temp }}/contract-fixtures/*/fixtures.json
           if-no-files-found: ignore
           retention-days: 7

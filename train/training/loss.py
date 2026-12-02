@@ -43,6 +43,58 @@ def compute_masked_loss(
     return F.cross_entropy(masked_logits, labels)
 
 
+def description_bias_penalty(
+    logits: Tensor,
+    op_mask: Tensor,
+    has_description: Tensor,
+) -> Tensor:
+    """説明文の有無による偏りの罰則を算出する。
+
+    サンプル $i$ の有効候補を、説明文のある候補 $W_i$ と無い候補 $N_i$ に分け、
+    両方が空でないサンプル $B$ について、平均ロジットの差の二乗を平均する。
+    $$\\mathcal{R} = \\frac{1}{|B|} \\sum_{i \\in B} \\left( \\frac{1}{|W_i|} \\sum_{k \\in W_i} z_{ik} - \\frac{1}{|N_i|} \\sum_{k \\in N_i} z_{ik} \\right)^2$$
+    片方しか無いサンプルは寄与しない。$B$ が空なら 0 (勾配も 0) を返す。
+
+    Args:
+        logits (Tensor): ロジット `[batch_size, num_options]`。
+        op_mask (Tensor): 有効候補マスク `[batch_size, num_options]` (有効: True, 無効: False)。
+        has_description (Tensor): 説明文の有無 `[batch_size, num_options]` (有: True)。
+            無効候補の位置の値は使わない。
+
+    Returns:
+        Tensor: スカラーの罰則テンソル。
+
+    Raises:
+        ValueError: `has_description` と `logits` の形が一致しない場合。
+    """
+    if has_description.shape != logits.shape:
+        raise ValueError(
+            "has_description の形が logits と一致しません: "
+            f"has_description={tuple(has_description.shape)}, "
+            f"logits={tuple(logits.shape)}。"
+        )
+
+    valid = op_mask.bool()
+    with_description = valid & has_description.bool()
+    without_description = valid & ~has_description.bool()
+    eligible = with_description.any(dim=1) & without_description.any(dim=1)
+
+    # 無効候補のロジットが NaN などでも、0 との積が NaN にならないよう、先に 0 へ置き換える。
+    safe_logits = logits.masked_fill(~valid, 0.0)
+    with_weight = with_description.to(logits.dtype)
+    without_weight = without_description.to(logits.dtype)
+    mean_with = (safe_logits * with_weight).sum(dim=1) / with_weight.sum(dim=1).clamp(
+        min=1.0
+    )
+    mean_without = (safe_logits * without_weight).sum(dim=1) / without_weight.sum(
+        dim=1
+    ).clamp(min=1.0)
+
+    eligible_weight = eligible.to(logits.dtype)
+    squared_gap = (mean_with - mean_without) ** 2
+    return (squared_gap * eligible_weight).sum() / eligible_weight.sum().clamp(min=1.0)
+
+
 class MaskedCrossEntropyLoss(nn.Module):
     """パディング候補を自動遮断するクロスエントロピー損失層。
 
@@ -551,6 +603,7 @@ class JevMultiTaskLoss(nn.Module):
         choice_weight (float): Choice 損失の重み係数。
         score_weight (float): Score 損失の重み係数。
         noul_weight (float): Noul 損失の重み係数。
+        description_bias_weight (float): 説明文の有無による偏りの罰則の係数 $\\lambda_d$ (0 で無効)。
     """
 
     def __init__(
@@ -570,6 +623,7 @@ class JevMultiTaskLoss(nn.Module):
         insent_weight: float = 0.0,
         insent_temperature: float = 0.05,
         insent_lambda_seq: float = 0.2,
+        description_bias_weight: float = 0.0,
     ) -> None:
         """複合損失エンジンを初期化する。
 
@@ -591,13 +645,21 @@ class JevMultiTaskLoss(nn.Module):
             insent_weight (float): InSeNT 対照損失の重み係数 (0.0 で無効化, 推奨: 0.15)。
             insent_temperature (float): InSeNT 対照損失の温度パラメータ。
             insent_lambda_seq (float): InSeNT の In-Sequence 損失比率。
+            description_bias_weight (float): 説明文の有無による偏りの罰則
+                (`description_bias_penalty`) の係数。0 で無効、推奨範囲は 0.01〜0.05。
 
         Raises:
             ValueError: `score_loss_type` が 'rps' でも 'emd' でもない場合、
                 `noul_loss_type` が 'bce' でも 'asl' でもない場合、
-                または 'bce' のとき `noul_label_smoothing` が 0 以上 1 未満でない場合。
+                'bce' のとき `noul_label_smoothing` が 0 以上 1 未満でない場合、
+                または `description_bias_weight` が負の場合。
         """
         super().__init__()
+        if description_bias_weight < 0.0:
+            raise ValueError(
+                "description_bias_weight は 0 以上である必要があります: "
+                f"{description_bias_weight!r} が指定されました。"
+            )
         self.choice_loss_fn = LabelSmoothedFocalLoss(
             label_smoothing=label_smoothing,
             focal_gamma=focal_gamma,
@@ -643,6 +705,7 @@ class JevMultiTaskLoss(nn.Module):
         self.score_weight = score_weight
         self.noul_weight = noul_weight
         self.insent_weight = insent_weight
+        self.description_bias_weight = description_bias_weight
 
     def forward(
         self,
@@ -656,6 +719,7 @@ class JevMultiTaskLoss(nn.Module):
         chunk_embeddings: Tensor | None = None,
         target_chunk_indices: Tensor | None = None,
         chunk_mask: Tensor | None = None,
+        has_description: Tensor | None = None,
         return_dict: bool = False,
     ) -> Tensor | tuple[Tensor, dict[str, float]]:
         """異種タスク混在バッチに対する複合数理損失を算出する。
@@ -666,7 +730,11 @@ class JevMultiTaskLoss(nn.Module):
         3. `contrastive_weight > 0` かつ特徴量が提供されている場合、有効候補マーカーとの InfoNCE 類似度損失を算出する。
         4. タスクごとに平均損失を求め、タスク重みで合算する (ゼロ除算ガード適用)。
         5. `insent_weight > 0` かつチャンク情報が提供されている場合、InSeNT 対照損失を加算する。
-        6. `return_dict=True` の場合はメトリクス内訳辞書を併せて返却する。
+        6. `description_bias_weight > 0` の場合、説明文の有無による偏りの罰則
+           (`description_bias_penalty`) を係数倍して加算する。型では除外せず、フラグだけで対象を決める。
+           Noul の候補は常に説明文ありのため、Noul のサンプルは罰則に寄与しない。
+           Score は、空の説明文の候補と空でない候補が混在するサンプルだけが寄与する。
+        7. `return_dict=True` の場合はメトリクス内訳辞書を併せて返却する。
 
         Args:
             logits (Tensor): ロジットテンソル `[batch_size, max_options]`。
@@ -679,6 +747,8 @@ class JevMultiTaskLoss(nn.Module):
             chunk_embeddings (Tensor | None): 集約チャンク表現 `[batch_size, num_chunks, hidden_size]`。
             target_chunk_indices (Tensor | None): 各サンプルの正解条項インデックス `[batch_size]`。
             chunk_mask (Tensor | None): 有効チャンクマスク `[batch_size, num_chunks]`。
+            has_description (Tensor | None): 候補ごとの説明文の有無 `[batch_size, max_options]`
+                (有: True)。`description_bias_weight > 0` のときに必須。
             return_dict (bool): メトリクス辞書を同時に返却するかどうか。
 
 
@@ -691,7 +761,14 @@ class JevMultiTaskLoss(nn.Module):
             ValueError: Noul のサンプルの有効候補数が 1 以上で 2 でない場合。
                 Noul の損失は先頭 2 候補 (真、偽) の差だけを使うため、ほかの候補数では誤った値になる。
                 有効候補が 0 のサンプルは、型によらず損失から除く。
+                また、`description_bias_weight > 0` なのに `has_description` が無い場合、
+                または `has_description` の形が `logits` と一致しない場合。
         """
+        if self.description_bias_weight > 0.0 and has_description is None:
+            raise ValueError(
+                "description_bias_weight が 0 より大きい場合は、"
+                "has_description を渡す必要があります。"
+            )
 
         batch_size = logits.size(0)
         device = logits.device
@@ -798,6 +875,15 @@ class JevMultiTaskLoss(nn.Module):
         if contrast_losses and self.contrastive_weight > 0.0:
             total_loss = total_loss + self.contrastive_weight * mean_contrast
 
+        # 説明文の有無による偏りの罰則の加算
+        description_bias: Tensor | None = None
+        if self.description_bias_weight > 0.0:
+            assert has_description is not None
+            description_bias = description_bias_penalty(
+                logits, op_mask, has_description
+            )
+            total_loss = total_loss + self.description_bias_weight * description_bias
+
         # InSeNT 対照損失の加算 (長系列 & Late Chunking 時)
         insent_loss_val = 0.0
         if (
@@ -842,6 +928,9 @@ class JevMultiTaskLoss(nn.Module):
             if contrast_losses
             else 0.0,
             "loss_insent": insent_loss_val,
+            "loss_description_bias": float(description_bias.detach().item())
+            if description_bias is not None
+            else 0.0,
         }
 
         return total_loss, loss_dict

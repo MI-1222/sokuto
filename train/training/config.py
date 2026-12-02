@@ -56,6 +56,7 @@ class SFTConfig:
         choice_weight (float): マルチタスク損失における Choice 型の損失重み。
         score_weight (float): マルチタスク損失における Score 型の損失重み。
         noul_weight (float): マルチタスク損失における Noul 型の損失重み。
+        description_bias_weight (float): 説明文の有無による偏りの罰則の係数。説明文のある候補と無い候補の平均ロジットの差の二乗に掛ける。0 で無効化。
     """
 
     model_name_or_path: str = DEFAULT_BACKBONE_MODEL_ID
@@ -101,6 +102,7 @@ class SFTConfig:
     choice_weight: float = 1.0
     score_weight: float = 1.0
     noul_weight: float = 1.0
+    description_bias_weight: float = 0.0
 
     # 長系列拡張 & Late Chunking / InSeNT パラメータ
     use_yarn: bool = False

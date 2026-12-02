@@ -106,6 +106,21 @@ def _is_blank(description: str | None) -> bool:
     return description is None or not description.strip(RUST_WHITESPACE)
 
 
+def has_description(description: str | None) -> bool:
+    """候補に説明文があるかを判定する。
+
+    Choice 型で識別子を入力に使う条件 (`resolve_choice_description`) の否定と同じ規則である。
+    説明文が `None`、空文字、または空白のみなら、説明文は無いとみなす。
+
+    Args:
+        description (str | None): 候補の説明文。
+
+    Returns:
+        bool: 空白以外の文字を含めば `True`。
+    """
+    return not _is_blank(description)
+
+
 def _is_split_target(identifier: str, description: str | None) -> bool:
     """説明文の無い候補で、識別子を区切る対象かを判定する。
 

@@ -162,6 +162,14 @@ def sft_collate_fn(
     collated: dict[str, Any] = dict(
         pad_jev_collate_fn(tensor_batch, pad_token_id=pad_token_id)
     )
+    # 説明文の有無は、全サンプルが持つ場合だけ、候補数の不足分を False で埋めて渡す。
+    if all("has_description" in item for item in batch):
+        max_options = collated["op_mask"].size(1)
+        has_description = torch.zeros((len(batch), max_options), dtype=torch.bool)
+        for row, item in enumerate(batch):
+            flags = item["has_description"]
+            has_description[row, : flags.size(0)] = flags
+        collated["has_description"] = has_description
     collated["question_types"] = [item.get("question_type", "") for item in batch]
     collated["is_negatives"] = torch.tensor(
         [item.get("is_negative", False) for item in batch], dtype=torch.bool
@@ -359,6 +367,7 @@ class SFTTrainer:
             choice_weight=config.choice_weight,
             score_weight=config.score_weight,
             noul_weight=config.noul_weight,
+            description_bias_weight=config.description_bias_weight,
             insent_weight=getattr(config, "insent_weight", 0.0),
             insent_temperature=getattr(config, "insent_temperature", 0.05),
             insent_lambda_seq=getattr(config, "insent_lambda_seq", 0.2),
@@ -517,6 +526,7 @@ class SFTTrainer:
                     option_vectors = None
 
                 if isinstance(self.loss_fn, JevMultiTaskLoss):
+                    has_description = batch.get("has_description")
                     loss = self.loss_fn(
                         logits=logits,
                         labels=labels,
@@ -524,6 +534,11 @@ class SFTTrainer:
                         question_types=batch.get("question_types"),
                         state_repr=state_repr,
                         option_repr=option_vectors,
+                        has_description=(
+                            has_description.to(device)
+                            if has_description is not None
+                            else None
+                        ),
                     )
                 else:
                     loss = self.loss_fn(
@@ -609,11 +624,17 @@ class SFTTrainer:
                     question_type=q_types,
                 )
                 if isinstance(self.loss_fn, JevMultiTaskLoss):
+                    has_description = batch.get("has_description")
                     loss = self.loss_fn(
                         logits=logits,
                         labels=labels,
                         op_mask=op_mask,
                         question_types=batch.get("question_types"),
+                        has_description=(
+                            has_description.to(device)
+                            if has_description is not None
+                            else None
+                        ),
                     )
                 else:
                     loss = self.loss_fn(

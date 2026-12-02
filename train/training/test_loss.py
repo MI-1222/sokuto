@@ -22,6 +22,7 @@ from training.loss import (
     LabelSmoothedFocalLoss,
     RankedProbabilityScoreLoss,
     SymmetryRegularizationLoss,
+    description_bias_penalty,
 )
 
 
@@ -1049,3 +1050,286 @@ def test_jev_multitask_loss_rejects_unknown_score_loss_type(
     """未知の `score_loss_type` は、RPS に黙って置き換えず `ValueError` になることを確かめる。"""
     with pytest.raises(ValueError, match="score_loss_type"):
         JevMultiTaskLoss(score_loss_type=score_loss_type)
+
+
+def _description_flags(*rows: str) -> torch.Tensor:
+    """`"TTFF"` のような文字列の並びから、説明文の有無のテンソルを作る。
+
+    Args:
+        *rows (str): サンプルごとの文字列。`T` が説明文あり、`F` が説明文なし。
+
+    Returns:
+        torch.Tensor: `[batch_size, num_options]` の bool テンソル。
+    """
+    return torch.tensor([[char == "T" for char in row] for row in rows])
+
+
+def test_description_bias_penalty_matches_hand_computed_value() -> None:
+    """平均ロジットの差の二乗が、手計算 (ロジット 1, 3 の平均 2、5, 7 の平均 6、差 -4) の 16 になることを確かめる。"""
+    logits = torch.tensor([[1.0, 3.0, 5.0, 7.0]], dtype=torch.float64)
+
+    penalty = description_bias_penalty(
+        logits, torch.ones(1, 4, dtype=torch.bool), _description_flags("TTFF")
+    )
+
+    assert penalty.item() == pytest.approx(16.0, abs=1e-12)
+
+
+def test_description_bias_penalty_averages_over_eligible_samples() -> None:
+    """両方の候補を持つサンプルの二乗差を、サンプル数で平均することを確かめる。
+
+    1 つ目は差 -4 (16)、2 つ目は説明文なしの平均 2、ありの平均 0 で差 -2 (4)。平均は 10。
+    """
+    logits = torch.tensor(
+        [[1.0, 3.0, 5.0, 7.0], [2.0, 0.0, 0.0, 9.0]], dtype=torch.float64
+    )
+    op_mask = torch.tensor([[True] * 4, [True, True, True, False]])
+
+    penalty = description_bias_penalty(
+        logits, op_mask, _description_flags("TTFF", "FTTT")
+    )
+
+    assert penalty.item() == pytest.approx(10.0, abs=1e-12)
+
+
+def test_description_bias_penalty_is_symmetric_in_sign() -> None:
+    """説明文の有無を反転しても、二乗のため同じ値になる (両側を罰する) ことを確かめる。"""
+    logits = torch.tensor([[1.0, 3.0, 5.0, 7.0]], dtype=torch.float64)
+    op_mask = torch.ones(1, 4, dtype=torch.bool)
+
+    original = description_bias_penalty(logits, op_mask, _description_flags("TTFF"))
+    flipped = description_bias_penalty(logits, op_mask, _description_flags("FFTT"))
+
+    assert original.item() == pytest.approx(flipped.item(), abs=1e-12)
+
+
+def test_description_bias_penalty_gradient_matches_analytic_value() -> None:
+    """勾配が手計算と一致することを確かめる。
+
+    差 d=-4、説明文ありの候補 2 つ、なしの候補 2 つ。
+    ありの候補は 2d/2=-4、なしの候補は -2d/2=4。
+    """
+    logits = torch.tensor(
+        [[1.0, 3.0, 5.0, 7.0]], dtype=torch.float64, requires_grad=True
+    )
+
+    description_bias_penalty(
+        logits, torch.ones(1, 4, dtype=torch.bool), _description_flags("TTFF")
+    ).backward()
+
+    assert logits.grad is not None
+    assert logits.grad[0].tolist() == pytest.approx([-4.0, -4.0, 4.0, 4.0], abs=1e-12)
+
+
+def test_description_bias_penalty_ignores_one_sided_samples() -> None:
+    """説明文ありだけ、なしだけのサンプルが、値にも勾配にも寄与しないことを確かめる。"""
+    logits = torch.tensor(
+        [[1.0, 3.0, 5.0, 7.0], [10.0, -3.0, 4.0, 6.0], [8.0, 1.0, 2.0, 5.0]],
+        dtype=torch.float64,
+        requires_grad=True,
+    )
+
+    penalty = description_bias_penalty(
+        logits,
+        torch.ones(3, 4, dtype=torch.bool),
+        _description_flags("TTFF", "TTTT", "FFFF"),
+    )
+    penalty.backward()
+
+    assert penalty.item() == pytest.approx(16.0, abs=1e-12)
+    assert logits.grad is not None
+    assert logits.grad[1:].abs().sum().item() == 0.0
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [("TTTT", "TTTT"), ("FFFF", "FFFF"), ("TTTT", "FFFF")],
+    ids=["all_with", "all_without", "one_sided_each"],
+)
+def test_description_bias_penalty_is_zero_without_eligible_samples(
+    rows: tuple[str, str],
+) -> None:
+    """対象のサンプルが無い場合は 0 を返し、逆伝播が失敗せず勾配が 0 になることを確かめる。"""
+    logits = torch.tensor(
+        [[1.0, 3.0, 5.0, 7.0], [2.0, 4.0, 0.0, 1.0]],
+        dtype=torch.float64,
+        requires_grad=True,
+    )
+
+    penalty = description_bias_penalty(
+        logits, torch.ones(2, 4, dtype=torch.bool), _description_flags(*rows)
+    )
+    penalty.backward()
+
+    assert penalty.item() == 0.0
+    assert logits.grad is not None
+    assert logits.grad.abs().sum().item() == 0.0
+
+
+def test_description_bias_penalty_ignores_padded_positions() -> None:
+    """無効候補の位置が、ロジットが NaN でもフラグが何でも、値と勾配に影響しないことを確かめる。"""
+    base = torch.tensor([[1.0, 3.0, 5.0, 7.0]], dtype=torch.float64)
+    expected = description_bias_penalty(
+        base, torch.ones(1, 4, dtype=torch.bool), _description_flags("TTFF")
+    )
+
+    padded = torch.cat(
+        [base, torch.tensor([[float("nan")]], dtype=torch.float64)], dim=1
+    ).requires_grad_(True)
+    op_mask = torch.tensor([[True, True, True, True, False]])
+    for pad_flag in ("T", "F"):
+        padded.grad = None
+        penalty = description_bias_penalty(
+            padded, op_mask, _description_flags("TTFF" + pad_flag)
+        )
+        penalty.backward()
+
+        assert penalty.item() == pytest.approx(expected.item(), abs=1e-12)
+        assert padded.grad is not None
+        assert torch.isfinite(padded.grad).all()
+        assert padded.grad[0, 4].item() == 0.0
+
+
+def test_description_bias_penalty_rejects_shape_mismatch() -> None:
+    """`has_description` の形がロジットと違う場合は `ValueError` になることを確かめる。"""
+    with pytest.raises(ValueError, match="has_description"):
+        description_bias_penalty(
+            torch.zeros(2, 4),
+            torch.ones(2, 4, dtype=torch.bool),
+            _description_flags("TTFF"),
+        )
+
+
+def _choice_batch() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """説明文の有無の罰則が 16 になる、Choice 1 サンプルのロジット、ラベル、マスクを作る。"""
+    return (
+        torch.tensor([[1.0, 3.0, 5.0, 7.0]], dtype=torch.float64),
+        torch.tensor([0], dtype=torch.long),
+        torch.ones(1, 4, dtype=torch.bool),
+    )
+
+
+def test_jev_multitask_loss_description_bias_weight_defaults_to_zero() -> None:
+    """既定では罰則が無効で、`has_description` を渡しても損失が変わらないことを確かめる。"""
+    logits, labels, op_mask = _choice_batch()
+    loss_fn = JevMultiTaskLoss()
+
+    without_flags = loss_fn(logits=logits, labels=labels, op_mask=op_mask)
+    with_flags = loss_fn(
+        logits=logits,
+        labels=labels,
+        op_mask=op_mask,
+        has_description=_description_flags("TTFF"),
+    )
+
+    assert loss_fn.description_bias_weight == 0.0
+    assert isinstance(without_flags, torch.Tensor)
+    assert isinstance(with_flags, torch.Tensor)
+    assert with_flags.item() == without_flags.item()
+
+
+def test_jev_multitask_loss_adds_weighted_description_bias_penalty() -> None:
+    """損失が、基の損失に λ 倍の罰則 (λ=0.03、罰則 16) を足した値になることを確かめる。"""
+    logits, labels, op_mask = _choice_batch()
+    flags = _description_flags("TTFF")
+    base = JevMultiTaskLoss()(logits=logits, labels=labels, op_mask=op_mask)
+    assert isinstance(base, torch.Tensor)
+
+    total = JevMultiTaskLoss(description_bias_weight=0.03)(
+        logits=logits, labels=labels, op_mask=op_mask, has_description=flags
+    )
+
+    assert isinstance(total, torch.Tensor)
+    assert total.item() == pytest.approx(base.item() + 0.03 * 16.0, abs=1e-9)
+
+
+def test_jev_multitask_loss_description_bias_penalty_reaches_gradient() -> None:
+    """罰則の勾配が、損失の勾配に λ 倍で加わることを確かめる。"""
+    logits, labels, op_mask = _choice_batch()
+    flags = _description_flags("TTFF")
+    base_logits = logits.clone().requires_grad_(True)
+    reg_logits = logits.clone().requires_grad_(True)
+
+    base = JevMultiTaskLoss()(logits=base_logits, labels=labels, op_mask=op_mask)
+    total = JevMultiTaskLoss(description_bias_weight=0.5)(
+        logits=reg_logits, labels=labels, op_mask=op_mask, has_description=flags
+    )
+    assert isinstance(base, torch.Tensor)
+    assert isinstance(total, torch.Tensor)
+    base.backward()
+    total.backward()
+
+    assert base_logits.grad is not None
+    assert reg_logits.grad is not None
+    diff = (reg_logits.grad - base_logits.grad).flatten().tolist()
+    assert diff == pytest.approx([0.5 * g for g in [-4.0, -4.0, 4.0, 4.0]], abs=1e-9)
+
+
+def test_jev_multitask_loss_description_bias_applies_to_all_question_types() -> None:
+    """罰則が型で除外されず、フラグだけで対象が決まることを確かめる。
+
+    Choice は差 -4 で罰則 16。Score は `FTT` (説明文が空の段階が 1 つ) で、
+    ありの平均 1.25、なしの平均 0.5、差 0.75 の二乗 0.5625。
+    Noul は常に説明文ありの `TT` で、片方しか無いため寄与しない。
+    対象は Choice と Score の 2 サンプルで、平均は (16 + 0.5625) / 2 = 8.28125。
+    """
+    logits = torch.tensor(
+        [
+            [1.0, 3.0, 5.0, 7.0],
+            [2.0, 0.0, 0.0, 0.0],
+            [0.5, 1.0, 1.5, 0.0],
+        ],
+        dtype=torch.float64,
+    )
+    labels = torch.tensor([0, 0, 1], dtype=torch.long)
+    op_mask = torch.tensor(
+        [[True] * 4, [True, True, False, False], [True, True, True, False]]
+    )
+    question_types = ["choice", "noul", "score"]
+    flags = _description_flags("TTFF", "TTFF", "FTTF")
+    loss_fn = JevMultiTaskLoss(description_bias_weight=1.0)
+
+    total, loss_dict = loss_fn(
+        logits=logits,
+        labels=labels,
+        op_mask=op_mask,
+        question_types=question_types,
+        has_description=flags,
+        return_dict=True,
+    )
+    base = JevMultiTaskLoss()(
+        logits=logits, labels=labels, op_mask=op_mask, question_types=question_types
+    )
+
+    assert isinstance(total, torch.Tensor)
+    assert isinstance(base, torch.Tensor)
+    assert loss_dict["loss_description_bias"] == pytest.approx(8.28125, abs=1e-9)
+    assert total.item() == pytest.approx(base.item() + 8.28125, abs=1e-9)
+    assert loss_dict["loss"] == pytest.approx(total.item(), abs=1e-9)
+
+
+def test_jev_multitask_loss_return_dict_reports_zero_penalty_when_disabled() -> None:
+    """罰則が無効なら、内訳の `loss_description_bias` が 0 になることを確かめる。"""
+    logits, labels, op_mask = _choice_batch()
+
+    _, loss_dict = JevMultiTaskLoss()(
+        logits=logits, labels=labels, op_mask=op_mask, return_dict=True
+    )
+
+    assert loss_dict["loss_description_bias"] == 0.0
+
+
+def test_jev_multitask_loss_requires_has_description_when_penalty_enabled() -> None:
+    """罰則が有効なのに `has_description` が無い場合は、黙って無効にせず `ValueError` になることを確かめる。"""
+    logits, labels, op_mask = _choice_batch()
+
+    with pytest.raises(ValueError, match="has_description"):
+        JevMultiTaskLoss(description_bias_weight=0.03)(
+            logits=logits, labels=labels, op_mask=op_mask
+        )
+
+
+def test_jev_multitask_loss_rejects_negative_description_bias_weight() -> None:
+    """負の `description_bias_weight` は、初期化で `ValueError` になることを確かめる。"""
+    with pytest.raises(ValueError, match="description_bias_weight"):
+        JevMultiTaskLoss(description_bias_weight=-0.01)

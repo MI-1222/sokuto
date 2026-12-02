@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from data.identifier import (
+    has_description,
     is_symbolic_identifier,
     resolve_choice_criteria,
     resolve_choice_description,
@@ -145,3 +146,45 @@ def test_split_identifier_is_idempotent(identifier: str) -> None:
     """対応表の ASCII の識別子で、区切った結果を再び区切っても変わらないことを確かめる。"""
     once = split_identifier(identifier)
     assert split_identifier(once) == once
+
+
+@pytest.mark.parametrize(
+    ("description", "expected"),
+    [
+        ("カードの有効化", True),
+        ("a", True),
+        (" a ", True),
+        (None, False),
+        ("", False),
+        (" ", False),
+        ("\t\n\r", False),
+        ("\u3000", False),
+        ("\u00a0\u2003", False),
+        ("\x1c", True),
+        ("\u200b", True),
+    ],
+    ids=[
+        "japanese",
+        "single_char",
+        "padded",
+        "none",
+        "empty",
+        "space",
+        "ascii_whitespace",
+        "ideographic_space",
+        "unicode_whitespace",
+        "control_char_is_not_whitespace",
+        "zero_width_space_is_not_whitespace",
+    ],
+)
+def test_has_description_follows_identifier_fallback_rule(
+    description: str | None, expected: bool
+) -> None:
+    """説明文の有無が、識別子を入力に使う条件の否定と一致することを確かめる。
+
+    空白は Rust の `char::is_whitespace` と同じ範囲で、U+001C と U+200B は空白に含まれない。
+    """
+    assert has_description(description) is expected
+    # 識別子を入力に使わない (説明文をそのまま使う) ことと同値になる。
+    resolved = resolve_choice_description("lost_card", description)
+    assert (resolved == description) is expected

@@ -12,7 +12,7 @@ from torch import Tensor
 from transformers import PreTrainedTokenizerFast
 
 from contract import MAX_SEQUENCE_LENGTH, TOKEN_OPTION_MARKER
-from data.identifier import resolve_choice_criteria
+from data.identifier import has_description, resolve_choice_criteria
 from data.schema import QuestionType, UnifiedSample
 
 
@@ -47,6 +47,30 @@ def _build_criteria_text(sample: UnifiedSample, option_keys: list[str]) -> str:
             f"{TOKEN_OPTION_MARKER} {descriptions[k]}" for k in option_keys
         ]
     return " ".join(criteria_parts)
+
+
+def candidate_description_flags(
+    sample: UnifiedSample, option_keys: list[str]
+) -> list[bool]:
+    """候補ごとに、入力へ説明文が入るかを返す。
+
+    `option_keys` の順 (並べ替えの後の順) に対応する。
+
+    - Choice 型と Score 型: 候補の説明文が空白以外の文字を含めば `True`。
+      Choice 型の `False` は、識別子から入力を決める候補である。
+      Score 型の `False` は、空の入力のままの候補である。
+    - Noul 型: 候補は固定の文字列 (真、偽) のため、常に `True`。
+
+    Args:
+        sample (UnifiedSample): 統一中間サンプル。
+        option_keys (list[str]): 並べ替え済みの候補キーリスト。
+
+    Returns:
+        list[bool]: `option_keys` と同じ長さのフラグ。
+    """
+    if sample.question_type == QuestionType.NOUL:
+        return [True for _ in option_keys]
+    return [has_description(sample.criteria[key]) for key in option_keys]
 
 
 def format_prompt(
@@ -170,6 +194,8 @@ def tokenize_sample(
             - attention_mask (Tensor): 形状 (seq_len,) のアテンションマスク。
             - op_indices (Tensor): 形状 (num_options,) の [OP] 出現位置インデックス列。
             - label (Tensor): 正解候補インデックススカラー (dtype=torch.long)。
+            - has_description (Tensor): 形状 (num_options,) の説明文の有無 (dtype=torch.bool)。
+                並べ替えの後の候補の順で、`op_indices` と同じ位置に対応する。
 
     Raises:
         ValueError: Criteria と Instructions だけで max_length を超過した場合、
@@ -235,6 +261,9 @@ def tokenize_sample(
         "attention_mask": attention_mask_tensor,
         "op_indices": op_indices,
         "label": torch.tensor(target_index, dtype=torch.long),
+        "has_description": torch.tensor(
+            candidate_description_flags(sample, option_keys), dtype=torch.bool
+        ),
     }
 
 

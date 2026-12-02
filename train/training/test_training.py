@@ -13,7 +13,9 @@ from torch import nn
 from torch.utils.data import DataLoader
 from transformers import ModernBertConfig, ModernBertModel, PreTrainedTokenizerFast
 
+from data.formatter import format_prompt
 from data.schema import QuestionType, UnifiedSample
+from models.backbone import DEFAULT_MODERNBERT_MODEL_ID, prepare_backbone_and_tokenizer
 from models.decision_head import FiLMTypedDecisionHead, JevDecisionModel
 from training.config import SFTConfig
 from training.loss import (
@@ -30,6 +32,7 @@ from training.trainer import (
     SFTDataset,
     SFTTrainer,
     get_optimizer_grouped_parameters,
+    sft_collate_fn,
 )
 
 
@@ -781,3 +784,196 @@ def test_save_checkpoint_includes_backbone_config(tmp_path: Path) -> None:
     assert (ckpt_dir / "config.json").exists()
     assert (ckpt_dir / "model.pt").exists()
     assert (ckpt_dir / "tokenizer" / "tokenizer.json").exists()
+
+
+def test_sft_config_description_bias_weight_default_and_roundtrip(
+    tmp_path: Path,
+) -> None:
+    """`description_bias_weight` の既定が 0 (無効) で、YAML、JSON を経由しても保たれることを確かめる。
+
+    旧い設定ファイル (キー無し) は既定の 0 として読み込まれる。
+    """
+    assert SFTConfig().description_bias_weight == 0.0
+
+    config = SFTConfig(description_bias_weight=0.03)
+    yaml_path = tmp_path / "config.yaml"
+    config.save_yaml(yaml_path)
+    assert SFTConfig.from_yaml(yaml_path).description_bias_weight == 0.03
+    json_path = tmp_path / "config.json"
+    config.save_json(json_path)
+    assert SFTConfig.from_json(json_path).description_bias_weight == 0.03
+
+    assert SFTConfig.from_dict({"batch_size": 8}).description_bias_weight == 0.0
+
+
+@pytest.mark.parametrize("weight", [0.0, 0.03], ids=["off", "on"])
+def test_sft_trainer_passes_description_bias_weight_to_loss_fn(
+    tmp_path: Path, weight: float
+) -> None:
+    """設定の `description_bias_weight` が、`SFTTrainer` の損失に届くことを確かめる。"""
+    config = SFTConfig(
+        description_bias_weight=weight,
+        output_dir=str(tmp_path / "runs"),
+    )
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    trainer = SFTTrainer(
+        config=config,
+        model=model,
+        tokenizer=cast(PreTrainedTokenizerFast, DummyTokenizer()),
+        op_token_id=99,
+    )
+    assert isinstance(trainer.loss_fn, JevMultiTaskLoss)
+    assert trainer.loss_fn.description_bias_weight == weight
+
+
+def _collate_item(num_options: int, flags: list[bool] | None) -> dict[str, Any]:
+    """`sft_collate_fn` へ渡す、1 サンプル分の辞書を作る。
+
+    Args:
+        num_options (int): 候補数。
+        flags (list[bool] | None): 説明文の有無。`None` なら `has_description` を含めない。
+
+    Returns:
+        dict[str, Any]: 単一サンプルの辞書。
+    """
+    item: dict[str, Any] = {
+        "input_ids": torch.arange(1, 7, dtype=torch.long),
+        "attention_mask": torch.ones(6, dtype=torch.long),
+        "op_indices": torch.arange(num_options, dtype=torch.long),
+        "label": torch.tensor(0, dtype=torch.long),
+        "question_type": "choice",
+        "is_negative": False,
+    }
+    if flags is not None:
+        item["has_description"] = torch.tensor(flags, dtype=torch.bool)
+    return item
+
+
+def test_sft_collate_fn_pads_has_description_with_false() -> None:
+    """`has_description` が `[batch_size, max_options]` になり、不足する位置は `False` で埋まることを確かめる。"""
+    batch = [
+        _collate_item(4, [True, False, True, False]),
+        _collate_item(2, [False, True]),
+    ]
+
+    collated = sft_collate_fn(batch, pad_token_id=0)
+
+    flags = collated["has_description"]
+    assert flags.dtype == torch.bool
+    assert flags.tolist() == [[True, False, True, False], [False, True, False, False]]
+    assert flags.shape == collated["op_mask"].shape
+
+
+def test_sft_collate_fn_omits_has_description_when_any_item_lacks_it() -> None:
+    """一部でも `has_description` が無い場合は、推測で埋めずに出力から省くことを確かめる。"""
+    batch = [_collate_item(2, [True, False]), _collate_item(2, None)]
+
+    collated = sft_collate_fn(batch, pad_token_id=0)
+
+    assert "has_description" not in collated
+
+
+def test_sft_dataset_item_has_description_follows_shuffled_candidates() -> None:
+    """`SFTDataset` の出力が、並べ替えの後の順の `has_description` を含むことを確かめる。"""
+    _, tokenizer, op_token_id = prepare_backbone_and_tokenizer(
+        DEFAULT_MODERNBERT_MODEL_ID
+    )
+    criteria = {
+        "activate_my_card": "新しく届いたカードを有効にする",
+        "lost_or_stolen": "",
+        "card_arrival": "カードの配送状況",
+        "pin_blocked": "",
+    }
+    sample = UnifiedSample(
+        dataset_name="banking77",
+        sample_id="b_dataset_flags",
+        question_type=QuestionType.CHOICE,
+        state="I lost my card.",
+        instructions="カテゴリを選択せよ。",
+        criteria=criteria,
+        target="lost_or_stolen",
+    )
+    dataset = SFTDataset(
+        samples=[sample], tokenizer=tokenizer, op_token_id=op_token_id, is_train=True
+    )
+
+    orders: list[list[str]] = []
+    for epoch in range(4):
+        dataset.set_epoch(epoch)
+        item = dataset[0]
+        # `JevDataset` と同じ式で並べ替えのシードを求め、期待する候補の順を再現する。
+        seed = (dataset.base_seed + epoch * 1_000_003 + 0) & 0xFFFFFFFF
+        _, option_keys = format_prompt(sample, shuffle_options=True, seed=seed)
+        orders.append(option_keys)
+        expected = [bool(criteria[key].strip()) for key in option_keys]
+        assert item["has_description"].tolist() == expected
+        assert option_keys[int(item["label"])] == "lost_or_stolen"
+    # 並べ替えが毎回恒等では、追従の検査にならない。
+    assert any(order != list(criteria) for order in orders)
+
+
+def test_sft_trainer_train_epoch_passes_has_description_to_loss_fn(
+    tmp_path: Path,
+) -> None:
+    """学習と検証の損失の呼び出しが、バッチの `has_description` をそのまま渡すことを確かめる。"""
+
+    class SpyLoss(JevMultiTaskLoss):
+        """`has_description` を記録する損失。"""
+
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self.received: list[torch.Tensor | None] = []
+
+        def forward(self, *args: Any, **kwargs: Any) -> Any:
+            self.received.append(kwargs.get("has_description"))
+            return super().forward(*args, **kwargs)
+
+    config = SFTConfig(
+        num_epochs=1,
+        batch_size=2,
+        description_bias_weight=0.03,
+        output_dir=str(tmp_path / "runs"),
+    )
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    tokenizer = cast(PreTrainedTokenizerFast, DummyTokenizer())
+    flags = torch.tensor([[True, False], [False, True]], dtype=torch.bool)
+    batch = {
+        "input_ids": torch.randint(1, 40, (2, 8), dtype=torch.long),
+        "attention_mask": torch.ones((2, 8), dtype=torch.long),
+        "op_indices": torch.tensor([[2, 5], [1, 4]], dtype=torch.long),
+        "op_mask": torch.ones((2, 2), dtype=torch.bool),
+        "labels": torch.tensor([0, 1], dtype=torch.long),
+        "question_types": ["choice", "choice"],
+        "is_negatives": torch.tensor([False, False], dtype=torch.bool),
+        "has_description": flags,
+    }
+    loader = cast(DataLoader[dict[str, Any]], [batch])
+    dataset = SFTDataset(samples=[], tokenizer=tokenizer, op_token_id=99)
+
+    class DummyTrainer(SFTTrainer):
+        """モックのデータを供給する Trainer。"""
+
+        def prepare_data(
+            self,
+        ) -> tuple[DataLoader[dict[str, Any]], DataLoader[dict[str, Any]], SFTDataset]:
+            return loader, loader, dataset
+
+    trainer = DummyTrainer(
+        config=config, model=model, tokenizer=tokenizer, op_token_id=99
+    )
+    spy = SpyLoss(description_bias_weight=0.03)
+    trainer.loss_fn = spy
+
+    trainer.train()
+
+    # 学習と検証の両方の呼び出しが、同じフラグを受け取る。
+    assert len(spy.received) >= 2
+    for received in spy.received:
+        assert received is not None
+        assert received.tolist() == flags.tolist()

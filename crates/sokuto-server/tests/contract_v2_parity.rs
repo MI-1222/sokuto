@@ -3,6 +3,8 @@
 //! 小さなモデルのフィクスチャ (Python の ONNX Runtime で計算した期待値) と、
 //! `POST /v1/systemone` の応答を、生ロジット、確率、Noul の確率、Score の期待値で照合する。
 //! 絶対誤差の上限は、生ロジットが 1e-4、そのほかが 1e-5 である。
+//! 合格のときも、値の種類ごとの最大差を `契約 v2 の最大差` で始まる 1 行に出力する。
+//! 標準出力は、`--nocapture` を付けると表示される。
 //! x86 では、Python と Rust の ONNX Runtime の計算が、大きさ約 20 のロジットで最大 3.6e-5 (INT8) ずれる。
 //! arm64 では差が 0 である。
 //! モデルは互換フラグ無しで読み込み、契約 v2 と判定されることも確かめる。
@@ -19,7 +21,7 @@
 //! uv run python -m export.behavior_gate --output-dir <ゲートの出力先> --server-bin ../target/release/sokuto
 //! uv run python -m export.contract_fixtures --gate-dir <ゲートの出力先> --output-dir <フィクスチャ>
 //! # リポジトリの直下で実行する (フィクスチャは絶対パスで指定する)
-//! SOKUTO_CONTRACT_FIXTURE_DIR=<フィクスチャ> cargo test -p sokuto-server --test contract_v2_parity -- --ignored
+//! SOKUTO_CONTRACT_FIXTURE_DIR=<フィクスチャ> cargo test -p sokuto-server --test contract_v2_parity -- --ignored --nocapture
 //! ```
 
 use std::collections::BTreeSet;
@@ -49,6 +51,117 @@ const PARITY_ATOL: f64 = 1.0e-5;
 /// 生ロジットの絶対誤差の上限 (この値以下を合格とする)。ゲート 3 と `e2e_parity` の上限と同じ値である。
 const LOGIT_ATOL: f64 = 1.0e-4;
 
+/// 差を記録する値の種類。
+#[derive(Clone, Copy)]
+enum DiffKind {
+    /// 生ロジット。
+    Logit,
+    /// Choice と Score の確率。
+    Probability,
+    /// Noul の確率。
+    Noul,
+    /// Score の期待値。
+    Score,
+}
+
+impl DiffKind {
+    /// 出力に使う名前。
+    fn label(self) -> &'static str {
+        match self {
+            Self::Logit => "生ロジット",
+            Self::Probability => "確率",
+            Self::Noul => "Noul",
+            Self::Score => "Score",
+        }
+    }
+
+    /// 絶対誤差の上限。
+    fn tolerance(self) -> f64 {
+        match self {
+            Self::Logit => LOGIT_ATOL,
+            Self::Probability | Self::Noul | Self::Score => PARITY_ATOL,
+        }
+    }
+}
+
+/// 1 種類の値について、比べた件数と最大の絶対差。
+#[derive(Clone, Copy, Debug, Default)]
+struct DiffStat {
+    /// 比べた件数。応答に値が無く、比べられなかったものは含めない。
+    count: usize,
+    /// 最大の絶対差。非有限値がある場合は無限大。
+    max: f64,
+}
+
+impl DiffStat {
+    /// 1 件の絶対差を記録する。
+    fn record(&mut self, diff: f64) {
+        let diff = if diff.is_finite() {
+            diff
+        } else {
+            f64::INFINITY
+        };
+        self.count += 1;
+        self.max = self.max.max(diff);
+    }
+}
+
+/// 期待値との照合の結果。不一致の一覧と、値の種類ごとの最大差を持つ。
+#[derive(Default)]
+struct Comparison {
+    /// 上限を超えた値と、構造の不一致の説明。
+    mismatches: Vec<String>,
+    /// 生ロジットの差。
+    logit: DiffStat,
+    /// Choice と Score の確率の差。
+    probability: DiffStat,
+    /// Noul の確率の差。
+    noul: DiffStat,
+    /// Score の期待値の差。
+    score: DiffStat,
+}
+
+impl Comparison {
+    /// 指定した種類の差の記録を返す。
+    fn stat_mut(&mut self, kind: DiffKind) -> &mut DiffStat {
+        match kind {
+            DiffKind::Logit => &mut self.logit,
+            DiffKind::Probability => &mut self.probability,
+            DiffKind::Noul => &mut self.noul,
+            DiffKind::Score => &mut self.score,
+        }
+    }
+
+    /// 値の種類ごとの最大差を、上限と比べた件数とともに 1 行で表す。
+    ///
+    /// 合格のときも CI のログに残し、上限に対する余裕を後から確かめられるようにする。
+    fn summary(&self, model_name: &str) -> String {
+        let kinds = [
+            (DiffKind::Logit, self.logit),
+            (DiffKind::Probability, self.probability),
+            (DiffKind::Noul, self.noul),
+            (DiffKind::Score, self.score),
+        ];
+        let parts: Vec<String> = kinds
+            .iter()
+            .map(|(kind, stat)| {
+                if stat.count == 0 {
+                    format!("{} 比較なし", kind.label())
+                } else {
+                    format!(
+                        "{} {:.3e} (上限 {:.1e}、{} 件)",
+                        kind.label(),
+                        stat.max,
+                        kind.tolerance(),
+                        stat.count
+                    )
+                }
+            })
+            .collect();
+        format!("契約 v2 の最大差 [{model_name}]: {}。", parts.join("、"))
+    }
+}
+
 #[tokio::test]
 #[ignore = "小さなモデルのフィクスチャが必要。SOKUTO_CONTRACT_FIXTURE_DIR を指定して --ignored で実行する"]
 async fn test_contract_v2_fp32_responses_match_fixtures() {
@@ -72,7 +185,7 @@ async fn assert_responses_match_fixtures(model_name: &str) {
     let cases = fixtures["cases"]
         .as_array()
         .expect("cases の配列が存在すること。");
-    let mut mismatches = Vec::new();
+    let mut comparison = Comparison::default();
     let mut compared_types = BTreeSet::new();
     for case in cases {
         let case_id = case["id"].as_str().expect("ケースの ID が存在すること。");
@@ -81,7 +194,7 @@ async fn assert_responses_match_fixtures(model_name: &str) {
             .as_object()
             .expect("期待する回答が存在すること。");
         if response.answers.len() != expected_answers.len() {
-            mismatches.push(format!(
+            comparison.mismatches.push(format!(
                 "{case_id}: 回答の件数が {} で、期待は {} です。",
                 response.answers.len(),
                 expected_answers.len()
@@ -91,19 +204,23 @@ async fn assert_responses_match_fixtures(model_name: &str) {
             let location = format!("{case_id}/{question_id}");
             let question = &case["questions"][question_id];
             let Some(actual) = response.answers.get(question_id) else {
-                mismatches.push(format!("{location}: 回答がありません。"));
+                comparison
+                    .mismatches
+                    .push(format!("{location}: 回答がありません。"));
                 continue;
             };
-            compare_answer(&location, question, expected, actual, &mut mismatches);
+            compare_answer(&location, question, expected, actual, &mut comparison);
             compared_types.insert(question["type"].to_string());
         }
     }
 
+    // 失敗のときも、合格のときと同じ形で差を残す。標準出力は `--nocapture` を付けると表示される。
+    println!("{}", comparison.summary(model_name));
     assert!(
-        mismatches.is_empty(),
+        comparison.mismatches.is_empty(),
         "{model_name}: 期待値との不一致が {} 件あります。\n{}",
-        mismatches.len(),
-        mismatches.join("\n")
+        comparison.mismatches.len(),
+        comparison.mismatches.join("\n")
     );
     assert_eq!(
         compared_types.len(),
@@ -201,25 +318,28 @@ async fn query(app: &Router, case_id: &str, case: &Value) -> SystemOneResponse {
     serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{case_id}: 応答の解析に失敗: {e}"))
 }
 
-/// 差が上限を超える場合と、比べられない場合に、説明を不一致の一覧に加える。
+/// 差を種類ごとに記録し、上限を超える場合と比べられない場合に、説明を不一致の一覧に加える。
 fn compare_value(
     location: &str,
     name: &str,
     actual: Option<f64>,
     expected: &Value,
-    tolerance: f64,
-    mismatches: &mut Vec<String>,
+    kind: DiffKind,
+    comparison: &mut Comparison,
 ) {
     let expected = expected
         .as_f64()
         .unwrap_or_else(|| panic!("{location}: {name} の期待値が数値ではありません。"));
     let Some(actual) = actual else {
-        mismatches.push(format!("{location}: {name} がありません。"));
+        comparison
+            .mismatches
+            .push(format!("{location}: {name} がありません。"));
         return;
     };
     let diff = (actual - expected).abs();
-    if diff.is_nan() || diff > tolerance {
-        mismatches.push(format!(
+    comparison.stat_mut(kind).record(diff);
+    if diff.is_nan() || diff > kind.tolerance() {
+        comparison.mismatches.push(format!(
             "{location}: {name} が {actual} で、期待は {expected} です (差 {diff:.3e})。"
         ));
     }
@@ -231,14 +351,14 @@ fn compare_answer(
     question: &Value,
     expected: &Value,
     actual: &Answer,
-    mismatches: &mut Vec<String>,
+    comparison: &mut Comparison,
 ) {
     let question_type = question["type"]
         .as_str()
         .unwrap_or_else(|| panic!("{location}: 質問の型がありません。"));
     let actual_type = json!(actual.payload.question_type());
     if actual_type != question["type"] {
-        mismatches.push(format!(
+        comparison.mismatches.push(format!(
             "{location}: 回答の型が {actual_type} で、期待は \"{question_type}\" です。"
         ));
         return;
@@ -249,7 +369,7 @@ fn compare_answer(
         .unwrap_or_else(|| panic!("{location}: 期待する生ロジットがありません。"));
     let logits = actual.logits.as_deref().unwrap_or_default();
     if logits.len() != expected_logits.len() {
-        mismatches.push(format!(
+        comparison.mismatches.push(format!(
             "{location}: 生ロジットが {} 件で、期待は {} 件です。",
             logits.len(),
             expected_logits.len()
@@ -262,8 +382,8 @@ fn compare_answer(
             &name,
             logits.get(index).copied(),
             value,
-            LOGIT_ATOL,
-            mismatches,
+            DiffKind::Logit,
+            comparison,
         );
     }
 
@@ -273,8 +393,8 @@ fn compare_answer(
             "noul",
             actual.as_noul(),
             &expected["noul"],
-            PARITY_ATOL,
-            mismatches,
+            DiffKind::Noul,
+            comparison,
         );
         return;
     }
@@ -294,7 +414,7 @@ fn compare_answer(
     let probabilities = actual.probabilities();
     let num_probabilities = probabilities.map_or(0, |map| map.len());
     if num_probabilities != keys.len() {
-        mismatches.push(format!(
+        comparison.mismatches.push(format!(
             "{location}: 確率が {num_probabilities} 件で、期待は {} 件です。",
             keys.len()
         ));
@@ -305,8 +425,8 @@ fn compare_answer(
             &format!("確率 {actual_key}"),
             probabilities.and_then(|map| map.get(actual_key).copied()),
             &expected_probabilities[expected_key],
-            PARITY_ATOL,
-            mismatches,
+            DiffKind::Probability,
+            comparison,
         );
     }
 
@@ -316,8 +436,8 @@ fn compare_answer(
             "score",
             actual.as_score(),
             &expected["score"],
-            PARITY_ATOL,
-            mismatches,
+            DiffKind::Score,
+            comparison,
         );
     } else {
         // 確率が同じ候補はどちらが選ばれてもよいため、選んだ候補の期待確率が最大かを調べる。
@@ -328,7 +448,7 @@ fn compare_answer(
         let chosen = actual.as_choice().unwrap_or_default();
         let chosen_probability = expected_probabilities.get(chosen).and_then(Value::as_f64);
         if chosen_probability.is_none_or(|value| value < max_probability - PARITY_ATOL) {
-            mismatches.push(format!(
+            comparison.mismatches.push(format!(
                 "{location}: 選んだ候補 '{chosen}' の期待確率が最大ではありません。"
             ));
         }
@@ -371,11 +491,16 @@ mod comparator {
     use super::*;
     use indexmap::IndexMap;
 
+    /// 1 問の回答を期待値と照合し、比較の結果を返す。
+    fn compare(question: &Value, expected: &Value, actual: &Answer) -> Comparison {
+        let mut comparison = Comparison::default();
+        compare_answer("case/q", question, expected, actual, &mut comparison);
+        comparison
+    }
+
     /// 1 問の回答を期待値と照合し、不一致の一覧を返す。
     fn mismatches(question: &Value, expected: &Value, actual: &Answer) -> Vec<String> {
-        let mut found = Vec::new();
-        compare_answer("case/q", question, expected, actual, &mut found);
-        found
+        compare(question, expected, actual).mismatches
     }
 
     fn choice_question() -> Value {
@@ -546,6 +671,96 @@ mod comparator {
                 "段階 {labels:?} の添字の照合に失敗。"
             );
         }
+    }
+
+    #[test]
+    fn test_max_diffs_are_recorded_per_value_kind() {
+        let actual = choice_answer("a", 0.8 + 4.0e-6, Some(vec![1.0 + 3.0e-5, -1.0]));
+        let comparison = compare(&choice_question(), &choice_expected(), &actual);
+        assert!(comparison.mismatches.is_empty());
+        assert_eq!(comparison.logit.count, 2);
+        assert!((comparison.logit.max - 3.0e-5).abs() < 1.0e-9);
+        assert_eq!(comparison.probability.count, 2);
+        assert!((comparison.probability.max - 4.0e-6).abs() < 1.0e-9);
+        assert_eq!(comparison.noul.count, 0);
+        assert_eq!(comparison.score.count, 0);
+    }
+
+    #[test]
+    fn test_noul_and_score_diffs_are_recorded_separately() {
+        let noul_question = json!({"type": "noul"});
+        let noul_expected = json!({"logits": [1.0, -1.0], "noul": 0.7});
+        let noul = Answer::noul(0.7 + 6.0e-6).with_logits(vec![1.0, -1.0]);
+        let comparison = compare(&noul_question, &noul_expected, &noul);
+        assert_eq!(comparison.noul.count, 1);
+        assert!((comparison.noul.max - 6.0e-6).abs() < 1.0e-9);
+        assert_eq!(comparison.probability.count, 0);
+
+        let question = score_question(&["低", "高"]);
+        let expected =
+            json!({"logits": [0.0, 0.0], "probabilities": {"低": 0.25, "高": 0.75}, "score": 0.75});
+        let comparison = compare(
+            &question,
+            &expected,
+            &score_answer(&[0.25, 0.75], 0.75 + 7.0e-6),
+        );
+        assert_eq!(comparison.score.count, 1);
+        assert!((comparison.score.max - 7.0e-6).abs() < 1.0e-9);
+        assert_eq!(comparison.probability.count, 2);
+        assert_eq!(comparison.noul.count, 0);
+    }
+
+    #[test]
+    fn test_max_diff_keeps_the_largest_across_answers() {
+        let mut comparison = Comparison::default();
+        for shift in [1.0e-5, 4.0e-5, 2.0e-5] {
+            let actual = choice_answer("a", 0.8, Some(vec![1.0 + shift, -1.0]));
+            compare_answer(
+                "case/q",
+                &choice_question(),
+                &choice_expected(),
+                &actual,
+                &mut comparison,
+            );
+        }
+        assert_eq!(comparison.logit.count, 6);
+        assert!((comparison.logit.max - 4.0e-5).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn test_non_finite_diff_is_recorded_as_infinite() {
+        let nan = choice_answer("a", 0.8, Some(vec![f64::NAN, -1.0]));
+        let comparison = compare(&choice_question(), &choice_expected(), &nan);
+        assert!(comparison.logit.max.is_infinite());
+    }
+
+    #[test]
+    fn test_missing_values_are_not_recorded_as_diffs() {
+        let missing = choice_answer("a", 0.8, None);
+        let comparison = compare(&choice_question(), &choice_expected(), &missing);
+        assert_eq!(comparison.logit.count, 0);
+        assert_eq!(comparison.probability.count, 2);
+    }
+
+    #[test]
+    fn test_summary_lists_max_diffs_with_tolerances_and_counts() {
+        let actual = choice_answer("a", 0.8 + 4.0e-6, Some(vec![1.0 + 3.0e-5, -1.0]));
+        let summary = compare(&choice_question(), &choice_expected(), &actual).summary("int8");
+        assert!(
+            summary.starts_with("契約 v2 の最大差 [int8]: "),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("生ロジット 3.000e-5 (上限 1.0e-4、2 件)"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("確率 4.000e-6 (上限 1.0e-5、2 件)"),
+            "{summary}"
+        );
+        assert!(summary.contains("Noul 比較なし"), "{summary}");
+        assert!(summary.contains("Score 比較なし"), "{summary}");
+        assert!(summary.ends_with('。'), "{summary}");
     }
 
     #[test]

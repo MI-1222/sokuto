@@ -58,6 +58,20 @@ jobs:
       - name: ソースコードのチェックアウト
         uses: actions/checkout@v4
 
+      # 差の大きさは CPU の命令セットで変わる。実行した機械を, ログと実行の概要に残す。
+      - name: 実行した CPU の記録
+        shell: bash
+        run: |
+          lscpu
+          {
+            echo '### 実行した CPU'
+            echo
+            echo '```text'
+            lscpu | grep -E '^(Architecture|Model name|CPU\(s\)|Thread\(s\) per core):' || true
+            echo "命令セット: $(grep -m1 '^flags' /proc/cpuinfo | grep -oE '\b(avx2|avx512[a-z0-9_]*|avx_vnni|amx[a-z0-9_]*)\b' | sort -u | tr '\n' ' ')"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
       - name: Rust ツールチェーンのセットアップ
         uses: dtolnay/rust-toolchain@stable
 
@@ -101,10 +115,20 @@ jobs:
             --gate-dir "${RUNNER_TEMP}/export-gates" \
             --output-dir "${RUNNER_TEMP}/contract-fixtures"
 
+      # 合格のときも, 期待値との最大差を実行の概要に残す。上限に対する余裕を, 後から確かめるため。
       - name: 契約 v2 の結合テスト (Rust)
+        shell: bash
         run: |
           SOKUTO_CONTRACT_FIXTURE_DIR="${RUNNER_TEMP}/contract-fixtures" \
-            cargo test --release --locked -p sokuto-server --test contract_v2_parity -- --ignored
+            cargo test --release --locked -p sokuto-server --test contract_v2_parity \
+            -- --ignored --nocapture 2>&1 | tee "${RUNNER_TEMP}/contract-v2-parity.log"
+          {
+            echo '### 契約 v2 の期待値との最大差'
+            echo
+            echo '```text'
+            grep '^契約 v2 の最大差' "${RUNNER_TEMP}/contract-v2-parity.log" || true
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: 失敗した実行の記録の保存
         if: failure()

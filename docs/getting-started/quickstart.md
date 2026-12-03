@@ -21,10 +21,10 @@ sequenceDiagram
   Note over User,Docker: 2. 複合判定リクエスト送信 (POST /v1/systemone)
   User->>Docker: State: 顧客の解約懸念メール<br/>Q1: 部署分類 (Choice)<br/>Q2: 緊急度 (Score)<br/>Q3: 解約リスク (Noul)
 
-  Docker->>Engine: 単一フォワードパス推論 (約 20ms)
+  Docker->>Engine: 単一フォワードパス推論（3 問を 1 回のバッチ推論で評価）
   Engine-->>Docker: テンソル出力 ＆ 幾何デシジョン解決
 
-  Docker-->>User: 3. 型安全な JSON 判定結果返却 (latency: ~23ms)
+  Docker-->>User: 3. 型安全な JSON 判定結果返却
   Note over User: output_tokens: 業務分岐
 ```
 
@@ -56,12 +56,12 @@ cd sokuto
 リポジトリルートで付属のダウンロードスクリプトを実行し、標準の **Tier 2(310M-INT8)** モデル成果物を取得します。
 
 ```bash
-# 標準の Tier 2 モデル(約 540MB)を自動ダウンロード
+# 標準の Tier 2 モデル(合計 約 540 MiB)を自動ダウンロード
 ./scripts/download_models.sh tier2
 ```
 
 > [!NOTE]
-> スクリプトは Hugging Face Hub(`MI-1222/sokuto-ja-310m-int8`)から `model.onnx`, `tokenizer.json`, `calibration.json`, `config.json` を `models/modernbert-310m-int8/` ディレクトリに自動配置します。
+> スクリプトは Hugging Face Hub(`MI-1222/sokuto-ja-310m-int8`)から `model.onnx`, `tokenizer.json`, `tokenizer_config.json`, `config.json`, `calibration.json`, `quantize_metadata.json` を `models/modernbert-310m-int8/` ディレクトリに自動配置します。
 
 ---
 
@@ -84,12 +84,14 @@ docker compose up -d sokuto-cpu
 docker compose logs -f sokuto-cpu
 ```
 
-次のようなログが出力されれば起動成功です。
+次のようなログ(抜粋)が出力されれば起動成功です。
+配布モデルには、State を分けてエンコードするためのファイルが無いので、`デュアルセッションモデル ... 存在しない` の警告は正常です。
 
 ```text
 INFO sokuto_cli::commands::serve: sokuto サーバーを起動します (モデル: /models/default, アドレス: 0.0.0.0:3000, セッションプール数: 2)...
 WARN sokuto_runtime::engine::session: 互換フラグにより、契約 v1 (旧構成) のモデルを読み込みます。
 INFO sokuto_cli::commands::serve: 較正温度設定をロードしました: /models/default/calibration.json
+WARN sokuto_server::state: デュアルセッションモデル (state_encoder.onnx / query_evaluator.onnx) が '/models/default' に存在しないため、単一モデルフォールバックモードで起動します（State 中間特徴量キャッシュは無効化されます）。
 INFO sokuto_server: HTTP サーバーを起動します (アドレス: http://0.0.0.0:3000)...
 INFO sokuto_server: Swagger UI: http://0.0.0.0:3000/swagger-ui
 INFO sokuto_server: OpenAPI JSON: http://0.0.0.0:3000/api-docs/openapi.json
@@ -119,10 +121,10 @@ curl -s http://localhost:3000/ready
 
 ## ステップ 5: 初めての推論リクエスト送信
 
-カスタマーサポートに届いた 1 件の問い合わせ文章(State)に対して、以下の 3 つの判断を**単一フォワードパスで同時に**下すリクエストを送信します。
+カスタマーサポートに届いた 1 件の問い合わせ文章(State)に対して、以下の 3 つの判断を**1 回のバッチ推論で同時に**下すリクエストを送信します。
 
 1. **部署ルーティング(Choice)**: `billing`(請求)、`tech_support`(技術)、`general`(一般)のどこに割り振るべきか？
-2. **緊急度評価(Score)**: 1(軽微)〜 5(最重要・事業停止)のどの深刻度か？
+2. **緊急度評価(Score)**: 5 段階(軽微 〜 最重要・事業停止)のどの深刻度か？ 応答の段階は 0 から数えます(0〜4)。
 3. **解約リスク有無(Noul)**: ユーザーはサービス解約を検討しているか？(真偽確率)
 
 以下の cURL コマンドを実行します(質問種別は `"type"` フィールドで指定します)。
@@ -165,7 +167,9 @@ curl -X POST http://localhost:3000/v1/systemone \
 
 ## ステップ 6: レスポンスの読み解き
 
-わずか数十ミリ秒で、以下のような完全構造化 JSON レスポンスが返却されます。
+次のような構造化 JSON レスポンスが返却されます。
+値は、応答の形を示す一例です。モデルや版によって変わります。
+同じリクエストを配布の Tier 2 で実行した記録(2026-11-15)では、`department` が `tech_support`(確率 0.947)、`urgency` の `score` が 2.544、`churn_risk` の `noul` が 0.249、`input_tokens` が 242 でした。
 
 ```json
 {
@@ -215,13 +219,16 @@ curl -X POST http://localhost:3000/v1/systemone \
 ### 結果の注目ポイント
 
 - **型の一致**:
-  - `department`: `choice` フィールドに決定された文字列キー `tech_support`(89.3%)が格納されます。
-  - `urgency`: `score` フィールドに加重平均値 `2.579892660288369`(「通常業務に支障が出ている」と「全社停止・致命的障害」に確率が集中)として算出され、`legend` に評価段階の添字(`"0"`, `"1"`, ...)から各評価基準の説明文への対応が、`probabilities` に同じ添字をキーとした確率分布が返却されます。
-  - `churn_risk`: `noul` フィールドに言明が真である確率 `0.44588148413442097`が直接返却されます。
+  - `department`: `choice` フィールドに決定された文字列キー `tech_support`(確率 87.7%)が格納されます。`confidence`(0.474)は、確率分布の正規化エントロピーとトップマージンから求める複合確信度で、首位の確率(0.877)より小さくなります。
+  - `urgency`: `score` フィールドに、段階の添字を 0 から数えた加重平均値 `2.579892660288369` が格納されます(値域は 0〜4)。`legend` に、評価段階の添字(`"0"`, `"1"`, ...)から各評価基準の説明文への対応が、`probabilities` に同じ添字をキーとした確率分布が返却されます。確率は、添字 4(全社停止・致命的障害)に 35.5%、添字 3 に 21.4% と、重い側に寄っています。
+  - `churn_risk`: `noul` フィールドに言明が真である確率 `0.44588148413442097`が直接返却されます。Noul の回答の本体は、`noul` だけです。
+- **ゲーティングの情報**:
+  確信度ゲーティングは既定で有効です。実際の応答では、各回答に `gating`(`route`、`confidence`、`margin`、`entropy`、`energy`、`is_ood`、`reason` など)が付き、応答全体に `routing`(集約)が付きます。上の例では省略しています。詳細は [不確実性 Gating](../architecture/gating.md) を参照してください。
 - **ゼロ生成トークン(`output_tokens: 0`)**:
-  入力トークン数 `input_tokens: 244` に対し、テキスト生成を行わないため `output_tokens` は 0 であり、構文エラーや Markdown の混入は物理的に発生しません。
-- **確定レイテンシ**:
-  3 つの質問を同時に評価しているにもかかわらず、CPU 上で約 20ms 前後の確定低遅延で完了します。
+  入力トークン数 `input_tokens: 244` に対し、テキスト生成を行わないため `output_tokens` は 0 であり、文章生成に由来する JSON の構文崩れや Markdown の混入は起きません。
+- **遅延**:
+  3 つの質問を 1 回のバッチ推論で評価します。ほぼ同じ大きさ(216 トークン)の 3 問のリクエストを、Tier 2 で実測したところ、サーバーの推論の所要時間(`sokuto_inference_duration_seconds`)は約 112ms でした(2026-11-15 の測定)。`curl` の合計時間は約 114〜121ms です(Apple M4 Pro、セッションプール 1、CPU)。
+  - [ベンチマーク](../benchmarks/latency-throughput.md) の約 23ms(Tier 2)は、短い State に対する 1 問を、サーバーを介さずに測った値で、条件が異なります。質問の数が増えるか、State が長くなると、遅延は増えます。
 
 ---
 

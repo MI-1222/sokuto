@@ -4,13 +4,14 @@
 **「定義されていない入力(Out-Of-Distribution: OOD)や無関係なノイズ」に対するサイレントな誤判定** です。
 
 `sokuto` は、統計物理学のヘルムホルツ自由エネルギー理論を導入し、
-候補数補正を施した「正規化自由エネルギー」と「低温エネルギー温度($T_{\text{energy}}=0.15$)」に基づく
+候補数補正を施した「正規化自由エネルギー」と、モデルごとのエネルギー温度(配布の Tier 2 は低温の $T_{\text{energy}}=0.15$)に基づく
 **OOD 安全弁回路(Free Energy Safety Gating)** をランタイムに統合しています。
+手作りの 26 件での検知率は約 92%(12/13 件)ですが、ID の入力も一部棄却します(Tier 2 で 4/13 件、約 31%)。実測は第 5.2 節を参照してください。
 
 本ドキュメントでは、
 従来の Softmax が抱える本質的欠陥、
 自由エネルギーの数理的導出、
-および INT8 量子化モデルにおける低温弁別のメカニズムを解説します。
+および低温の温度による弁別のメカニズムを解説します。
 
 ---
 
@@ -66,9 +67,11 @@ $$E(x; T) = - T \ln \sum_{i=1}^K \exp\left( \frac{z_i}{T} \right)$$
 ### 2.2 自由エネルギーが OOD を弁別できる理由
 
 1. **分布内データ(In-Distribution)**:
-   入力 $x$ が既知のパターンに適合している場合、特定のロジット $z_{\text{target}}$ が大きな正の値をとります。その結果、$\sum \exp(z_i / T)$ は非常に巨大な値となり、符号が反転した自由エネルギー $E(x; T)$ は **極めて低い負の値(例: $-15 \sim -5$)** をとります。
+   入力 $x$ が既知のパターンに適合している場合、特定のロジット $z_{\text{target}}$ が大きな正の値をとります。その結果、$\sum \exp(z_i / T)$ は大きな値となり、符号が反転した自由エネルギー $E(x; T)$ は **低い値** をとります。
 2. **分布外データ(OOD / 該当なし)**:
-   入力 $x$ がどの選択肢にも当てはまらない場合、エンコーダはいかなる特徴量も活性化できず、すべてのロジット $z_i$ は低い値に留まります。その結果、対数和は小さくなり、自由エネルギー $E(x; T)$ は **高い値(例: $-2 \sim +5$)** をとります。
+   入力 $x$ がどの選択肢にも当てはまらない場合、エンコーダはいかなる特徴量も活性化できず、すべてのロジット $z_i$ は低い値に留まります。その結果、対数和は小さくなり、自由エネルギー $E(x; T)$ は **高い値** をとります。
+
+実際の値は、モデルによって大きく違います(第 5.2 節)。
 
 このように、自由エネルギーは確率のような「相対比」ではなく、
 モデルの入力に対する「絶対的な確信の総量」を直接反映するため、
@@ -87,14 +90,14 @@ $$E(x; T) = - T \ln \sum_{i=1}^K \exp\left( \frac{z_i}{T} \right)$$
 $$E(x; T) = - T \ln \sum_{i=1}^K \exp\left(\frac{c}{T}\right) = -c - T \ln K$$
 
 すなわち、**候補数 $K$ が増加するだけで、自由エネルギーは理論的に $-T \ln K$ だけ自然低下** してしまいます。
-これでは、質問ごとに選択肢数 $K$($2 \le K \le 50$)が動的に変動する sokuto において、
+これでは、質問ごとに選択肢数 $K$($1 \le K \le 255$)が動的に変動する sokuto において、
 単一の固定閾値で OOD を判定することができません。
 
 ### 3.2 正規化自由エネルギー $E_{\text{norm}}$ の定式化
 
-sokuto([`crates/sokuto-core/src/math.rs`](../../crates/sokuto-core/src/math.rs#L654-L681))では、
+sokuto([`crates/sokuto-core/src/math.rs`](../../crates/sokuto-core/src/math.rs) の `normalized_free_energy`)では、
 候補数による自然低下分 $T \ln K$ を補正した
-**正規化自由エネルギー $E_{\text{norm}}$**
+**正規化自由エネルギー** $E_{\text{norm}}$
 を採用しています。
 
 $$E_{\text{norm}}(x; C) = E(x; T) + T \ln K = - T \ln\left( \frac{1}{K} \sum_{i=1}^K \exp\left(\frac{z_i}{T}\right) \right)$$
@@ -111,53 +114,49 @@ $$E_{\text{norm}}(x; C) = - z_{\max} - T \ln\left( \frac{1}{K} \sum_{i=1}^K \exp
 
 ---
 
-## 4. 低温エネルギー温度 $T_{\text{energy}}=0.15$ の導出
+## 4. 低温エネルギー温度 $T_{\text{energy}}=0.15$
 
-### 4.1 INT8 量子化によるロジットスケール圧縮の罠 ([PR #6](https://github.com/MI-1222/sokuto/pull/6))
+### 4.1 Tier 2 でエネルギーの分離が小さい問題 ([PR #6](https://github.com/MI-1222/sokuto/pull/6))
 
-sokuto の開発過程([PR #6](https://github.com/MI-1222/sokuto/pull/6))において、
-モデルを動的 INT8 量子化(特に Tier 2: 310M)した際、深刻な問題に直面しました。
+手作りの 26 件の評価で、ID と OOD の平均エネルギーの差(分離マージン $\Delta E$)は、Tier 1 が約 $5.1$(候補数ごとの較正温度)、Tier 2 が約 $0.63$($T_{\text{energy}} = 0.15$)でした。
+温度が違うので直接は比べられませんが、Tier 2(310M)は出力ロジットのダイナミックレンジが狭く、ID と OOD の分離が小さくなっています。
+Tier 2 の値は、ランタイムの変更(系列長のパディングの導入、2026-11-30)の前の測定です。
 
-FP32 モデルでは良好に機能していた OOD 検知が、INT8 量子化モデルでは
-**分布内データの自由エネルギーと OOD データの自由エネルギーの差(分離マージン)が極端に縮小し、AUROC(判別能)が 58.2% へ急落する** 現象が発生しました。
+この差は、量子化が原因ではありません。FP32 と INT8 で、自由エネルギーの AUROC の差は 0.01 以内でした([OOD 検知評価](../benchmarks/ood-evaluation.md))。
 
-#### 原因：Softmax 較正温度の流用と量子化による圧縮
+Softmax の確率較正に使う温度 $T_{\text{calib}}$ は、モデルの過信を緩和して予測確率を実際の確信度に近づける(ECE を小さくする)ためのものです。
+OOD の弁別に適した温度は、これとは別に決める必要があります。
+そこで、sokuto は、**確率較正用温度** $T_{\text{calib}}$ と **OOD 弁別用エネルギー温度** $T_{\text{energy}}$ を、`calibration.json` の別の項目として切り離しています(関心事の分離: Decoupling)。
+配布モデルのエネルギー温度は、次のとおりです。
 
-根本原因は、**「Softmax 確率較正用の温度($T_{\text{calib}} \approx 1.0 \sim 1.4$)をそのまま自由エネルギー計算に流用していたこと」** にありました。
+| 配布モデル | エネルギー温度                                                                |
+| :--------- | :---------------------------------------------------------------------------- |
+| Tier 1     | 専用の温度は無く、候補数ごとの較正温度を使う(K=3〜5 で $3.31$)                |
+| Tier 2     | 専用の低温 $T_{\text{energy}} = 0.15$(`gating_thresholds.energy_temperature`) |
 
-1. **温度の役割の不一致**:
-   確率較正用温度 $T_{\text{calib}}$ の役割は、モデルの過信(Overconfidence)を緩和して予測確率を実際の確信度に近づけること(ECE 最小化)です。そのため $T \ge 1.0$ と高めに設定されます。
-   しかし、この高温を自由エネルギー計算に流用すると、対数和(Log-Sum-Exp)の中でロジットが過剰に平滑化されてしまい、エントロピー項($-T \ln K$)が支配的になってしまいます。
-2. **モデル規模と INT8 量子化の固有差**:
-   12層の Tier 1 (130M) では量子化後も十分なロジットマージンが保たれ $T \approx 1.0$ で AUROC 97.6% を達成できていました。
-   一方、24層の Tier 2 (310M) では表現力が高い反面、INT8 動的量子化に伴う重みクリッピングと丸め誤差が層間で蓄積し、出力される生ロジットのダイナミックレンジ(絶対値スケール)が圧縮されやすい特性があります。
-   この平坦化したロジット空間に $T \ge 1.0$ を適用したことで、ID の単一突出ピークとOOD の全候補平坦ロジットのエネルギー差が完全に均されてしまっていました。
-
-### 4.2 低温弁別温度の導入と関心事の分離(Decoupling)
-
-この問題を解決するため、sokuto では
-**「確率較正用温度 $T_{\text{calib}}$」** と **「OOD 弁別用エネルギー温度 $T_{\text{energy}}$」** を物理的・型レベルで完全に切り離す **関心事の分離(Decoupling)** を行い、
-OOD 判定専用の **「低温エネルギー温度」 $T_{\text{energy}} = 0.15$** を導入しました。
+### 4.2 低温弁別温度と関心事の分離(Decoupling)
 
 ```mermaid
 flowchart LR
-  L["生ロジット列 z"] --> SOFT["較正温度 tau*(K)<br/>Softmax確率算出用<br/>(tau* ≈ 0.8 〜 1.1)"]
-  L --> LOW_TEMP["低温温度 T_energy = 0.15<br/>OOD自由エネルギー算出用"]
+  L["生ロジット列 z"] --> SOFT["較正温度 tau*（K）<br/>Softmax確率算出用<br/>（Tier 2 の配布値は 1.0〜1.11）"]
+  L --> LOW_TEMP["低温温度 T_energy = 0.15<br/>OOD自由エネルギー算出用（Tier 2）"]
 
-  SOFT --> P["較正確率分布 p<br/>(過信を抑えた正直な確率)"]
-  LOW_TEMP --> E["正規化自由エネルギー E_norm<br/>(微小なピーク差を指数拡大)"]
+  SOFT --> P["較正確率分布 p"]
+  LOW_TEMP --> E["正規化自由エネルギー E_norm<br/>（微小なピーク差を指数拡大）"]
 
   P --> GATE{"複合ハイブリッド安全弁"}
   E --> GATE
 ```
 
-#### 2系統に分離すべき理由(相反する要請)
+#### 2系統に分ける理由(相反する要請)
 
-| 比較項目             | Softmax 確率算出用 ($T_{\text{calib}}$)                     | OOD 自由エネルギー算出用 ($T_{\text{energy}} = 0.15$)    |
-| :------------------- | :---------------------------------------------------------- | :------------------------------------------------------- |
-| **主目的**           | 確率の正直さ(期待較正誤差 ECE の最小化)                     | 分布内・分布外の峻別(AUROC の最大化)                     |
-| **温度の要請**       | ロジットを適度に平滑化するため **$T \approx 1.0 \sim 1.1$** | ロジットの微小差を急峻に拡大するため **$T \le 0.2$**     |
-| **仮に統一した場合** | $T=0.15$ を使うと確率が One-hot 化し、重度の過信が発生      | $T=1.0$ を使うと ID/OOD 間のエネルギー差が均され検知不能 |
+| 比較項目             | Softmax 確率算出用 ($T_{\text{calib}}$)                    | OOD 自由エネルギー算出用 ($T_{\text{energy}}$)                                   |
+| :------------------- | :--------------------------------------------------------- | :------------------------------------------------------------------------------- |
+| **主目的**           | 確率の正直さ(期待較正誤差 ECE の最小化)                    | 分布内・分布外の峻別(AUROC の最大化)                                             |
+| **温度の要請**       | ロジットを適度に平滑化するため、$T \approx 1$ を中心にする | ロジットの微小差を拡大するため、低い温度($T = 0.15$)にする                       |
+| **仮に統一した場合** | $T = 0.15$ を使うと、確率が One-hot に近づき、過信が強まる | $T$ が大きいと、対数和がロジットを平滑化し、ID と OOD の差が小さくなる方向に働く |
+
+$T_{\text{energy}} = 0.15$ と、$T = 1$ の場合での AUROC の比較は、測っていません。
 
 ### 4.3 低温化がもたらす数理的メカニズム
 
@@ -165,19 +164,18 @@ flowchart LR
 
 $$\lim_{T \to 0^+} \left[ - T \ln\left( \frac{1}{K} \sum_{i=1}^K \exp\left(\frac{z_i}{T}\right) \right) \right] = - \max_{1 \le i \le K} z_i$$
 
-$T_{\text{energy}} = 0.15$ という極めて低い温度を分母に置くことで、指数関数 $\exp(z_i / 0.15)$ を通じて上位候補の微小な差が急激に拡大されます。
+$T_{\text{energy}} = 0.15$ という低い温度を分母に置くことで、指数関数 $\exp(z_i / 0.15)$ を通じて上位候補の微小な差が拡大されます。
 
 - **適合入力 (ID: In-Distribution)**:
   いずれか 1 つの候補がタスクに適合して突出($z_{\max} > 0$)している場合：
   $$\exp\left(\frac{z_{\max}}{0.15}\right) \gg \sum_{j \ne \max} \exp\left(\frac{z_j}{0.15}\right)$$
-  対数和が巨大化し、符号反転によって **$E_{\text{norm}} \approx -z_{\max}$ (低エネルギー・負の大きな値、例: $-5 \sim -1$)** となります。
+  対数和が大きくなり、符号反転によって $E_{\text{norm}} \approx -z_{\max}$ (低エネルギー)となります。
 - **未定義・未知入力 (OOD: Out-of-Distribution)**:
-  すべての選択肢が不適合であり、全ロジットが沈んでいる($z_i \le 0$)場合：
-  指数関数による拡大が起きず、対数和が小さいため **$E_{\text{norm}} \approx -\max z_i$ (高エネルギー・正またはゼロ近傍の値、例: $+0.5 \sim +2.0$)** に留まります。
+  すべての選択肢が不適合であり、全ロジットが沈んでいる場合：
+  指数関数による拡大が起きず、対数和が小さいため、$E_{\text{norm}}$ は高エネルギーに留まります。
 
-この効果により、INT8 量子化によって圧縮されていたロジット空間においても、
-ID と OOD の間に **圧倒的なエネルギー分離マージン($\Delta E$)が再構築** され、
-Tier 2 (310M-INT8) の AUROC を 58.2% から **80.5%** へと劇的に引き上げることに成功しました。
+低温では、$E_{\text{norm}}$ はほぼ最大ロジットで決まります。
+手作りの 26 件での、Tier 2 の自由エネルギーの AUROC は約 80% です(第 5.2 節)。
 
 ---
 
@@ -188,60 +186,59 @@ Tier 2 (310M-INT8) の AUROC を 58.2% から **80.5%** へと劇的に引き上
 単一のエネルギー閾値のみに頼ると、
 極端な OOD 入力に対する即時遮断と、境界領域における「迷い」の弁別の両立が難しくなる場合があります。
 
-そこで、sokuto コア([`crates/sokuto-core/src/gating.rs`](../../crates/sokuto-core/src/gating.rs#L442-L478))およびランタイム([`crates/sokuto-runtime/src/engine/gating.rs`](../../crates/sokuto-runtime/src/engine/gating.rs))では、
+そこで、sokuto コア([`crates/sokuto-core/src/gating.rs`](../../crates/sokuto-core/src/gating.rs) の `evaluate_ood_trigger`)およびランタイム([`crates/sokuto-runtime/src/engine/gating.rs`](../../crates/sokuto-runtime/src/engine/gating.rs))では、
 以下の **二段階防壁 (Two-Stage Circuit Breaker)** により OOD を確定判定します。
+判定の対象は Choice 型だけです。
 
 1. **ハード遮断 (Hard Energy OOD)**:
-   正規化自由エネルギー $E_{\text{norm}}$ が厳格閾値 `energy_threshold`(デフォルト: $-1.0$、310M-INT8: $1.0$)を超過した場合、確信度やマージンに関わらず無条件で `DecisionRoute::Fallback` へ即時短絡する。
+   正規化自由エネルギー $E_{\text{norm}}$ が厳格閾値 `energy_threshold`(デフォルト: $-1.0$、配布の Tier 2: $1.0$)を超過した場合、確信度やマージンに関わらず無条件で `DecisionRoute::Fallback` へ即時短絡する。
 2. **ハイブリッド遮断 (Hybrid Uncertainty OOD)**:
-   緩和エネルギー閾値 `loose_energy_threshold`(310M-INT8: $0.2$)を超過し、かつ「確信度不足 (`conf < ood_min_confidence`)」または「上位マージン不足 (`margin < ood_min_margin`)」のいずれかを満たす場合、グレーゾーンの異常入力として `DecisionRoute::Fallback` を適用する。
+   `loose_energy_threshold`、`ood_min_confidence`、`ood_min_margin` の 3 つが指定されている場合だけ働く(配布の Tier 2: $0.2$、$0.4$、$0.2$。Tier 1 は未指定)。緩和エネルギー閾値を超過し、かつ「確信度不足 (`conf < ood_min_confidence`)」または「上位マージン不足 (`margin < ood_min_margin`)」のいずれかを満たす場合、グレーゾーンの異常入力として `DecisionRoute::Fallback` を適用する。
 
 ```rust
-// crates/sokuto-core/src/gating.rs より抜粋・整理
-let (is_ood, ood_reason) = if config.ood_enabled && is_choice {
-    if let Some(e) = energy {
-        // 1. ハード遮断: 自由エネルギーが厳格閾値を超過した場合は即時短絡
-        let is_hard_energy_ood = e > config.energy_threshold;
-
-        // 2. ハイブリッド遮断: 緩和エネルギー閾値超過 ＋ 確信度・マージン不足
-        let is_hybrid_ood = if let (Some(loose_th), Some(min_conf), Some(min_margin)) = (
-            config.loose_energy_threshold,
-            config.ood_min_confidence,
-            config.ood_min_margin,
-        ) {
-            let m = margin.unwrap_or(0.0);
-            e > loose_th && (conf < min_conf || m < min_margin)
-        } else {
-            false
-        };
-
-        if is_hard_energy_ood || is_hybrid_ood {
-            (true, Some("..."))
-        } else {
-            (false, None)
-        }
-    } else {
-        (false, None)
-    }
-} else {
-    (false, None)
-};
-
-// OOD 確定時は強制的に Fallback ルートへ短絡
-if is_ood {
-    meta.route = DecisionRoute::Fallback;
+// crates/sokuto-core/src/gating.rs の evaluate_ood_trigger より (判定理由の中身は省略)
+if !thresholds.ood_enabled || !is_choice {
+    return None;
 }
+let e = energy?;
+
+// 1. ハード遮断: 自由エネルギーが厳格閾値を超過した場合は即時短絡
+if e > thresholds.energy_threshold {
+    return Some(RoutingReasonKind::HardEnergyOod { .. });
+}
+
+// 2. ハイブリッド遮断: 緩和エネルギー閾値超過 ＋ 確信度・マージン不足
+if let (Some(loose_th), Some(min_conf), Some(min_margin)) = (
+    thresholds.loose_energy_threshold,
+    thresholds.ood_min_confidence,
+    thresholds.ood_min_margin,
+) {
+    let m = margin.unwrap_or(0.0);
+    if e > loose_th && (conf < min_conf || m < min_margin) {
+        return Some(RoutingReasonKind::HybridEnergyOod { .. });
+    }
+}
+
+None
 ```
 
-### 5.2 実機検証性能(ベンチマーク抜粋)
+OOD と判定されると、ルーティングの判定(`resolve_routing_decision`)は、確信度の判定より先に `Fallback` を返します。
 
-OOD テストセット(未定義カテゴリ、全く無関係な長文、記号ノイズ等)を用いた実測ベンチマーク結果は
-以下の通りです。
+### 5.2 実測の結果
 
-| モデル Tier            | OOD 検知率   | AUROC(弁別曲線下面積)             | INT8 精度劣化 | 判定レイテンシ    |
-| :--------------------- | :----------- | :-------------------------------- | :------------ | :---------------- |
-| **Tier 1 (130M-INT8)** | **$92.3\%$** | **$97.6\%$**                      | $\le 0.1\%$   | $< 0.02\text{ms}$ |
-| **Tier 2 (310M-INT8)** | **$92.3\%$** | **$80.5\%$** (低温化前: $58.2\%$) | $\le 0.1\%$   | $< 0.02\text{ms}$ |
+手作りの 26 件(ID 13 件、OOD 13 件。未定義カテゴリ、無関係な文章、記号ノイズなど)による、Rust の統合テスト(`ood_eval.rs`)の結果です。
 
-低温エネルギー温度 $T_{\text{energy}}=0.15$ と正規化自由エネルギーの組み合わせにより、
-未定義入力に対する堅牢な安全弁がミリ秒未満の計算オーバーヘッドで稼働しています。
+| モデル Tier            | 自由エネルギーの AUROC | OOD 検知率(再現率)             | ID 誤棄却率                                                    |
+| :--------------------- | :--------------------: | :----------------------------- | :------------------------------------------------------------- |
+| **Tier 1 (130M-INT8)** |         約 98%         | 12/13 件(約 92%、τ=2.5 の場合) | 2/13 件(約 15%、τ=2.5 の場合)。配布の設定では 11/13 件(約 85%) |
+| **Tier 2 (310M-INT8)** |         約 80%         | 12/13 件(約 92%)               | 4/13 件(約 31%)                                                |
+
+- 閾値と温度は、評価に使う同じ 26 件で調整しています。未知のデータでの性能の推定には、なりません
+- 26 件は少なく、検知率 12/13 の 95% 区間は約 67〜99%、誤棄却率 4/13 の 95% 区間は約 13〜58% です
+- Tier 1 の閾値 τ=2.5 は、配布物の `calibration.json` に入っていません
+- 平均エネルギーは、Tier 1 が ID 約 0.84・OOD 約 6.0、Tier 2 が ID 約 0.62・OOD 約 1.2 でした(Tier 2 は、ランタイムの変更前の測定)
+- 件数の多い診断用評価では、ID の誤検知率が、両 Tier とも約 43〜74% でした
+- 量子化は OOD の判別にほとんど影響しません(FP32 と INT8 で、自由エネルギーの AUROC の差は 0.01 以内)
+- OOD の判定にかかる時間は、単独では測っていません
+
+正確な値と詳細は [OOD 検知評価](../benchmarks/ood-evaluation.md) を参照してください。

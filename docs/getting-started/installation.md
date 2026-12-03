@@ -20,7 +20,7 @@ flowchart TD
 
   GHCR --> G1["docker run ghcr.io/mi-1222/sokuto"]
 
-  SOURCE --> S1["Rust 1.85+ (Edition 2024)"]
+  SOURCE --> S1["Rust 1.88+ (Edition 2024)"]
   SOURCE --> S2["cargo build --release -p sokuto-cli"]
 ```
 
@@ -28,16 +28,22 @@ flowchart TD
 
 ## 0. 動作環境・システム要件
 
-`sokuto` は純 Rust と ONNX Runtime で実装されており、Python ランタイムや GPU を必要とせず、一般的な CPU サーバーやローカル PC 上で極めて軽量に動作します。
+`sokuto` は純 Rust と ONNX Runtime で実装されており、Python ランタイムや GPU を必要とせず、一般的な CPU サーバーやローカル PC 上で動作します。
 
-| 項目                   | 最小要件(Tier 1: 130M)                               | 推奨要件(Tier 2: 310M)                               |
-| :--------------------- | :--------------------------------------------------- | :--------------------------------------------------- |
-| **CPU アーキテクチャ** | x86_64 または aarch64(Apple Silicon / ARM64)         | x86_64 または aarch64(Apple Silicon / ARM64)         |
-| **CPU コア数**         | 1 コア以上(2 スレッド割り当て推奨)                   | 2 コア以上(4 スレッド割り当て推奨)                   |
-| **メモリ(RAM)**        | 512 MB 以上(常駐 ~280 MB)                            | 1 GB 以上(常駐 ~538 MB)                              |
-| **ストレージ容量**     | 500 MB 以上の空き容量                                | 1 GB 以上の空き容量                                  |
-| **対応 OS**            | Linux(Ubuntu 22.04+, Debian 12+, RHEL 9+)、macOS 13+ | Linux(Ubuntu 22.04+, Debian 12+, RHEL 9+)、macOS 13+ |
-| **外部通信**           | 不要(完全オフライン・エアギャップ環境で動作可能)     | 不要(完全オフライン・エアギャップ環境で動作可能)     |
+| 項目                   | 最小要件(Tier 1: 130M)                               | 推奨要件(Tier 2: 310M)                                           |
+| :--------------------- | :--------------------------------------------------- | :--------------------------------------------------------------- |
+| **CPU アーキテクチャ** | x86_64 または aarch64(Apple Silicon / ARM64)         | x86_64 または aarch64(Apple Silicon / ARM64)                     |
+| **CPU コア数**         | 1 コア以上(2 スレッド割り当て推奨)                   | 2 コア以上(4 スレッド割り当て推奨)                               |
+| **メモリ(実測の常駐)** | 未測定(ファイル容量は 278.4 MiB)                     | 実測の常駐は約 0.9〜1.6 GB(macOS)。長い State では約 2.9〜3.3 GB |
+| **ストレージ容量**     | 500 MB 以上の空き容量                                | 1 GB 以上の空き容量                                              |
+| **対応 OS**            | Linux(Ubuntu 22.04+, Debian 12+, RHEL 9+)、macOS 13+ | Linux(Ubuntu 22.04+, Debian 12+, RHEL 9+)、macOS 13+             |
+| **外部通信**           | 不要(完全オフライン・エアギャップ環境で動作可能)     | 不要(完全オフライン・エアギャップ環境で動作可能)                 |
+
+> [!WARNING]
+> メモリの欄の「常駐」は、モデルのファイル容量(Tier 1 は 278.4 MiB、Tier 2 は 537.5 MiB)ではなく、推論中のプロセスのメモリ使用量です。
+> Tier 2 の実測値は macOS の Apple Silicon で測ったもので、Linux のコンテナでの値は測っていません。
+> `docker-compose.yml` の Tier 2 には、メモリ上限 1G が設定されています。実測の値より小さいので、起動後に強制終了される場合は、上限を引き上げてください。
+> 測定の条件は [ベンチマーク](../benchmarks/index.md) を参照してください。
 
 ### 配布モデルと互換フラグ
 
@@ -205,7 +211,7 @@ docker run -d \
 git clone https://github.com/MI-1222/sokuto.git
 cd sokuto
 
-# 2. リリースビルド (Rust 1.85+ / Edition 2024)
+# 2. リリースビルド (Rust 1.88+ / Edition 2024。let チェーンを使っているため)
 cargo build --release -p sokuto-cli
 
 # 3. モデル成果物の取得
@@ -236,13 +242,29 @@ export LD_LIBRARY_PATH="/usr/local/lib:${LD_LIBRARY_PATH:-}"
 
 #### macOS の場合
 
-macOS では ONNX Runtime および CoreML がバイナリ内に**静的リンク**されるため、バイナリ単体を配置するだけで動作します。
+バイナリを配置します。ビルドで ONNX Runtime の共有ライブラリ(`libonnxruntime*.dylib`)が `target/release` に生成された場合は、リリースのアーカイブと同様に、バイナリと同じ場所か、動的リンカが探す場所に置いてください。
 
 ```bash
 # バイナリの配置
 sudo cp target/release/sokuto /usr/local/bin/
 sudo chmod +x /usr/local/bin/sokuto
 ```
+
+#### アクセラレータ(CoreML / CUDA / TensorRT)
+
+アクセラレータの Execution Provider は、対応する機能(feature)を付けてビルドした場合にだけ使えます。
+既定のビルドとリリースのアーカイブには含まれず、`--provider` を指定しても CPU で動作します。
+
+```bash
+# macOS で CoreML を使う場合
+cargo build --release -p sokuto-cli --features coreml
+
+# CUDA / TensorRT を使う場合
+cargo build --release -p sokuto-cli --features cuda
+cargo build --release -p sokuto-cli --features tensorrt
+```
+
+配布モデルの測定は、すべて CPU で行っています。アクセラレータでの遅延と精度は測っていません。
 
 #### サーバーの直接起動
 
@@ -259,16 +281,18 @@ sokuto serve \
 
 #### 主要な CLI 引数
 
-| 引数              | デフォルト値     | 説明                                                            |
-| :---------------- | :--------------- | :-------------------------------------------------------------- |
-| `--host`          | `0.0.0.0`        | バインド先 IP アドレス                                          |
-| `--port`          | `3000`           | バインド先ポート番号                                            |
-| `--model-dir`     | `models/default` | `model.onnx`, `tokenizer.json` が格納されたパス                 |
-| `--pool-size`     | `2`              | セッションプール(並行ワーカー)数                                |
-| `--intra-threads` | コア数適応       | オペレータ内の並列スレッド数 (未指定時は物理コア数から自動算出) |
-| `--inter-threads` | `1`              | オペレータ間の並列スレッド数                                    |
-| `--provider`      | `auto`           | 実行プロバイダ (`cpu`, `cuda`, `tensorrt`, `coreml`, `auto`)    |
-| `--allow-contract-v1` | 無効         | 契約 v1 (旧構成) のモデルの読み込みを許可 (配布モデルでは必須)  |
+| 引数                  | 環境変数                   | デフォルト値     | 説明                                                                                                                                                                       |
+| :-------------------- | :------------------------- | :--------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--host`              | `SOKUTO_HOST`              | `0.0.0.0`        | バインド先 IP アドレス                                                                                                                                                     |
+| `--port`              | `SOKUTO_PORT`              | `3000`           | バインド先ポート番号                                                                                                                                                       |
+| `--model-dir`         | `SOKUTO_MODEL_DIR`         | `models/default` | `model.onnx`, `tokenizer.json` が格納されたパス                                                                                                                            |
+| `--pool-size`         | `SOKUTO_POOL_SIZE`         | `1`              | セッションプール(並行ワーカー)数。`docker-compose.yml` は環境変数で `2` を指定している                                                                                     |
+| `--intra-threads`     | `SOKUTO_INTRA_THREADS`     | 自動算出         | オペレータ内の並列スレッド数。未指定時は `max(1, min(8, 物理コア数 / プール数))`                                                                                           |
+| `--inter-threads`     | `SOKUTO_INTER_THREADS`     | `1`              | オペレータ間の並列スレッド数                                                                                                                                               |
+| `--provider`          | `SOKUTO_PROVIDER`          | 未指定           | 実行プロバイダ (`cpu`, `cuda`, `tensorrt`, `coreml`, `auto`)。未指定は `auto` と同じで、macOS では CoreML、それ以外では TensorRT、CUDA の順に試し、使えなければ CPU になる |
+| `--allow-contract-v1` | `SOKUTO_ALLOW_CONTRACT_V1` | 無効             | 契約 v1 (旧構成) のモデルの読み込みを許可 (配布モデルでは必須)                                                                                                             |
+
+CoreML、CUDA、TensorRT は、対応する feature を付けたビルドでのみ使えます。付けていない場合は、`--provider` に何を指定しても CPU で動作します。
 
 ---
 

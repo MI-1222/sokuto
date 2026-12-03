@@ -36,21 +36,21 @@ flowchart TD
 
   subgraph Output ["Output"]
     Decision["Strictly Typed Decision<br />(Choice / Score / Noul)"]
-    Distribution["Calibrated Probability Distribution & Confidence Score"]
+    Distribution["Typed Probability Distribution & Confidence Score"]
   end
 
   State --> Engine
   Questions --> Engine
-  Engine -->|"Ultra-low Latency (12–25ms)"| Decision
-  Engine -->|"Rigorous Calibration (ECE 2.61%)"| Distribution
+  Engine -->|"Low Latency (12–33ms on CPU, p50)"| Decision
+  Engine -->|"Probability Output"| Distribution
 ```
 
 `sokuto` is an inference engine designed to execute the **System One Model (an intuitive, deterministic, high-speed decision model)** advocated by TypeSafe AI completely offline within a native Japanese linguistic environment (powered by ModernBERT-ja backbones).
 
-- **Zero Text Generation**: Because no text is generated, token-dependent latency explosion and timeouts are physically impossible.
+- **Zero Text Generation**: Because no text is generated, latency does not grow with the number of generated tokens, and generation timeouts do not occur. Latency does grow with input length and the number of questions.
 - **Elimination of Schema & Parse Errors**: Outputs are constrained a priori to three core primitives: `Choice` (single selection from multiple options), `Score` (ordinal scale evaluation such as 1–5), and `Noul` (binary Yes/No probability), eliminating JSON parsing failures and schema violations by 100%.
-- **Hallucination Elimination & Probability Calibration**: Through post-hoc calibration based on strictly proper scoring rules (RLCD / temperature scaling), model output probabilities faithfully mirror true empirical confidence.
-- **Helmholtz Free Energy OOD Safety Valve**: Instantly detects undefined, out-of-domain (OOD) inputs using Helmholtz free energy, enabling automated rejection or escalation.
+- **Probability Output**: The project includes post-hoc temperature scaling and an RLCD training phase based on strictly proper scoring rules. However, the currently released models are not well calibrated (Adaptive ECE of 27.8–32.5% for Choice). See [Accuracy & Calibration](docs/benchmarks/accuracy-calibration.md).
+- **Helmholtz Free Energy OOD Safety Valve**: Detects undefined, out-of-domain (OOD) inputs using Helmholtz free energy, enabling automated rejection or escalation. Results on a hand-made set of 26 examples are listed with their conditions in [OOD Evaluation](docs/benchmarks/ood-evaluation.md).
 
 ---
 
@@ -71,20 +71,23 @@ However, deploying general autoregressive LLMs as decision engines presents fund
 This project was established to replicate and advance the architectural principles of TypeSafe AI's "Jev" locally.
 
 - **Adoption of Japanese-Specialized Backbone (`modernbert-ja`)**
-  - **Failures Faced**: Initial prototypes using English ModernBERT or general multilingual models (inspired by prior art like Laya) suffered from severe byte over-fragmentation by non-Japanese tokenizers. This diluted self-attention, prevented stable multi-task SFT convergence, and left classification accuracy hovering in the 20% range.
-  - **Technical Choice**: Fully migrated to `sbintuitions/modernbert-ja-130m` / `310m`, which require no morphological analyzer, integrate cleanly with Rust, and optimize for Japanese byte vocabularies. Initializing the special `[OP]` token using embedding centroids elevated Japanese classification accuracy to over 90%.
-- **Task-Specific Geometric Losses (CORAL / ASL) & RLCD Probability Calibration**
+  - **Failures Faced**: The initial prototype (v0.2.1) used an English ModernBERT. On Japanese input, tokens were over-fragmented and the output probabilities collapsed to a uniform distribution (see [Benchmarks Overview](docs/benchmarks/index.md)).
+  - **Technical Choice**: Migrated to `sbintuitions/modernbert-ja-130m` / `310m`, which require no morphological analyzer, integrate cleanly with Rust, and are optimized for Japanese. The special `[OP]` token is initialized with embedding centroids. On the Banking77-ja diagnostic evaluation (K=8, with descriptions, 770 questions), Tier 2 reaches 86.1% on Choice. Tier 1 reaches 57.7%, a large gap to Tier 2.
+- **Task-Specific Losses & Probability Calibration**
   - **Failures Faced**: Applying post-hoc temperature scaling via Negative Log-Likelihood (NLL) minimization on under-converged models caused the temperature parameter to peg at its upper bound ($T \to 5.0$) in an attempt to maximize entropy, collapsing predictions into uniform random distributions. Furthermore, applying standard multi-class Softmax to ordinal scores broke monotonicity, and binary classification (Noul) suffered from lax boundary discrimination and poor sensitivity.
-  - **Inevitable Technical Choice**: Introduced label-smoothed Cross-Entropy for Choice, Cumulative Link regression (CORAL) and Ranked Probability Score (RPS) loss for Score to mathematically guarantee monotonicity, and Asymmetric Loss (ASL) for Noul. Combined with RLCD training based on strictly proper scoring rules and regularized calibration, Expected Calibration Error (ECE) was reduced to **2.61%**.
+  - **Technical Choice**: The current training defaults use CE for Choice, the Ranked Probability Score (RPS) loss for Score, and BCE for Noul. Label smoothing and Asymmetric Loss (ASL) are optional settings, and Cumulative Link regression (CORAL) is a previous configuration that no longer exists in the current code. The code also contains an RLCD training phase based on strictly proper scoring rules, but **the currently released models did not go through RLCD**.
+  - **Current State**: The released models are not well calibrated. On the diagnostic evaluation (Banking77-ja, K=8), Adaptive ECE is 27.8% for Tier 1 (overconfident) and 32.5% for Tier 2 (underconfident). There is currently no measurement showing a low post-calibration ECE.
 - **Permutation Equivariant Attention (SAB) & Symbol Perturbation Training**
   - **Failures Faced**: Real production log evaluations revealed severe "symbol frequency bias" (e.g., when presented with "Urgency 1: Minor" vs "Urgency 5: Outage", models were skewed toward "Urgency 1" due to the pretraining frequency of digit "1") as well as positional bias where option order affected predictions.
-  - **Inevitable Technical Choice**: Engineered a custom Set Attention Block (SAB) ensuring permutation equivariance, suppressing probability fluctuations under candidate permutation to **$\le 0.65\%$**. In tandem with random symbol perturbation training and prefix normalization, symbol bias was completely eliminated.
+  - **Technical Choice**: Designed a custom Set Attention Block (SAB) ensuring permutation equivariance, and adopted random symbol perturbation training and prefix normalization.
+  - **Current State**: Only Tier 2 has SAB; Tier 1 does not. Even on Tier 2, probabilities change when candidates are reordered (on the diagnostic evaluation, the mean change is 0.73–4.38%, the maximum exceeds 38%, and the top candidate changes for 11–95% of questions). The effect on symbol bias has not been quantified yet.
 - **Helmholtz Free Energy OOD Safety Valve**
   - **Failures Faced**: Prior discriminative models and OSS routinely suffered from "false overconfidence on undefined inputs"—assigning >90% confidence to an option even when none of the choices applied to the input (e.g., unknown inquiries or corrupt logs).
-  - **Technical Choice**: Integrated a low-temperature safety circuit ($T_{\text{energy}}=0.15$) derived from Helmholtz free energy principles. This equips the system with an automated safety valve (detection rate **92.3%**) that recognizes when it "does not know," rejecting the request or escalating to higher-tier System 2 LLMs or human reviewers.
+  - **Technical Choice**: Integrated a low-temperature safety circuit ($T_{\text{energy}}=0.15$) derived from Helmholtz free energy principles. This equips the system with an automated safety valve that recognizes when it "does not know," rejecting the request or escalating to higher-tier System 2 LLMs or human reviewers. On a hand-made set of 26 examples (13 ID, 13 OOD), the OOD detection rate (recall) is **92.3%** (12/13) on both tiers (Tier 1 with threshold τ=2.5, which is not included in the release). Tier 2 also rejects 30.8% (4/13) of the ID examples, and the thresholds were tuned on the same 26 examples.
 - **Pure Rust Zero-Allocation Runtime**
-  - **Challenges Faced**: Python/PyTorch runtimes introduced the Global Interpreter Lock (GIL) and multi-gigabyte memory footprints, making predictable millisecond latencies impossible on edge or cost-effective CPU servers.
-  - **Technical Choice**: Completely eliminated the Python runtime in production, architecting a zero-allocation inference pipeline using Rust + ONNX Runtime. Achieved deterministic CPU latencies of **12ms–23ms** with resident memory footprints of just **280MB–540MB**.
+  - **Challenges Faced**: Python/PyTorch runtimes introduced the Global Interpreter Lock (GIL) and multi-gigabyte memory footprints, making stable millisecond latencies difficult on edge or cost-effective CPU servers.
+  - **Technical Choice**: Completely eliminated the Python runtime in production, architecting a zero-allocation inference pipeline using Rust + ONNX Runtime.
+  - **Current State**: On CPU only, a single question on a short input takes **12–33ms** (p50, Apple Silicon Mac, tokenization + forward pass). Through the server with a realistic input (about 160 tokens, K=8), Tier 2 takes about 50–58ms. The file sizes are 278.4 MiB (Tier 1) and 537.5 MiB (Tier 2). Tier 2's resident memory was measured at about 0.9–1.6GB on macOS, and about 2.9–3.3GB with a long State, so it may not run under a 1GB memory limit (Tier 1 is not measured).
 
 ---
 
@@ -94,71 +97,86 @@ Below is a structural comparison between `sokuto` and preceding open-source impl
 
 ### 1. Feature & Architecture Comparison
 
-| Metric / Feature                   | Preceding OSS (Laya)                                                                                                                                                   | sokuto (This Project)                                                 |
-| :--------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------- |
-| **Primary Target Language**        | English / General Multilingual                                                                                                                                         | **Native Japanese Specialized** (`modernbert-ja-130m / 310m`)         |
-| **Japanese Accuracy (Choice)**     | [53.0% (Multilingual 64.0% / ECE 22.8%–46.0%)](https://github.com/NandhaKishorM/laya/blob/main/BENCHMARKS.md#all-51-massive-languages--intent-20-options-random--0050) | **90.1%** (Tier 2 Measured, JGLUE & Evol-Instruct Trained)            |
-| **Binary Accuracy (Noul)**         | —                                                                                                                                                                      | **97.5%** (Sharp boundary discrimination via ASL asymmetric loss)     |
-| **Ordinal Scale (Score) Design**   | Multi-class Softmax reuse (geometric breakdown of ordinality)                                                                                                          | **CORAL Cumulative Link & RPS Loss** (mathematically monotonicity)    |
-| **Positional Bias Resistance**     | [Severe](https://github.com/NandhaKishorM/laya/issues/131) (Position 0 avoidance, order dependent)                                                                     | **Permutation Equivariant Attention (SAB)** (variance $\le 0.65\%$)   |
-| **Symbol / Numeric Bias**          | Biased by prefixes such as "1." or "A"                                                                                                                                 | **Fully neutralized** via preprocessing & symbol perturbation         |
-| **Probability Calibration (ECE)**  | High overconfidence ([Shipping ECE 31.4% – 46.6%](https://github.com/NandhaKishorM/laya#calibration))                                                                  | **Strictly Proper Scoring Calibration (ECE 2.61%)** (true confidence) |
-| **OOD (Not Applicable) Detection** | None (relies on Confidence Gating fallbacks or explicit prompt options)                                                                                                | **Helmholtz Free Energy Safety Valve** (detection rate **92.3%**)     |
-| **Inference Runtime**              | Python / PyTorch / Transformers (heavy footprint)                                                                                                                      | **Pure Rust (Axum + ONNX Runtime)** (zero-allocation)                 |
-| **Hardware Requirements**          | GPU recommended ([32.8ms on T4](https://github.com/NandhaKishorM/laya/blob/main/BENCHMARKS.md#headline), slow on CPU)                                                  | **CPU-only: 12.61ms (Tier 1) / 23.28ms (Tier 2)**                     |
-| **Container Resident Memory**      | [9.3 GiB across 5 models](https://github.com/NandhaKishorM/laya/blob/main/BENCHMARKS.md#server-cpu-amd-epyc-9r14-4-cores-linux)                                        | **280MB (Tier 1) / 538MB (Tier 2)**                                   |
-| **INT8 Quantization Parity**       | FP32 / FP16 only                                                                                                                                                       | **Hybrid Dynamic INT8**                                               |
+| Metric / Feature                   | Preceding OSS (Laya)                                                                                                                                                   | sokuto (This Project)                                                                                                                                 |
+| :--------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Primary Target Language**        | English / General Multilingual                                                                                                                                         | **Native Japanese Specialized** (`modernbert-ja-130m / 310m`)                                                                                         |
+| **Japanese Accuracy (Choice)**     | [53.0% (Multilingual 64.0% / ECE 22.8%–46.0%)](https://github.com/NandhaKishorM/laya/blob/main/BENCHMARKS.md#all-51-massive-languages--intent-20-options-random--0050) | **86.1%** (Tier 2, Banking77-ja, K=8, with descriptions. Data and candidate counts differ, so not directly comparable)                                |
+| **Binary Accuracy (Noul)**         | —                                                                                                                                                                      | **96.7%** (Tier 2, MARC-ja sentiment. Always answering "true" gives 85.3%. Whether it reads the question is not measured)                             |
+| **Ordinal Scale (Score) Design**   | Multi-class Softmax reuse (geometric breakdown of ordinality)                                                                                                          | **RPS loss** (training default). However, the Tier 2 Score does not separate the levels (MAE on JSTS is 1.171; always answering the mean gives 1.258) |
+| **Positional Bias Resistance**     | [Severe](https://github.com/NandhaKishorM/laya/issues/131) (Position 0 avoidance, order dependent)                                                                     | **Permutation Equivariant Attention (SAB)** in Tier 2. Probabilities still change under reordering (Tier 2: mean 0.73–4.38%, maximum above 38%)       |
+| **Symbol / Numeric Bias**          | Biased by prefixes such as "1." or "A"                                                                                                                                 | Preprocessing & symbol perturbation training are adopted (effect not yet quantified)                                                                  |
+| **Probability Calibration (ECE)**  | High overconfidence ([Shipping ECE 31.4% – 46.6%](https://github.com/NandhaKishorM/laya#calibration))                                                                  | **Adaptive ECE 27.8% (Tier 1) / 32.5% (Tier 2)** (Banking77-ja, K=8). Calibration is insufficient, and the ECE definition differs from Laya's         |
+| **OOD (Not Applicable) Detection** | None (relies on Confidence Gating fallbacks or explicit prompt options)                                                                                                | **Helmholtz Free Energy Safety Valve** (detection rate **92.3%** on a hand-made set of 26 examples; Tier 2 rejects 30.8% of ID examples)              |
+| **Inference Runtime**              | Python / PyTorch / Transformers (heavy footprint)                                                                                                                      | **Pure Rust (Axum + ONNX Runtime)** (zero-allocation)                                                                                                 |
+| **Hardware Requirements**          | GPU recommended ([32.8ms on T4](https://github.com/NandhaKishorM/laya/blob/main/BENCHMARKS.md#headline), slow on CPU)                                                  | **CPU-only.** p50 for one question on a short input (K=3) is 12.61ms (Tier 1) / 23.28ms (Tier 2), tokenization + forward pass (Apple Silicon Mac)     |
+| **Memory**                         | [9.3 GiB across 5 models](https://github.com/NandhaKishorM/laya/blob/main/BENCHMARKS.md#server-cpu-amd-epyc-9r14-4-cores-linux)                                        | File size is 278.4 MiB (Tier 1) / 537.5 MiB (Tier 2). Resident memory is about 0.9–1.6GB for Tier 2 (macOS; Tier 1 not measured)                      |
+| **INT8 Quantization Parity**       | FP32 / FP16 only                                                                                                                                                       | **Hybrid Dynamic INT8**                                                                                                                               |
 
 ### 2. Distinctive Highlights of sokuto
 
-1. **Unrivaled Practical Accuracy in Japanese Enterprise Tasks**
-   - Laya and international models rely on English-centric pretraining; in Japanese, text is fractured into tiny token fragments, diluting attention and degrading accuracy.
-   - `sokuto` uses `sbintuitions/modernbert-ja`, specifically tuned for Japanese syntax, delivering superior performance on enterprise tasks (Choice 90.1%, Noul 97.5%).
-2. **Mathematically Grounded Bias Elimination (SAB & CORAL)**
-   - Fundamental issues in prior work—such as ordinal score disruption, position 0 bias, and numerical digit biases (e.g. over-indexing on "1: Minor")—are resolved from first principles using Set Attention Blocks (SAB), CORAL cumulative links, and symbol perturbation training.
+1. **A Backbone Optimized for Japanese**
+   - Laya and international models rely on English-centric pretraining; in Japanese, text is fractured into tiny token fragments, diluting attention.
+   - `sokuto` uses `sbintuitions/modernbert-ja`, specifically tuned for Japanese. On the Banking77-ja diagnostic evaluation (K=8, with descriptions), Tier 2 reaches 86.1% on Choice, and 96.7% on Noul (MARC-ja sentiment).
+   - Accuracy drops as the number of candidates grows (Tier 2 reaches 40.5% at K=30) and when candidates have no descriptions (67.1% at K=8).
+2. **Countermeasures for Position and Symbol Bias (SAB & Symbol Perturbation)**
+   - Problems observed in prior work, such as ordinal score disruption, position 0 bias, and over-indexing on numerical digits (e.g. "1: Minor"), are addressed with Set Attention Blocks (SAB) and symbol perturbation training.
+   - The problems are not eliminated. Even on Tier 2, probabilities change under reordering (mean 0.73–4.38%, maximum above 38%). Tier 1 has no SAB.
 3. **Free Energy OOD Safety Valve Capable of Saying "I Don't Know"**
    - Traditional classification models and Laya force a choice with high confidence even when inputs are completely out-of-domain.
-   - `sokuto` incorporates a low-temperature Helmholtz free energy circuit ($T_{\text{energy}}=0.15$), identifying undefined inputs with 92.3% accuracy to trigger rejection or escalation to System 2 LLMs and human experts.
+   - `sokuto` incorporates a low-temperature Helmholtz free energy circuit ($T_{\text{energy}}=0.15$), enabling rejection or escalation to System 2 LLMs and human experts.
+   - On a hand-made set of 26 examples, it detected 12 of 13 OOD examples (detection rate 92.3%). Tier 2 also rejected 4 of 13 ID examples (30.8%). With only 26 examples the estimate is unstable: the 95% interval of the detection rate is 66.7–98.6%.
 4. **Pure Rust Zero-Allocation Infrastructure Running in Milliseconds on CPUs**
    - Eliminates the Python GIL and PyTorch runtime overhead entirely.
-   - Using Rust and ONNX Runtime, it operates reliably on standard CPU servers or edge nodes with 280MB–540MB resident RAM and deterministic 12ms–23ms latencies.
+   - Using Rust and ONNX Runtime, it handles one question on a short input in 12–33ms (p50) on CPU alone, with no GPU. Through the server with a realistic input, Tier 2 takes about 50–58ms.
+   - File sizes are 278.4 MiB (Tier 1) and 537.5 MiB (Tier 2). Tier 2's resident memory is about 0.9–1.6GB on macOS, and about 2.9–3.3GB with a long State. It may not run under a 1GB memory limit.
 
 ---
 
 ## Comparison with Autoregressive LLMs
 
-| Evaluation Metric           | Autoregressive LLMs (GPT-4o, Claude, Llama-3, etc.)  | `sokuto`                                                  |
-| :-------------------------- | :--------------------------------------------------- | :-------------------------------------------------------- |
-| **Inference Paradigm**      | Autoregressive sequential token generation           | **Non-autoregressive single forward pass**                |
-| **Inference Latency**       | Seconds to tens of seconds (length-dependent)        | **12ms – 25ms (deterministic, complexity-invariant)**     |
-| **Generated Tokens**        | Tens to hundreds of tokens (`output_tokens > 0`) | **0 tokens (`output_tokens = 0`)**                    |
-| **Schema & Type Guarantee** | Probabilistic (occasional failures in JSON Mode)     | **100% Guaranteed by structural constraint heads**        |
-| **Probability Calibration** | Uncalibrated (overconfidence / ECE 15–30%)           | **Strictly Calibrated (ECE 2.61% – 6.29%)**               |
-| **Hardware Requirements**   | Expensive high-end GPUs (A100 / H100, etc.)          | **Standard commodity CPUs / edge hardware**               |
-| **Memory Footprint**        | 8GB – 80GB+                                          | **280MB – 750MB (ultra-lightweight container)**           |
-| **Operating Cost**          | Hundreds to thousands of dollars per 1M queries      | **Cents in server electricity per 1M queries (~1/1000x)** |
-| **Offline / Airgap Ready**  | External API dependency or massive infrastructure    | **Fully self-contained, air-gap ready**                   |
+| Evaluation Metric           | Autoregressive LLMs (GPT-4o, Claude, Llama-3, etc.) | `sokuto`                                                                              |
+| :-------------------------- | :-------------------------------------------------- | :------------------------------------------------------------------------------------ |
+| **Inference Paradigm**      | Autoregressive sequential token generation          | **Non-autoregressive single forward pass**                                            |
+| **Inference Latency**       | Seconds to tens of seconds (length-dependent)       | **12–33ms for one question on a short input (p50). Independent of generation length** |
+| **Generated Tokens**        | Tens to hundreds of tokens (`output_tokens > 0`)    | **0 tokens (`output_tokens = 0`)**                                                    |
+| **Schema & Type Guarantee** | Probabilistic (occasional failures in JSON Mode)    | **100% Guaranteed by structural constraint heads**                                    |
+| **Probability Calibration** | Often uncalibrated (prone to overconfidence)        | **Calibration is insufficient (Adaptive ECE 27.8–32.5%, Choice)**                     |
+| **Hardware Requirements**   | Expensive high-end GPUs (A100 / H100, etc.)         | **No GPU needed (runs on CPU; measured only on an Apple Silicon Mac)**                |
+| **Memory Footprint**        | 8GB – 80GB+                                         | **278–538 MiB file size; about 0.9–1.6GB resident for Tier 2**                        |
+| **Offline / Airgap Ready**  | External API dependency or massive infrastructure   | **Fully self-contained, air-gap ready**                                               |
 
 ---
 
 ## Dual-Tier Specifications
 
 `sokuto` provides two pre-optimized tiers out of the box.
-By utilizing hybrid dynamic quantization (quantizing only the backbone to INT8 while preserving the decision head layers in FP32), it maintains a **100% Top-1 decision parity** against FP32.
+It uses hybrid dynamic quantization: the backbone weights are quantized to INT8, while the MatMuls of the decision head stay in FP32.
+Among 10 representative inputs, decisions match FP32 on every clear-cut input (9 for Tier 1, 10 for Tier 2). On the diagnostic evaluations, the decision agreement rate is 93–100%.
 
-| Metric / Spec                        | Tier 1 (130M-INT8)                                  | Tier 2 (310M-INT8)                                           |
-| :----------------------------------- | :-------------------------------------------------- | :----------------------------------------------------------- |
-| **Backbone**                         | `sbintuitions/modernbert-ja-130m`                   | `sbintuitions/modernbert-ja-310m`                            |
-| **Quantization Method**              | Hybrid Dynamic INT8 (Backbone INT8 only)            | Hybrid Dynamic INT8 (Backbone INT8 only)                     |
-| **Model Size**                       | 278.4 MB (44.95% reduction vs FP32)                 | 537.5 MB (55.62% reduction vs FP32)                          |
-| **Top-1 Decision Parity**            | **100.0%** (Identical to FP32)                      | **100.0%** (Identical to FP32)                               |
-| **CPU Latency (p50)**                | **12.61 ms** (Peak 146.7 dps, Scratchpad 156.9 dps) | **23.28 ms** (Peak 72.8 dps)                                 |
-| **Container Resident RAM**           | < 350 MB                                            | < 750 MB (Stable under 1GB memory limit)                     |
-| **Classification (Choice)**          | 87.84%                                              | **90.09%**                                                   |
-| **Binary Accuracy (Noul)**           | 96.20%                                              | **97.50%**                                                   |
-| **Expected Calibration Error (ECE)** | 6.29%                                               | **2.61%** (High-precision calibration)                       |
-| **OOD Detection Rate**               | 92.3% (AUROC 97.63%)                                | 92.3% (AUROC 80.47%, hybrid safety valve)                    |
-| **Recommended Use Cases**            | Edge/IoT, event filtering, low-latency routing      | Policy compliance, legal/finance triage, core classification |
+See the [Benchmarks Overview](docs/benchmarks/index.md) and the detailed documents for measurement conditions.
+Latency was measured on an Apple Silicon Mac. Latency on Linux and x86 has not been measured.
+
+| Metric / Spec                                                                | Tier 1 (130M-INT8)                                                                                       | Tier 2 (310M-INT8)                                              |
+| :--------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------- |
+| **Backbone**                                                                 | `sbintuitions/modernbert-ja-130m`                                                                        | `sbintuitions/modernbert-ja-310m`                               |
+| **Quantization Method**                                                      | Hybrid Dynamic INT8 (Backbone INT8 only)                                                                 | Hybrid Dynamic INT8 (Backbone INT8 only)                        |
+| **Decision Head (released)**                                                 | One MLP shared by all primitives (no SAB)                                                                | SAB and the Choice head                                         |
+| **File Size**                                                                | 291,956,556 B (278.4 MiB, 44.95% smaller than FP32)                                                      | 563,632,511 B (537.5 MiB, 55.62% smaller than FP32)             |
+| **Decision Agreement with FP32**                                             | All 9 clear-cut inputs of 10; 93–100% on diagnostic evaluations                                          | All 10 representative inputs; 93–100% on diagnostic evaluations |
+| **CPU Latency (p50, one question, short input)**                             | **12.61 ms** (Choice, K=3, tokenization + forward)                                                       | **23.28 ms** (Choice, K=3, tokenization + forward)              |
+| **Peak Batch Throughput**                                                    | 146.7 dec/s (16 questions of 3 candidates each)                                                          | 72.8 dec/s (8 questions)                                        |
+| **One Question via Server (K=8)**                                            | Not measured                                                                                             | About 50–58 ms (includes HTTP and JSON; about 160 tokens)       |
+| **Resident Memory (macOS)**                                                  | Not measured                                                                                             | About 0.9–1.6 GB (about 2.9–3.3 GB with long State)             |
+| **Choice Accuracy (Banking77-ja, K=8, with descriptions)**                   | 57.7%                                                                                                    | **86.1%**                                                       |
+| **Choice Accuracy (same, without descriptions)**                             | 55.8%                                                                                                    | 67.1%                                                           |
+| **Noul Accuracy (MARC-ja sentiment, 5,000 items, ONNX run directly)**        | 96.2% (always answering "true" gives 85.3%)                                                              | 96.7%                                                           |
+| **Score MAE (JSTS, 1,457 items, ONNX run directly; lower is better)**        | 0.448 (always answering the mean gives 1.258)                                                            | 1.171                                                           |
+| **Adaptive ECE (Choice, K=8, with descriptions, 770 questions, via server)** | 27.8% (overconfident)                                                                                    | 32.5% (underconfident)                                          |
+| **OOD Detection Rate (recall, hand-made 26 examples)**                       | 92.3% (12/13, AUROC 97.63%; with threshold τ=2.5, which is not in the release. 100% (13/13) as released) | 92.3% (12/13, AUROC 80.47%)                                     |
+| **ID False Rejection Rate (same)**                                           | 15.4% (with threshold τ=2.5; the release has no threshold, so 84.6% as released)                         | 30.8%                                                           |
+| **Recommended Use Cases**                                                    | Edge/IoT, event filtering, low-latency routing                                                           | Policy compliance, legal/finance triage, core classification    |
+
+The Noul value is the accuracy of sentiment classification; whether the model reads the question is not measured. On a contrast set of 30 question pairs, the share answered correctly for both the affirmative and the negated question was 20.0% for Tier 1 and 13.3% for Tier 2.
 
 ---
 
@@ -300,7 +318,7 @@ curl -X POST http://localhost:3000/v1/systemone \
 
 ### 4. Example Response
 
-The response contains zero generative text tokens—returning strictly typed decisions, calibrated probabilities, and confidence scores:
+The response contains zero generative text tokens—returning strictly typed decisions, probabilities, and confidence scores:
 
 ```json
 {

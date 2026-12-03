@@ -34,8 +34,11 @@ pub const SINGLE_MODEL_LONG_STATE_MAX_CHUNK: usize = 4;
 /// State トークン長に応じて単一モデル推論時の実効チャンクサイズを制限する。
 ///
 /// 長文入力時(`state_tokens > SINGLE_MODEL_LONG_STATE_THRESHOLD`)において、
-/// 巨大なパディング行列による L3 キャッシュスラッシングおよびメモリ消費の急増を抑えるため、
-/// マイクロバッチ分割サイズを段階的に引き下げる。
+/// 巨大なパディング行列によるメモリ消費の急増を抑えるため、マイクロバッチ分割サイズを段階的に引き下げる。
+///
+/// - 512 トークン以下: 引き下げない (指定が無ければ `None` のまま)。
+/// - 513〜1,536 トークン: 最大 [`SINGLE_MODEL_LONG_STATE_MAX_CHUNK`] (4)。
+/// - 1,536 トークン超: 最大 2。
 #[inline]
 pub fn effective_single_model_chunk_size(
     requested_chunk: Option<usize>,

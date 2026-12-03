@@ -109,8 +109,8 @@ impl GuardrailEngine {
 
     /// 入力テキストに対する階層型 Fast-Fail 判定を実行する。
     ///
-    /// 1. Tier 0: Aho-Corasick DFA による決定論的走査 (<0.1ms)。
-    /// 2. Tier 1: 512 トークン超長文に対する縮約窓切り出しと境界スキャン。
+    /// 1. Tier 0: Aho-Corasick と正規表現による、全文の決定論的な走査。
+    /// 2. Tier 1: 推定トークン数が閾値 (既定は 512) を超える長文に対する、縮約窓の切り出しと再走査。
     pub fn pre_scan_text(&self, text: &str) -> Result<(), GuardrailViolation> {
         if !self.enabled {
             return Ok(());

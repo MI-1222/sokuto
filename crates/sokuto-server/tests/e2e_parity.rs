@@ -186,7 +186,7 @@ async fn test_e2e_parity_all_golden_cases() {
                 let diff = (actual_score - expected_score).abs();
                 assert!(
                     diff <= PARITY_ATOL,
-                    "ケース '{case_id}' ({q_id}): Score 値が許容誤差を超加しています (実測={}, 期待={}, 差分={diff})。",
+                    "ケース '{case_id}' ({q_id}): Score 値が許容誤差を超過しています (実測={}, 期待={}, 差分={diff})。",
                     actual_score,
                     expected_score
                 );
@@ -200,7 +200,7 @@ async fn test_e2e_parity_all_golden_cases() {
                 let diff = (actual_noul - expected_noul).abs();
                 assert!(
                     diff <= PARITY_ATOL,
-                    "ケース '{case_id}' ({q_id}): Noul 値が許容誤差を超加しています (実測={}, 期待={}, 差分={diff})。",
+                    "ケース '{case_id}' ({q_id}): Noul 値が許容誤差を超過しています (実測={}, 期待={}, 差分={diff})。",
                     actual_noul,
                     expected_noul
                 );

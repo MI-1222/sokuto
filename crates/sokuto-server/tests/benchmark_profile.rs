@@ -4,7 +4,8 @@
 //! 4 つの代表シナリオを実行し、ガードレール、`spawn_blocking` によるスレッド転送、
 //! トークナイズ (`prompt_tokens` 算出用の全質問分を含む)、ONNX forward、OOD 計算、
 //! ゲーティング、後処理ガードレールをすべて含むエンドツーエンドのパーセンタイル分布と、
-//! CPU 環境での p50 < 300ms 達成を検証する。
+//! シナリオ A (単一質問) の p50 が 300ms 未満であることを検証する。
+//! 300ms は、極端な性能の劣化を検出するための緩い上限で、性能の目標値ではない。
 //!
 //! HTTP ソケット I/O と JSON のデシリアライズ・シリアライズは計測対象外である。
 //! 区間別の内訳は本番サービス内部の計装が必要となるため、このスイートでは扱わない。
@@ -145,16 +146,16 @@ async fn test_pillar1_latency_via_inference_service() {
     }
     println!();
 
-    // シナリオ A (Lightweight) の p50 が CPU 目標 (< 300ms) を達成していることを検証
+    // シナリオ A (Lightweight) の p50 が、緩い上限 (300ms) を超えていないことを検証
     let scenario_a = &overall_stats[0];
     let p50_millis = scenario_a.p50.as_secs_f64() * 1000.0;
     println!(
-        "[判定] シナリオ A 単一即応 p50: {:.2} ms (目標 < 300.0 ms)",
+        "[判定] シナリオ A 単一即応 p50: {:.2} ms (上限 300.0 ms)",
         p50_millis
     );
     assert!(
         p50_millis < 300.0,
-        "CPU環境での単一質問 p50 ({:.2} ms) が目標基準 300ms を超過しました。",
+        "CPU環境での単一質問 p50 ({:.2} ms) が上限 300ms を超過しました。",
         p50_millis
     );
 }

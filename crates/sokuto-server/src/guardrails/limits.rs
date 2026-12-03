@@ -13,10 +13,15 @@ use crate::state_text::StateValueExt;
 /// デフォルトのリクエストあたり最大質問数。
 pub const DEFAULT_MAX_QUESTIONS: usize = 128;
 
-/// デフォルトの State 最大許容文字数 (約 64KB)。
+/// デフォルトの State 最大許容文字数 (65,536 文字)。
+///
+/// バイト数ではなく文字数の上限である。日本語の多くは 1 文字が 3 バイトなので、約 192KiB になる。
+/// 4 バイトの文字 (絵文字など) だけの場合は、最大 256KiB になる。
 pub const DEFAULT_MAX_STATE_CHARS: usize = 65_536;
 
-/// デフォルトの質問あたり最大許容文字数 (約 8KB)。
+/// デフォルトの質問あたり最大許容文字数 (8,192 文字)。
+///
+/// バイト数ではなく文字数の上限である。
 pub const DEFAULT_MAX_QUESTION_CHARS: usize = 8_192;
 
 /// デフォルトの推定総トークン数上限 (約 16,384 トークン)。

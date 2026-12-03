@@ -268,7 +268,7 @@ impl GuardrailPipeline {
         let now = self.resolve_reference_time(ref_time);
         let mut report = PreprocessReport::default();
 
-        // 0. 決定論的 Fast-Fail 走査 (Aho-Corasick, <0.1ms)
+        // 0. 決定論的 Fast-Fail 走査 (Aho-Corasick と正規表現)
         self.scan_state(&req.state)?;
         for (key, question) in &req.questions {
             self.scan_question_key(key)?;
@@ -319,7 +319,7 @@ impl GuardrailPipeline {
         // 0. ノード総数の検証 (静的検証の n^2 確保と深い再帰を、走査や検証より前に遮断する)
         validate_dag_node_count(dag.nodes.len(), &self.config.limits)?;
 
-        // 1. 決定論的 Fast-Fail 走査 (Aho-Corasick, <0.1ms)
+        // 1. 決定論的 Fast-Fail 走査 (Aho-Corasick と正規表現)
         // ノード ID と理由説明文は応答やエスカレーションプロンプトへそのまま反映されるため、全種別のノードで走査する。
         self.scan_state(state)?;
         for (node_id, node) in &dag.nodes {

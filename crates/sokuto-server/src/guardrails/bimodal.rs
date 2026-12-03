@@ -133,8 +133,8 @@ impl BimodalDetector {
     /// # 判定基準 (ハイブリッド判定)
     /// 1. 段階数が `min_categories` 以上であること。
     /// 2. 確率分布の局所ピーク数が 2 箇所以上存在すること (単調推移や単一山型を排除)。
-    /// 3. 双峰性係数 $BC > \text{bc\_threshold}$ (一様分布水準 0.555 を超過)。
-    /// 4. 分散比率 $\text{VarRatio} > \text{var\_ratio\_threshold}$ (理論最大分散の 35% 以上)。
+    /// 3. 双峰性係数 $BC > \text{bc\_threshold}$ (既定は 0.555。一様分布の水準を超えること)。
+    /// 4. 分散比率 $\text{VarRatio} > \text{var\_ratio\_threshold}$ (既定は 0.35。理論最大分散の 35% を超えること)。
     pub fn detect(&self, probabilities: &[f64]) -> Result<BimodalReport> {
         let m = probabilities.len();
         if m < 2 {

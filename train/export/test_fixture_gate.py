@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import onnx
 import pytest
 
 from eval.batch_drift import DEFAULT_BATCH_SIZES
@@ -24,6 +25,7 @@ from export.fixture_gate import (
     check_model_dir,
     compare_fixture_responses,
     format_report,
+    is_dynamic_int8_model,
     main,
     verify_server,
 )
@@ -486,6 +488,28 @@ def test_case_request_asks_for_logits() -> None:
 
 
 # --- モデルのディレクトリ ---
+
+
+def write_onnx_graph(path: Path, op_types: tuple[str, ...]) -> Path:
+    """指定した種類の演算だけを並べた ONNX のグラフを保存する。演算の入出力はつながない。"""
+    nodes = [
+        onnx.helper.make_node(op_type, [], [f"out{index}"])
+        for index, op_type in enumerate(op_types)
+    ]
+    graph = onnx.helper.make_graph(nodes, "graph", [], [])
+    onnx.save(onnx.helper.make_model(graph), str(path))
+    return path
+
+
+FP32_OP_TYPES: tuple[str, ...] = ("MatMul", "Gemm")
+"""FP32 のモデルのグラフの演算の例。"""
+
+DYNAMIC_INT8_OP_TYPES: tuple[str, ...] = (
+    "DynamicQuantizeLinear",
+    "MatMulInteger",
+    "Gemm",
+)
+"""動的 INT8 に量子化したモデルのグラフの演算の例。"""
 
 
 def make_model_dir(root: Path, calibration: str | None = VALID_CALIBRATION) -> Path:
@@ -988,6 +1012,94 @@ def test_main_applies_limit_options(
     assert harness.run(model, extra=(option, "0.25")) == 0
     harness.output_dir = tmp_path / "out-other"
     assert harness.run(model, extra=(other_option, "0.25")) == 1
+
+
+@pytest.mark.parametrize(
+    ("op_types", "expected"),
+    [
+        (FP32_OP_TYPES, False),
+        (DYNAMIC_INT8_OP_TYPES, True),
+        (("DynamicQuantizeMatMul",), True),
+        ((), False),
+    ],
+    ids=["fp32", "matmul-integer", "dynamic-quantize-matmul", "empty"],
+)
+def test_is_dynamic_int8_model_detects_quantization_ops(
+    tmp_path: Path, op_types: tuple[str, ...], expected: bool
+) -> None:
+    """量子化の演算を 1 つでも含むグラフを、動的 INT8 のモデルとみなす。"""
+    path = write_onnx_graph(tmp_path / "model.onnx", op_types)
+
+    assert is_dynamic_int8_model(path) is expected
+
+
+@pytest.mark.parametrize(
+    ("op_types", "delta", "code", "shown_limit"),
+    [
+        (DYNAMIC_INT8_OP_TYPES, 5.0e-4, 0, "1.0e-03"),
+        (DYNAMIC_INT8_OP_TYPES, 2.0e-3, 1, "1.0e-03"),
+        (FP32_OP_TYPES, 5.0e-4, 1, "1.0e-04"),
+    ],
+    ids=["int8-within", "int8-over", "fp32-over"],
+)
+def test_main_uses_int8_logit_limit_for_quantized_model(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    op_types: tuple[str, ...],
+    delta: float,
+    code: int,
+    shown_limit: str,
+) -> None:
+    """動的 INT8 のモデルの生ロジットは、既定で 1e-3 を上限にする。FP32 のモデルは 1e-4 のままとする。"""
+    harness = CliHarness(monkeypatch, tmp_path)
+    fixtures = _shifted_fixtures("logit", delta)
+    monkeypatch.setattr(
+        fixture_gate, "generate_all_fixtures", lambda model_dir: fixtures
+    )
+    model = make_model_dir(tmp_path / "m")
+    write_onnx_graph(model / "model.onnx", op_types)
+
+    assert harness.run(model) == code
+    report = (harness.output_dir / "report.txt").read_text(encoding="utf-8")
+    assert f"(上限 {shown_limit})" in report
+
+
+@pytest.mark.parametrize(
+    ("op_types", "code"),
+    [(DYNAMIC_INT8_OP_TYPES, 0), (FP32_OP_TYPES, 1)],
+    ids=["int8", "fp32"],
+)
+def test_main_applies_int8_logit_limit_option_only_to_quantized_model(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    op_types: tuple[str, ...],
+    code: int,
+) -> None:
+    """`--max-int8-logit-error` は、動的 INT8 のモデルの生ロジットの判定にだけ使う。"""
+    harness = CliHarness(monkeypatch, tmp_path)
+    fixtures = _shifted_fixtures("logit", 0.125)
+    monkeypatch.setattr(
+        fixture_gate, "generate_all_fixtures", lambda model_dir: fixtures
+    )
+    model = make_model_dir(tmp_path / "m")
+    write_onnx_graph(model / "model.onnx", op_types)
+
+    assert harness.run(model, extra=("--max-int8-logit-error", "0.25")) == code
+
+
+def test_main_records_undecodable_model_and_continues(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """ONNX として読めないモデルは、照合できなかった理由を残して不合格にし、残りのモデルを照合する。"""
+    harness = CliHarness(monkeypatch, tmp_path)
+    broken = make_model_dir(tmp_path / "broken")
+    (broken / "model.onnx").write_bytes(b"\xff\xff\xff")
+    model = make_model_dir(tmp_path / "m")
+
+    assert harness.run(broken, model) == 1
+    report = (harness.output_dir / "report.txt").read_text(encoding="utf-8")
+    assert "DecodeError" in report
+    assert harness.generated == [model.resolve()]
 
 
 @pytest.mark.parametrize(

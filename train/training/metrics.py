@@ -72,6 +72,8 @@ class MetricsTracker:
 
         内部ロジック:
         1. op_mask に基づき無効候補のロジットをマスクし、Softmax 確率と Top-1 予測を取得する。
+           サンプルごとの予測、正誤、有効候補数、期待値スコアは、バッチ全体のテンソル演算で求め、
+           ホストへの 1 回の転送でまとめて取り出す。
         2. 全体の正解数を更新する。
         3. 質問タイプ(Choice, Score, Noul)別に分類精度および Score の MAE を算出する。
         4. 各サンプルの有効候補数に応じて候補数バケット(2択, 3~5択, 6~10択, 11択以上)を更新する。
@@ -96,26 +98,53 @@ class MetricsTracker:
         masked_logits = logits.masked_fill(~op_mask_dev, self.mask_value)
         preds = masked_logits.argmax(dim=-1)
         corrects = preds.eq(labels_dev)
-        self.total_correct += int(corrects.sum().item())
-
         probs = F.softmax(masked_logits, dim=-1)
 
-        # 有効候補数の計算
-        valid_option_counts = op_mask.sum(dim=-1).tolist()
+        # 有効候補数と、有効候補の範囲での期待値スコア sum(k * prob[k])。
+        valid_option_counts = op_mask_dev.sum(dim=-1)
+        positions = torch.arange(logits.size(1), device=device)
+        in_range = positions.unsqueeze(0) < valid_option_counts.unsqueeze(1)
+        expected_scores = (
+            torch.where(in_range, probs, torch.zeros_like(probs))
+            * positions.to(probs.dtype)
+        ).sum(dim=-1)
+
+        # サンプルごとの値を、ホストへの 1 回の転送で取り出す。
+        # 添字と件数は float32 で正確に表せる範囲 (2^24 未満) である。
+        rows = [
+            preds,
+            corrects,
+            valid_option_counts,
+            labels_dev,
+            expected_scores,
+        ]
+        # テンソルのフラグは、バッチの長さに切り詰めるか 0 で埋めて、同じ転送に載せる。
+        neg_tensor_length = 0
+        if isinstance(is_negatives, Tensor):
+            neg_tensor_length = min(is_negatives.numel(), batch_size)
+            neg_row = is_negatives.to(device).bool().flatten()[:batch_size]
+            rows.append(
+                F.pad(neg_row.to(torch.float32), (0, batch_size - neg_tensor_length))
+            )
+        packed = torch.stack([row.to(torch.float32) for row in rows]).tolist()
+        pred_list, correct_list, option_count_list, label_list, expected_list = packed[
+            :5
+        ]
 
         # is_negatives のリスト化
         neg_flags: list[bool] = []
-        if is_negatives is not None:
-            if isinstance(is_negatives, Tensor):
-                neg_flags = is_negatives.bool().tolist()
-            else:
-                neg_flags = [bool(x) for x in is_negatives]
+        if isinstance(is_negatives, Tensor):
+            neg_flags = [bool(x) for x in packed[5][:neg_tensor_length]]
+        elif is_negatives is not None:
+            neg_flags = [bool(x) for x in is_negatives]
+
+        self.total_correct += int(sum(correct_list))
 
         for i in range(batch_size):
-            is_correct = bool(corrects[i].item())
-            pred_idx = int(preds[i].item())
-            label_idx = int(labels[i].item())
-            num_options = int(valid_option_counts[i])
+            is_correct = bool(correct_list[i])
+            pred_idx = int(pred_list[i])
+            label_idx = int(label_list[i])
+            num_options = int(option_count_list[i])
 
             # 質問タイプ別集計
             if question_types is not None and i < len(question_types):
@@ -131,13 +160,7 @@ class MetricsTracker:
                         self.type_stats[q_type]["correct"] += 1
 
                     if q_type == QuestionType.SCORE.value:
-                        # 期待値スコア = sum(k * prob[k])
-                        prob_i = probs[i, :num_options]
-                        indices = torch.arange(
-                            num_options, device=prob_i.device, dtype=prob_i.dtype
-                        )
-                        expected_score = (prob_i * indices).sum().item()
-                        abs_error = abs(expected_score - label_idx)
+                        abs_error = abs(expected_list[i] - label_idx)
                         self.type_stats[q_type]["abs_error_sum"] += abs_error
 
             # 候補数バケット別集計

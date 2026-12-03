@@ -93,8 +93,11 @@ Score の MAE が大幅に改善します。
 ### 3.3 Noul 型: 非対称重み付き BCE & ASL (Asymmetric BCE / ASL)
 
 真偽判定において、負例(偽・異常)の見逃しリスクと誤検知リスクが非対称である実務要件に応えるため、
-正例重み係数 $\alpha_{\text{pos}}$ を含む二値クロスエントロピー(`AsymmetricBCELoss`)、
-および負例に対する動的マージン減衰を備えた非対称損失(`AsymmetricLoss: ASL`)を適用します。
+正例重み係数 $\alpha_{\text{pos}}$ とラベル平滑化係数 $\epsilon$ を持つ二値クロスエントロピー(`AsymmetricBCELoss`)を、
+既定の損失として適用します。
+既定の $\alpha_{\text{pos}} = 1$、$\epsilon = 0$ は、2 候補の softmax のクロスエントロピーと一致します。
+`noul_loss_type: asl` を指定すると、負例に対する動的マージン減衰を備えた非対称損失(`AsymmetricLoss: ASL`)に切り替えられます。
+ASL は、真の比率が 0.5 の点でも最適な出力が約 0.64 になり、確率が偏るため、既定にはしていません。
 
 ### 3.4 補助対照損失 (State-[OP] InfoNCE)
 
@@ -182,6 +185,13 @@ uv run python main.py \
 最良チェックポイント(`best_checkpoint/`)を自動保存します([`train/training/metrics.py`](../../train/training/metrics.py))。
 
 $$\text{composite\_metric} = 0.50 \times \text{Acc}_{\text{choice}} + 0.25 \times \max(0.0, 1.0 - \min(\text{MAE}_{\text{score}}, 1.0)) + 0.25 \times \text{Acc}_{\text{noul}}$$
+
+検証の指標には、型ごとの較正と順序の指標も含まれます。Choice の `choice_ece`、Score の `score_qwk`・`score_mae_normalized`(段階数 K − 1 で割った MAE)・`score_normalized_rps`・`score_ece`、Noul の `noul_auc`・`noul_ece` です。
+定義は評価ハーネス([`train/eval/metrics.py`](../../train/eval/metrics.py))と同じで、ECE の区間の数は件数に合わせて決まります(1 区間あたり 20 件を下限とし、最大 10 区間)。これらは検証の終わりにまとめて計算し、訓練のステップでは計算しません。
+
+Score の二峰性を調べる診断値として、予測分布の標準偏差の平均 `score_predictive_std` と、最大確率の段階と期待値の絶対差の平均 `score_argmax_expectation_gap` も出ます(どちらも段階の幅の単位)。期待値が「山と山の間」に落ちる二峰の予測では、後者が大きくなります。また、正解の段階の確率が `confident_wrong_threshold` 未満の Score の件数 `score_confident_wrong`、Score の件数 `score_samples`、その割合 `score_confident_wrong_rate` も、訓練と同じ名前で出ます。
+
+最良チェックポイントと早期終了の判定には、`eval_metric` で指定した指標を使います。指標ごとに向きが決まっており、`composite_metric`・各正解率・`score_qwk`・`noul_auc` は大きいほど良く、`loss`・`score_mae`・`score_normalized_rps`・`score_confident_wrong_rate`・各 ECE は小さいほど良い指標として比べます。向きの不明な名前(件数や、小さいほど良いとは限らない `score_predictive_std`・`score_argmax_expectation_gap` を含む)と、検証の結果に無い名前を指定すると `ValueError` になります。
 
 ※ なお、選択肢順序シャッフルに対する位置バイアス(変動幅 $\Delta p_{\max}$ や合格率 Pass Rate)は、`evaluate_position_bias: true` 設定時に独立して自動計測・追跡されます。
 

@@ -32,6 +32,7 @@ from training.rlcd_trainer import (
     compute_expected_calibration_error,
     create_rlcd_optimizer_param_groups,
 )
+from training.run_rlcd import parse_args
 from training.scoring_config import ScoringConfig
 
 
@@ -745,3 +746,67 @@ def test_rlcd_trainer_step_listwise_dpo() -> None:
         assert "best_composite_score" in result
         assert len(result["history"]) == 1
         assert (Path(tmp_dir) / "best_checkpoint" / "model.pt").exists()
+
+
+def test_run_rlcd_parse_args_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """チェックポイントを指定すると、出力先の既定値が train/ 基準の相対パスになることの検証。"""
+    monkeypatch.setattr("sys.argv", ["run_rlcd", "--checkpoint-dir", "runs/sft/x"])
+    args = parse_args()
+    assert args.checkpoint_dir == "runs/sft/x"
+    assert args.output_dir == "runs/rlcd/run_latest"
+
+
+def test_run_rlcd_parse_args_requires_checkpoint_dir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--checkpoint-dir を省いた場合に、引数エラーで終了することの検証。"""
+    monkeypatch.setattr("sys.argv", ["run_rlcd"])
+    with pytest.raises(SystemExit):
+        parse_args()
+
+
+def test_rlcd_trainer_copies_base_config_to_checkpoints() -> None:
+    """base_config_path を指定すると、各チェックポイントに config.json がコピーされることの検証。"""
+    torch.manual_seed(42)
+    batches = [
+        {
+            "input_ids": torch.randint(0, 50, (2, 10)),
+            "attention_mask": torch.ones(2, 10, dtype=torch.long),
+            "op_indices": torch.tensor([[1, 3, 5], [2, 4, 6]]),
+            "op_mask": torch.tensor([[True, True, False], [True, True, True]]),
+            "labels": torch.tensor([0, 1]),
+            "question_types": ["choice", "choice"],
+            "is_negatives": [False, False],
+        }
+    ]
+    loader: DataLoader[dict[str, Any]] = DataLoader(
+        DummyDataset(batches), batch_size=None
+    )
+
+    with TemporaryDirectory() as tmp_dir:
+        base_config_path = Path(tmp_dir) / "base" / "config.json"
+        base_config_path.parent.mkdir()
+        base_config_text = (
+            '{"model_name_or_path": "dummy/backbone", "mlp_hidden_size": 64}'
+        )
+        base_config_path.write_text(base_config_text, encoding="utf-8")
+        output_dir = Path(tmp_dir) / "out"
+
+        trainer = RLCDTrainer(
+            config=RLCDConfig(
+                epochs=1,
+                num_generations=2,
+                learning_rate=1e-3,
+                output_dir=str(output_dir),
+            ),
+            policy_model=DummyJevModel(),
+            ref_model=DummyJevModel(),
+            train_dataloader=loader,
+            val_dataloader=loader,
+            base_config_path=base_config_path,
+        )
+        trainer.train()
+
+        for name in ("best_checkpoint", "final_checkpoint"):
+            copied = output_dir / name / "config.json"
+            assert copied.read_text(encoding="utf-8") == base_config_text

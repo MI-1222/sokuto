@@ -40,6 +40,9 @@ from scipy import stats
 DEFAULT_NUM_BINS = 10
 """Adaptive ECE のビン数の既定値。"""
 
+DEFAULT_MIN_SAMPLES_PER_BIN = 20
+"""件数に合わせて ECE のビン数を決めるときの、1 ビンあたりの最小の件数。"""
+
 DEFAULT_TARGET_ACCURACIES: tuple[float, ...] = (0.95, 0.98)
 """選択的分類で、自動実行率を求める選択精度の既定値。"""
 
@@ -262,6 +265,38 @@ def adaptive_ece(
     return ece
 
 
+def adaptive_bin_count(
+    count: int,
+    max_bins: int = DEFAULT_NUM_BINS,
+    min_samples_per_bin: int = DEFAULT_MIN_SAMPLES_PER_BIN,
+) -> int:
+    """件数に合わせて、ECE のビン数を決める。
+
+    1 ビンあたりの件数が `min_samples_per_bin` を下回らないよう、`count // min_samples_per_bin` を
+    ビン数とし、1 以上 `max_bins` 以下に収める。件数の少ない型で、ビンごとの平均が 1 件の揺れに
+    左右されることを避ける。
+
+    Args:
+        count (int): 指標に使うサンプルの件数。
+        max_bins (int): ビン数の上限。
+        min_samples_per_bin (int): 1 ビンあたりの最小の件数。
+
+    Returns:
+        int: ビン数 (1 以上 `max_bins` 以下)。
+
+    Raises:
+        ValueError: `count`、`max_bins`、`min_samples_per_bin` のいずれかが 1 未満の場合。
+    """
+    for name, value in (
+        ("count", count),
+        ("max_bins", max_bins),
+        ("min_samples_per_bin", min_samples_per_bin),
+    ):
+        if value < 1:
+            raise ValueError(f"{name} は 1 以上にする必要があります: {value}。")
+    return max(1, min(max_bins, count // min_samples_per_bin))
+
+
 def normalized_rps(probabilities: FloatArray, labels: NDArray[np.int64]) -> float:
     """累積確率の二乗誤差から求める、正規化した Ranked Probability Score の平均を計算する。
 
@@ -285,6 +320,64 @@ def normalized_rps(probabilities: FloatArray, labels: NDArray[np.int64]) -> floa
     stage_indices = np.arange(num_stages - 1)
     reached = (labels[:, None] <= stage_indices[None, :]).astype(np.float64)
     return float(((cumulative - reached) ** 2).sum(axis=1).mean() / (num_stages - 1))
+
+
+def mean_predictive_std(probabilities: FloatArray) -> float:
+    """Score の予測分布の標準偏差を、サンプル平均で計算する。
+
+    段階の添字 (0 から始まる) を値とみなし、サンプルごとの標準偏差を求めて平均する。
+    単位は段階の幅である。丸め誤差で分散が僅かに負になる場合は、0 で下限を取る。
+
+    数理仕様:
+    $$\\sigma = \\sqrt{\\sum_k p_k k^2 - \\left(\\sum_k p_k k\\right)^2}$$
+
+    Args:
+        probabilities (FloatArray): 段階の確率 `[num_samples, num_stages]`。
+
+    Returns:
+        float: 標準偏差の平均。0 以上。
+
+    Raises:
+        ValueError: サンプルが 0 件の場合。
+    """
+    _require_nonempty_distribution(probabilities)
+    stage_indices = np.arange(probabilities.shape[1], dtype=np.float64)
+    expectations = probabilities @ stage_indices
+    variances = probabilities @ stage_indices**2 - expectations**2
+    # 丸め誤差で分散が僅かに負になる場合に備えて 0 で下限を取る。
+    return float(np.sqrt(np.maximum(variances, 0.0)).mean())
+
+
+def mean_argmax_expectation_gap(probabilities: FloatArray) -> float:
+    """Score の最大確率の段階と期待値の絶対差を、サンプル平均で計算する。
+
+    分布が二峰で、期待値が山と山の間 (確率の低い段階) に落ちると、差が大きくなる。
+    最大確率が同率の場合は、最も小さい段階を採る。単位は段階の幅である。
+
+    Args:
+        probabilities (FloatArray): 段階の確率 `[num_samples, num_stages]`。
+
+    Returns:
+        float: 絶対差の平均。0 以上。
+
+    Raises:
+        ValueError: サンプルが 0 件の場合。
+    """
+    _require_nonempty_distribution(probabilities)
+    stage_indices = np.arange(probabilities.shape[1], dtype=np.float64)
+    expectations = probabilities @ stage_indices
+    modes = probabilities.argmax(axis=1)
+    return float(np.abs(modes - expectations).mean())
+
+
+def _require_nonempty_distribution(probabilities: FloatArray) -> None:
+    """段階の確率の行が 1 件以上あることを確かめる。
+
+    Raises:
+        ValueError: サンプルが 0 件の場合。
+    """
+    if probabilities.shape[0] == 0:
+        raise ValueError("サンプルが 0 件のため、平均を計算できません。")
 
 
 def quadratic_weighted_kappa(
@@ -646,7 +739,6 @@ def compute_score_metrics(
     stage_indices = np.arange(num_stages, dtype=np.float64)
 
     expectations = probabilities @ stage_indices
-    variances = probabilities @ stage_indices**2 - expectations**2
     modes = probabilities.argmax(axis=1)
     stage_ece = tuple(
         adaptive_ece(probabilities[:, stage], labels == stage, num_bins)
@@ -668,9 +760,8 @@ def compute_score_metrics(
         normalized_rps=normalized_rps(probabilities, labels),
         stage_ece=stage_ece,
         mean_stage_ece=float(np.mean(stage_ece)),
-        # 丸め誤差で分散が僅かに負になる場合に備えて 0 で下限を取る。
-        mean_predictive_std=float(np.sqrt(np.maximum(variances, 0.0)).mean()),
-        mean_argmax_expectation_gap=float(np.abs(modes - expectations).mean()),
+        mean_predictive_std=mean_predictive_std(probabilities),
+        mean_argmax_expectation_gap=mean_argmax_expectation_gap(probabilities),
     )
 
 

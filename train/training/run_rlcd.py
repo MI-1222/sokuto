@@ -47,14 +47,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--checkpoint-dir",
         type=str,
-        default="train/runs/sft/sft_20260923_144747_modernbert-ja-130m/best_checkpoint",
+        required=True,
         help="参照および初期化に使用する SFT 最良チェックポイントディレクトリ。",
     )
     parser.add_argument(
         "--output-dir",
         type=str,
-        default="train/runs/rlcd/run_latest",
-        help="RLCD チェックポイント保存先ディレクトリ。",
+        default="runs/rlcd/run_latest",
+        help="RLCD チェックポイント保存先ディレクトリ (train/ からの相対パス)。",
     )
     parser.add_argument(
         "--optimization-mode",
@@ -242,6 +242,7 @@ def main() -> None:
         train_dataloader=train_loader,
         val_dataloader=val_loader,
         tokenizer=tokenizer,
+        base_config_path=sft_config_path,
     )
 
     result = trainer.train()

@@ -5,9 +5,14 @@
 """
 
 import pytest
+import torch
 
 from contract import TOKEN_OPTION_MARKER
-from data.formatter import format_prompt, tokenize_sample
+from data.formatter import (
+    candidate_description_flags,
+    format_prompt,
+    tokenize_sample,
+)
 from data.schema import QuestionType, UnifiedSample
 from models.backbone import DEFAULT_MODERNBERT_MODEL_ID, prepare_backbone_and_tokenizer
 
@@ -430,3 +435,112 @@ def test_tokenize_sample_choice_splits_identifier_for_empty_description(
 
     assert actual["input_ids"].tolist() == expected["input_ids"].tolist()
     assert actual["op_indices"].tolist() == expected["op_indices"].tolist()
+
+
+def _mixed_choice_sample() -> UnifiedSample:
+    """説明文のある候補と無い候補が混在する Choice サンプルを作る。"""
+    return UnifiedSample(
+        dataset_name="banking77",
+        sample_id="b_flags",
+        question_type=QuestionType.CHOICE,
+        state="I lost my card.",
+        instructions="カテゴリを選択せよ。",
+        criteria={
+            "activate_my_card": "新しく届いたカードを有効にする",
+            "lost_or_stolen": "",
+            "card_arrival": "カードの配送状況",
+            "pin_blocked": "   ",
+        },
+        target="lost_or_stolen",
+    )
+
+
+def test_candidate_description_flags_choice_follows_option_order() -> None:
+    """Choice 型のフラグが、渡した候補キーの順に並ぶことを確かめる。"""
+    sample = _mixed_choice_sample()
+
+    assert candidate_description_flags(sample, list(sample.criteria)) == [
+        True,
+        False,
+        True,
+        False,
+    ]
+    assert candidate_description_flags(
+        sample, ["pin_blocked", "card_arrival", "activate_my_card", "lost_or_stolen"]
+    ) == [False, True, True, False]
+
+
+def test_candidate_description_flags_score_marks_blank_description() -> None:
+    """Score 型は、空の説明文の候補だけが `False` になることを確かめる。"""
+    sample = UnifiedSample(
+        dataset_name="score_task",
+        sample_id="s_flags",
+        question_type=QuestionType.SCORE,
+        state="Good experience.",
+        instructions="評価せよ。",
+        criteria={"0": "", "1": "普通", "2": "良い"},
+        target="2",
+    )
+
+    assert candidate_description_flags(sample, ["0", "1", "2"]) == [False, True, True]
+
+
+def test_candidate_description_flags_noul_is_always_true() -> None:
+    """Noul 型は、`criteria` が空でも固定の文字列が入るため、常に `True` になることを確かめる。"""
+    sample = UnifiedSample(
+        dataset_name="mnli",
+        sample_id="m_flags",
+        question_type=QuestionType.NOUL,
+        state="The sky is blue.",
+        instructions="真偽を判定せよ。",
+        criteria={},
+        target="true",
+    )
+
+    assert candidate_description_flags(sample, ["true", "false"]) == [True, True]
+
+
+def test_tokenize_sample_returns_has_description_in_unshuffled_order(
+    modernbert_tokenizer_and_op,
+) -> None:
+    """`tokenize_sample` が、候補の順の `has_description` (bool、候補数の長さ) を返すことを確かめる。"""
+    tokenizer, op_token_id = modernbert_tokenizer_and_op
+
+    result = tokenize_sample(_mixed_choice_sample(), tokenizer, op_token_id)
+
+    flags = result["has_description"]
+    assert flags.dtype == torch.bool
+    assert flags.shape == result["op_indices"].shape
+    assert flags.tolist() == [True, False, True, False]
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4])
+def test_tokenize_sample_has_description_follows_shuffled_candidates(
+    modernbert_tokenizer_and_op, seed: int
+) -> None:
+    """並べ替えの後も、フラグが候補に追従することを確かめる。"""
+    tokenizer, op_token_id = modernbert_tokenizer_and_op
+    sample = _mixed_choice_sample()
+
+    result = tokenize_sample(
+        sample, tokenizer, op_token_id, shuffle_options=True, seed=seed
+    )
+
+    _, option_keys = format_prompt(sample, shuffle_options=True, seed=seed)
+    expected = [bool(sample.criteria[key].strip()) for key in option_keys]
+    assert result["has_description"].tolist() == expected
+
+
+def test_tokenize_sample_has_description_shuffle_seeds_include_a_reordering() -> None:
+    """追従のテストが使う seed 0〜4 に、並べ替えが恒等にならないものが含まれることを確かめる。
+
+    全 seed が恒等だと、フラグが追従しなくても追従のテストが通ってしまう。
+    """
+    sample = _mixed_choice_sample()
+    original = list(sample.criteria)
+
+    orders = [
+        format_prompt(sample, shuffle_options=True, seed=seed)[1] for seed in range(5)
+    ]
+
+    assert any(order != original for order in orders)

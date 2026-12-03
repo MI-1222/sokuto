@@ -34,13 +34,35 @@ from transformers import (
 from data.builders import UnifiedDatasetBuilder
 from data.dataset import JevDataset, pad_jev_collate_fn
 from data.formatter import format_prompt, tokenize_sample
+from data.length_grouping import (
+    LengthGroupedBatchSampler,
+    compute_padding_ratio,
+    compute_token_lengths,
+    validate_length_grouping_settings,
+)
 from data.schema import QuestionType, UnifiedSample
+from data.type_sampler import TypeTemperatureSampler, validate_type_sampling_alpha
 from models.backbone import prepare_backbone_and_tokenizer, save_tokenizer_for_runtime
 from models.decision_head import FILM_PARAMETER_NAME, JevDecisionModel
 from models.long_context import apply_yarn_to_modernbert
 from training.config import SFTConfig
+from training.diagnostics import (
+    TypeDiagnosticsTracker,
+    build_score_row_mask,
+    collect_shared_parameters,
+    compute_type_grad_norms,
+    count_confident_wrong_scores,
+    validate_type_diagnostics_settings,
+)
 from training.loss import JevMultiTaskLoss
+from training.metric_selection import (
+    initial_best_value,
+    is_improvement,
+    read_eval_metric,
+    resolve_metric_direction,
+)
 from training.metrics import MetricsTracker
+from training.validation_metrics import ValidationSampleCollector
 
 logger = logging.getLogger(__name__)
 
@@ -162,6 +184,14 @@ def sft_collate_fn(
     collated: dict[str, Any] = dict(
         pad_jev_collate_fn(tensor_batch, pad_token_id=pad_token_id)
     )
+    # 説明文の有無は、全サンプルが持つ場合だけ、候補数の不足分を False で埋めて渡す。
+    if all("has_description" in item for item in batch):
+        max_options = collated["op_mask"].size(1)
+        has_description = torch.zeros((len(batch), max_options), dtype=torch.bool)
+        for row, item in enumerate(batch):
+            flags = item["has_description"]
+            has_description[row, : flags.size(0)] = flags
+        collated["has_description"] = has_description
     collated["question_types"] = [item.get("question_type", "") for item in batch]
     collated["is_negatives"] = torch.tensor(
         [item.get("is_negative", False) for item in batch], dtype=torch.bool
@@ -297,6 +327,15 @@ class SFTTrainer:
             op_token_id (int | None): [OP] トークン ID。
             accelerator (Accelerator | None): Accelerate インスタンス。
         """
+        validate_type_sampling_alpha(config.type_sampling_alpha)
+        if config.length_grouping:
+            validate_length_grouping_settings(
+                config.batch_size, config.length_group_chunk_multiplier
+            )
+        validate_type_diagnostics_settings(
+            config.type_grad_norm_interval, config.confident_wrong_threshold
+        )
+        resolve_metric_direction(config.eval_metric)
         self.config = config
         self.accelerator = accelerator or Accelerator(
             mixed_precision=config.mixed_precision,
@@ -349,20 +388,33 @@ class SFTTrainer:
         self.loss_fn: nn.Module = JevMultiTaskLoss(
             label_smoothing=config.label_smoothing,
             focal_gamma=config.focal_gamma,
+            score_loss_type=config.score_loss_type,
             score_loss_power=config.score_loss_power,
+            noul_loss_type=config.noul_loss_type,
             noul_pos_weight=config.noul_pos_weight,
+            noul_label_smoothing=config.noul_label_smoothing,
             contrastive_weight=config.contrastive_weight,
             contrastive_temperature=config.contrastive_temperature,
             choice_weight=config.choice_weight,
             score_weight=config.score_weight,
             noul_weight=config.noul_weight,
+            description_bias_weight=config.description_bias_weight,
             insent_weight=getattr(config, "insent_weight", 0.0),
             insent_temperature=getattr(config, "insent_temperature", 0.05),
             insent_lambda_seq=getattr(config, "insent_lambda_seq", 0.2),
         )
         self.metrics_tracker = MetricsTracker()
+        # 訓練エポックの、型ごとの損失、勾配ノルム、Score の確信を持った誤りの集計。
+        self.type_diagnostics = TypeDiagnosticsTracker()
 
-        self.best_metric = -1.0
+        # `prepare_data` が訓練 DataLoader 用に作る。差し替えたデータでは None のままである。
+        self.train_sampler: TypeTemperatureSampler | None = None
+        # 長さ順のバッチ化が有効な場合に、`prepare_data` が作る。`train_sampler` を包む。
+        self.train_batch_sampler: LengthGroupedBatchSampler | None = None
+        # 長さ順のバッチ化の、最初のエポックの計画。まとめる前 (`before`) とまとめた後 (`after`) の
+        # パディングの割合を持つ。無効な場合と、差し替えたデータでは None のままである。
+        self.padding_plan: dict[str, float] | None = None
+
         self.metrics_history: list[dict[str, Any]] = []
         self.val_samples: list[UnifiedSample] = []
 
@@ -425,12 +477,53 @@ class SFTTrainer:
             base_seed=self.config.seed,
         )
 
-        train_loader: DataLoader[dict[str, Any]] = DataLoader(
-            train_dataset,
-            batch_size=self.config.batch_size,
-            shuffle=True,
-            collate_fn=lambda b: sft_collate_fn(b, pad_token_id=pad_id),
+        # 型の抽出確率を件数の α 乗に比例させる。合成負例は Choice の件数に入る。
+        self.train_sampler = TypeTemperatureSampler(
+            [sample.question_type.value for sample in train_samples],
+            alpha=self.config.type_sampling_alpha,
+            seed=self.config.seed,
         )
+        self.train_batch_sampler = None
+        self.padding_plan = None
+        train_loader: DataLoader[dict[str, Any]]
+        if self.config.length_grouping:
+            # 型の抽出確率を保ったまま、長さの近いサンプルを同じバッチへまとめる。
+            # トークン長は、学習の前に 1 回だけ求める。
+            token_lengths = compute_token_lengths(
+                train_samples,
+                self.tokenizer,
+                self.op_token_id,
+                self.config.max_sequence_length,
+            )
+            self.train_batch_sampler = LengthGroupedBatchSampler(
+                self.train_sampler,
+                token_lengths,
+                batch_size=self.config.batch_size,
+                chunk_multiplier=self.config.length_group_chunk_multiplier,
+                seed=self.config.seed,
+            )
+            plain_batches, grouped_batches = self.train_batch_sampler.plan_epoch()
+            self.padding_plan = {
+                "before": compute_padding_ratio(token_lengths, plain_batches),
+                "after": compute_padding_ratio(token_lengths, grouped_batches),
+            }
+            logger.info(
+                "長さ順のバッチ化: パディングの割合 %.1f%% -> %.1f%% (最初のエポックの計画)。",
+                self.padding_plan["before"] * 100.0,
+                self.padding_plan["after"] * 100.0,
+            )
+            train_loader = DataLoader(
+                train_dataset,
+                batch_sampler=self.train_batch_sampler,
+                collate_fn=lambda b: sft_collate_fn(b, pad_token_id=pad_id),
+            )
+        else:
+            train_loader = DataLoader(
+                train_dataset,
+                batch_size=self.config.batch_size,
+                sampler=self.train_sampler,
+                collate_fn=lambda b: sft_collate_fn(b, pad_token_id=pad_id),
+            )
 
         val_loader: DataLoader[dict[str, Any]] = DataLoader(
             val_dataset,
@@ -460,8 +553,13 @@ class SFTTrainer:
 
         内部ロジック:
         1. train_dataset.set_epoch(epoch) を呼び出し、候補シャッフルシードを更新する。
+           型のサンプラーと、長さ順のバッチサンプラーがあれば、抽出順とバッチの順も更新する。
         2. 各バッチでフォワード計算、op_mask によるマスク付き損失計算を実施する。
         3. 勾配蓄積と clip_grad_norm_ を経てオプティマイザを更新する。
+        4. 型ごとの損失と、Score で確信を持って誤ったサンプルの件数を、毎バッチ集計する。
+           `type_grad_norm_interval` のバッチごとに、逆伝播の前に型ごとの勾配ノルムを測る。
+           勾配ノルムは、決定ヘッドとバックボーン最終層のパラメータについて、
+           型ごとの平均損失 (型の重みを掛ける前) を微分して求める。
 
         Args:
             epoch (int): 現在のエポック番号。
@@ -473,19 +571,39 @@ class SFTTrainer:
             progress_callback (Callable[[dict[str, Any]], None] | None): 進捗通知コールバック。
 
         Returns:
-            dict[str, Any]: 訓練エポックのメトリクス集計結果。
+            dict[str, Any]: 訓練エポックのメトリクス集計結果。`MetricsTracker` の指標に加えて、
+                `loss_<型>` (型ごとの損失の、サンプル数で重みを付けた平均。エポックに現れた型のみ)、
+                `score_confident_wrong`、`score_samples`、`score_confident_wrong_rate`、
+                `type_grad_norms` (測定ごとの記録の一覧。各記録は、エポック番号 `epoch`、
+                エポック内のバッチ番号 `step` (1 始まり)、型ごとの勾配ノルム、
+                そのバッチの `score_confident_wrong` と `score_samples` を持つ)、
+                `padding_ratio` (attention mask が 0 のトークンの割合。バッチが 0 件なら省く) を含む。
         """
         # エポック連動動的シャッフルを更新 (位置バイアス排除)
         train_dataset.set_epoch(epoch)
+        # Accelerate の prepare 後の DataLoader は、反復の開始時に、自身の反復回数 (0 始まり) で、
+        # サンプラーのエポックを上書きする。どの経路でも同じ順序になるよう、1 を引いて渡す。
+        if self.train_sampler is not None:
+            self.train_sampler.set_epoch(epoch - 1)
+        # バッチサンプラーは、元のサンプラーにもエポックを伝える。
+        if self.train_batch_sampler is not None:
+            self.train_batch_sampler.set_epoch(epoch - 1)
 
         model.train()
         self.metrics_tracker.reset()
+        self.type_diagnostics.reset()
+        grad_norm_interval = self.config.type_grad_norm_interval
 
         total_batches = len(train_loader)
         device = next(model.parameters()).device
+        # パディングの割合の集計。有効なトークン数は、同期を避けるためエポックの終わりまでデバイスに置く。
+        padded_tokens = 0
+        real_tokens = torch.zeros((), dtype=torch.long, device=device)
         for step, batch in enumerate(train_loader):
             input_ids = batch["input_ids"].to(device)
             attention_mask = batch["attention_mask"].to(device)
+            padded_tokens += attention_mask.numel()
+            real_tokens += attention_mask.sum()
             op_indices = batch["op_indices"].to(device)
             op_mask = batch["op_mask"].to(device)
             labels = batch["labels"].to(device)
@@ -514,14 +632,54 @@ class SFTTrainer:
                     option_vectors = None
 
                 if isinstance(self.loss_fn, JevMultiTaskLoss):
-                    loss = self.loss_fn(
+                    has_description = batch.get("has_description")
+                    loss, type_losses = self.loss_fn(
                         logits=logits,
                         labels=labels,
                         op_mask=op_mask,
                         question_types=batch.get("question_types"),
                         state_repr=state_repr,
                         option_repr=option_vectors,
+                        has_description=(
+                            has_description.to(device)
+                            if has_description is not None
+                            else None
+                        ),
+                        return_type_losses=True,
+                    )  # type: ignore[misc]
+                    self.type_diagnostics.update_losses(type_losses)
+                    confident_wrong, score_samples = count_confident_wrong_scores(
+                        logits=logits,
+                        labels=labels,
+                        op_mask=op_mask,
+                        is_score=build_score_row_mask(q_types, logits.size(0), device),
+                        threshold=self.config.confident_wrong_threshold,
                     )
+                    self.type_diagnostics.update_confident_wrong(
+                        confident_wrong, score_samples
+                    )
+                    # 型ごとの勾配は、グラフが解放される前 (逆伝播の前) に測る。
+                    if grad_norm_interval > 0 and (step + 1) % grad_norm_interval == 0:
+                        grad_norms = compute_type_grad_norms(
+                            type_losses.means,
+                            collect_shared_parameters(
+                                self.accelerator.unwrap_model(model)
+                            ),
+                        )
+                        record: dict[str, Any] = {
+                            "epoch": epoch,
+                            "step": step + 1,
+                            **grad_norms,
+                            "score_confident_wrong": int(confident_wrong.item()),
+                            "score_samples": int(score_samples.item()),
+                        }
+                        self.type_diagnostics.add_grad_norm_record(record)
+                        logger.info(
+                            "型ごとの勾配ノルム (エポック %d, バッチ %d): %s。",
+                            epoch,
+                            step + 1,
+                            record,
+                        )
                 else:
                     loss = self.loss_fn(
                         logits=logits,
@@ -569,7 +727,16 @@ class SFTTrainer:
                     }
                 )
 
-        return self.metrics_tracker.compute()
+        epoch_metrics = {
+            **self.metrics_tracker.compute(),
+            **self.type_diagnostics.summary(),
+        }
+        # バッチが 0 件のエポックは、割合を 0 と偽らず省く。
+        if padded_tokens > 0:
+            epoch_metrics["padding_ratio"] = (
+                padded_tokens - int(real_tokens.item())
+            ) / padded_tokens
+        return epoch_metrics
 
     def evaluate(
         self,
@@ -587,6 +754,9 @@ class SFTTrainer:
         """
         model.eval()
         self.metrics_tracker.reset()
+        eval_type_diagnostics = TypeDiagnosticsTracker()
+        # 較正と順序の指標は、サンプルごとの確率を集め、検証の終わりに一度に計算する。
+        distribution_collector = ValidationSampleCollector()
 
         device = next(model.parameters()).device
         with torch.no_grad():
@@ -606,12 +776,20 @@ class SFTTrainer:
                     question_type=q_types,
                 )
                 if isinstance(self.loss_fn, JevMultiTaskLoss):
-                    loss = self.loss_fn(
+                    has_description = batch.get("has_description")
+                    loss, type_losses = self.loss_fn(
                         logits=logits,
                         labels=labels,
                         op_mask=op_mask,
                         question_types=batch.get("question_types"),
-                    )
+                        has_description=(
+                            has_description.to(device)
+                            if has_description is not None
+                            else None
+                        ),
+                        return_type_losses=True,
+                    )  # type: ignore[misc]
+                    eval_type_diagnostics.update_losses(type_losses)
                 else:
                     loss = self.loss_fn(
                         logits=logits,
@@ -628,8 +806,30 @@ class SFTTrainer:
                     question_types=batch["question_types"],
                     is_negatives=batch["is_negatives"],
                 )
+                distribution_collector.add(
+                    logits=logits,
+                    labels=labels,
+                    op_mask=op_mask,
+                    question_types=batch["question_types"],
+                )
+                # 確信を持って誤った Score の件数は、損失の種類によらず、ロジットから数える。
+                confident_wrong, score_samples = count_confident_wrong_scores(
+                    logits=logits,
+                    labels=labels,
+                    op_mask=op_mask,
+                    is_score=build_score_row_mask(
+                        batch["question_types"], logits.size(0), device
+                    ),
+                    threshold=self.config.confident_wrong_threshold,
+                )
+                eval_type_diagnostics.update_confident_wrong(
+                    confident_wrong, score_samples
+                )
 
         metrics = self.metrics_tracker.compute()
+        metrics.update(eval_type_diagnostics.type_loss_summary())
+        metrics.update(eval_type_diagnostics.confident_wrong_summary())
+        metrics.update(distribution_collector.compute())
 
         # 位置バイアス検証の実行 (Choice 型の順序不変性評価)
         if self.config.evaluate_position_bias and self.val_samples:
@@ -823,7 +1023,8 @@ class SFTTrainer:
             progress_callback (Callable[[dict[str, Any]], None] | None): 進捗通知コールバック。
 
         Returns:
-            dict[str, Any]: 最終結果サマリー辞書。
+            dict[str, Any]: 最終結果サマリー辞書。長さ順のバッチ化が有効なら、`padding_plan`
+                (最初のエポックの、まとめる前後のパディングの割合) を含む。無効なら None。
         """
         logger.info("=== SFT 学習開始 (出力先: %s) ===", self.run_dir)
 
@@ -885,9 +1086,8 @@ class SFTTrainer:
         # 5. 初期ゼロショット検証 (ランダム水準の記録)
         initial_val_metrics = self.evaluate(prepared_model, prepared_val_loader)
         eval_key = self.config.eval_metric
-        initial_eval_metric = float(
-            initial_val_metrics.get(eval_key, initial_val_metrics.get("accuracy", 0.0))
-        )
+        eval_direction = resolve_metric_direction(eval_key)
+        initial_eval_metric = read_eval_metric(initial_val_metrics, eval_key)
         logger.info(
             "初期ゼロショット検証: Loss=%.4f, Acc=%.4f (%s=%.4f)。",
             initial_val_metrics["loss"],
@@ -900,7 +1100,7 @@ class SFTTrainer:
         )
 
         # 6. 学習ループ
-        best_metric_val = -1.0
+        best_metric_val = initial_best_value(eval_direction)
         best_epoch = 0
         patience_counter = 0
 
@@ -918,9 +1118,17 @@ class SFTTrainer:
             )
 
             val_metrics = self.evaluate(prepared_model, prepared_val_loader)
-            current_metric = float(
-                val_metrics.get(eval_key, val_metrics.get("accuracy", 0.0))
-            )
+            if eval_key in val_metrics:
+                current_metric = read_eval_metric(val_metrics, eval_key)
+            else:
+                # ゼロショットの検証には出ていた指標が、エポックの検証で定義できなかった場合
+                # (正解と予測が単一の段階に揃った Score の QWK など)。学習は止めず、改善とみなさない。
+                current_metric = float("nan")
+                logger.warning(
+                    "エポック %d の検証の結果に指標 %s が無いため、改善とみなしません。",
+                    epoch,
+                    eval_key,
+                )
             logger.info(
                 "エポック %d 完了: Train Loss=%.4f, Val Loss=%.4f, Val Acc=%.4f (%s=%.4f)。",
                 epoch,
@@ -939,7 +1147,7 @@ class SFTTrainer:
                 }
             )
 
-            is_best = current_metric > best_metric_val
+            is_best = is_improvement(current_metric, best_metric_val, eval_direction)
             if is_best:
                 best_metric_val = current_metric
                 best_epoch = epoch
@@ -985,6 +1193,13 @@ class SFTTrainer:
             if best_epoch < len(self.metrics_history)
             else {}
         )
+        # 長さ順のバッチ化が有効なときだけ、最初のエポックの計画を残す。
+        padding_plan_line = (
+            f"- **Padding Ratio (plan, first epoch)**: "
+            f"{self.padding_plan['before']:.1%} -> {self.padding_plan['after']:.1%}\n"
+            if self.padding_plan is not None
+            else ""
+        )
         summary_text = (
             f"# SFT Training Summary\n\n"
             f"- **Run Directory**: `{self.run_dir}`\n"
@@ -992,7 +1207,8 @@ class SFTTrainer:
             f"- **Epochs Trained**: {min(epoch, self.config.num_epochs)}\n"
             f"- **Best Epoch**: {best_epoch}\n"
             f"- **Best {eval_key}**: {best_metric_val:.4f}\n"
-            f"- **Initial Zero-Shot Accuracy**: {initial_val_metrics['accuracy']:.4f}\n\n"
+            f"- **Initial Zero-Shot Accuracy**: {initial_val_metrics['accuracy']:.4f}\n"
+            f"{padding_plan_line}\n"
             f"## Final Validation Metrics (Best Checkpoint)\n\n"
             f"```json\n{json.dumps(best_val_data, indent=2, ensure_ascii=False)}\n```\n"
         )
@@ -1012,5 +1228,6 @@ class SFTTrainer:
             "best_metric": best_metric_val,
             "eval_metric": eval_key,
             "initial_accuracy": initial_val_metrics["accuracy"],
+            "padding_plan": self.padding_plan,
             "metrics_history": self.metrics_history,
         }

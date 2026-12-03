@@ -10,6 +10,7 @@ import json
 import logging
 import platform
 import random
+import shutil
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -340,6 +341,7 @@ class RLCDTrainer:
         train_dataloader: DataLoader[Any],
         val_dataloader: DataLoader[Any] | None = None,
         tokenizer: PreTrainedTokenizerFast | None = None,
+        base_config_path: Path | None = None,
     ) -> None:
         """RLCD トレーナーを初期化する。
 
@@ -350,8 +352,12 @@ class RLCDTrainer:
             train_dataloader (DataLoader[Any]): 学習用データローダー。
             val_dataloader (DataLoader[Any] | None): 検証用データローダー。
             tokenizer (PreTrainedTokenizerFast | None): トークナイザー。
+            base_config_path (Path | None): 元の SFT チェックポイントの `config.json`。
+                指定した場合、各チェックポイントに `config.json` としてコピーする。
+                書き出しがバックボーンと `mlp_hidden_size` を復元するために必要。
         """
         self.config = config
+        self.base_config_path = base_config_path
         set_seed(self.config.seed)
 
         self.accelerator = Accelerator(
@@ -695,6 +701,8 @@ class RLCDTrainer:
     def _save_checkpoint(self, path: Path, epoch: int) -> None:
         """モデル重みとトークナイザーを保存する。
 
+        `base_config_path` が指定されている場合は、その `config.json` も同じ場所へコピーする。
+
         Args:
             path (Path): 保存先ディレクトリパス。
             epoch (int): 現在のエポック番号。
@@ -711,6 +719,9 @@ class RLCDTrainer:
             },
             path / "model.pt",
         )
+
+        if self.base_config_path is not None:
+            shutil.copyfile(self.base_config_path, path / "config.json")
 
         if self.tokenizer is not None:
             save_tokenizer_for_runtime(self.tokenizer, path)

@@ -25,17 +25,22 @@ export interface GatingConfig {
   /** 正規化シャノンエントロピー上限値 (デフォルト: 0.65)。 */
   entropyThreshold?: number;
   /**
-   * ヘルムホルツ自由エネルギー上限値。
+   * 正規化自由エネルギーの上限値。Choice で、サーバーの応答の `gating.energy` がこの値を超えたとき、
+   * OOD とみなしエスカレーションする。`gating.energy` は、候補数 K の分 (T ln K) を補正した値で、
+   * `computeFreeEnergy` の値とは尺度が違う。
    * 指定した場合は、サーバーの `gating.is_ood` に加えて常に適用する(どちらかが OOD を示せば OOD)。
    * 未指定の場合は、サーバーの応答に `gating.is_ood` があればその判定だけを使い、
-   * 無い場合のみ -1.0 で判定する。
+   * 無い場合のみ -1.0 (sokuto-core の既定値) で判定する。配布モデルの較正値は、これと異なりうる。
    */
   energyThreshold?: number;
   /** Score 型における許容正規化分散上限値 (デフォルト: 0.50)。 */
   scoreVarThreshold?: number;
   /** Score 型における双峰性係数限界値 (デフォルト: 0.555)。 */
   bimodalityThreshold?: number;
-  /** 自由エネルギー計算用温度パラメータ。 */
+  /**
+   * 自由エネルギーの温度。SDK の判定では使わず、サーバーにも送らない。
+   * `gating.energy` の温度は、サーバーの設定 (配布モデルの `calibration.json` など) で決まる。
+   */
   energyTemperature?: number;
 }
 
@@ -53,7 +58,10 @@ export interface GatingDecision {
   topMargin?: number;
   /** 正規化シャノンエントロピー。 */
   normalizedEntropy?: number;
-  /** ヘルムホルツ自由エネルギー。 */
+  /**
+   * 正規化自由エネルギー。
+   * `evaluateGating` の `freeEnergy` か、サーバーの応答の `gating.energy` (Choice のみ) の値。Choice の OOD 判定に使う。
+   */
   freeEnergy?: number;
   /** 未知ドメイン (OOD) 検知フラグ。 */
   isOod: boolean;
@@ -154,7 +162,9 @@ export interface StateBatchRequest {
 export interface AnswerGatingDetail {
   route?: DecisionRoute | string;
   confidence?: number;
+  /** 正規化自由エネルギー (候補数 K の分を補正した値)。Choice だけに付く。 */
   energy?: number;
+  /** サーバーは返さない。`energy` が無い場合の代わりとして、SDK が読む。 */
   free_energy?: number;
   margin?: number;
   entropy?: number;
@@ -224,7 +234,12 @@ export interface SokutoResponse {
   answers: Record<string, AnswerItem>;
   usage?: TokenUsage;
   routing?: SystemRoutingSummary;
+  /**
+   * State キャッシュの状態。サーバーの本文には無い。
+   * `SokutoClient` が、応答ヘッダーの `X-Cache-Status` (無ければ `X-Cache`) の値を入れる。どちらも無い場合は `BYPASS`。
+   */
   cache_status?: "HIT" | "MISS" | "BYPASS" | string;
+  /** State のキャッシュキー。`SokutoClient` が応答ヘッダーの `X-State-Hash` の値を入れる。 */
   state_hash?: string;
 }
 
@@ -235,7 +250,10 @@ export interface StateBatchResponse {
   answers: Record<string, AnswerItem>;
   usage: TokenUsage;
   routing?: SystemRoutingSummary;
+  /** State の特徴量キャッシュがヒットしたかどうか。 */
   cache_hit: boolean;
+  /** State のキャッシュキー。応答ヘッダーの `X-State-Hash` がある場合は、`SokutoClient` がその値で上書きする。 */
   state_hash?: string;
+  /** State キャッシュの状態。意味は `SokutoResponse.cache_status` と同じ。 */
   cache_status?: "HIT" | "MISS" | "BYPASS" | string;
 }

@@ -179,7 +179,10 @@ class SokutoClient:
             questions (dict[str, Any]): 質問定義マップ。
             model_name (str | None): モデル名。
             auto_hierarchical (bool | None): 階層探索フラグ。
-            gating (dict[str, Any] | None): ゲーティング設定。
+            gating (dict[str, Any] | None): サーバーのゲーティング設定の部分上書き。そのまま送る。
+                キーはサーバーの名前 (`enabled`、`high_threshold`、`low_threshold`、
+                `top_margin_threshold`、`energy_threshold`、`energy_temperature` など) で、
+                `GatingConfig` の属性名ではない。サーバーは未知のキーを無視する。
             enable_state_offloading (bool): State 本文の省略最適化。
             state_hash (str | None): キャッシュキー。
             include_logits (bool | None): 各回答に、温度適用前の生ロジット (`logits`) を含めるかどうか。
@@ -187,7 +190,9 @@ class SokutoClient:
                 候補の絞り込みを経た回答と、State キャッシュを使う構成の回答には含まれない。
 
         Returns:
-            dict[str, Any]: StateBatchResponse 準拠の辞書。
+            dict[str, Any]: StateBatchResponse 準拠の辞書。応答ヘッダーの値から、
+                `cache_status` (`X-Cache-Status`。無ければ `BYPASS`) と、
+                `state_hash` (`X-State-Hash` がある場合) を加える。
         """
         effective_hash = state_hash or self.last_state_hash
         headers: dict[str, str] = {"Content-Type": "application/json"}
@@ -514,7 +519,10 @@ class AsyncSokutoClient:
             questions (dict[str, Any]): 質問定義マップ。
             model_name (str | None): モデル名。
             auto_hierarchical (bool | None): 階層探索フラグ。
-            gating (dict[str, Any] | None): ゲーティング設定。
+            gating (dict[str, Any] | None): サーバーのゲーティング設定の部分上書き。そのまま送る。
+                キーはサーバーの名前 (`enabled`、`high_threshold`、`low_threshold`、
+                `top_margin_threshold`、`energy_threshold`、`energy_temperature` など) で、
+                `GatingConfig` の属性名ではない。サーバーは未知のキーを無視する。
             enable_state_offloading (bool): State 本文の省略最適化。
             state_hash (str | None): キャッシュキー。
             include_logits (bool | None): 各回答に、温度適用前の生ロジット (`logits`) を含めるかどうか。
@@ -522,7 +530,9 @@ class AsyncSokutoClient:
                 候補の絞り込みを経た回答と、State キャッシュを使う構成の回答には含まれない。
 
         Returns:
-            dict[str, Any]: StateBatchResponse 準拠の辞書。
+            dict[str, Any]: StateBatchResponse 準拠の辞書。応答ヘッダーの値から、
+                `cache_status` (`X-Cache-Status`。無ければ `BYPASS`) と、
+                `state_hash` (`X-State-Hash` がある場合) を加える。
         """
         effective_hash = state_hash or self.last_state_hash
         headers: dict[str, str] = {"Content-Type": "application/json"}

@@ -1,8 +1,9 @@
 """sokuto System 1 / System 2 カスケード統合 SDK パッケージ。
 
-定常トラフィックの 80% 以上をローカルのミリ秒非自己回帰判断エンジン (sokuto / System 1) で即座に完結させ、
-僅差の拮抗や未知ドメイン (OOD) の境界事例のみをフロンティア自己回帰 LLM (System 2) へ
-中立的対比型 Triage プロンプトによりエスカレーションする。
+確信度の高い判定はローカルの非自己回帰判断エンジン (sokuto / System 1) の結果で確定し、
+僅差の拮抗や未知ドメイン (OOD) の疑いがある事例だけを、
+自己回帰 LLM (System 2) へ中立的対比型 Triage プロンプトによりエスカレーションする。
+System 1 で完結する割合は、モデル、閾値、入力の分布によって変わり、測定していない。
 """
 
 from .circuit_breaker import CircuitBreaker, CircuitState

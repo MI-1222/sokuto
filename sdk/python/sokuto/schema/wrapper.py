@@ -1,7 +1,7 @@
 """不確実性メタデータおよび型安全ラッパーモジュール。
 
 sokuto の判定結果に含まれる較正済み確信度、確率分布、
-ヘルムホルツ自由エネルギー、正規化エントロピー等の意思決定メタデータを
+正規化自由エネルギー、正規化エントロピー等の意思決定メタデータを、
 Python の型空間へ安全にバインドするためのコンテナを提供する。
 """
 
@@ -58,10 +58,12 @@ class SokutoMeta(BaseModel):
         probabilities (dict[str, float] | None): 全候補または全段階の確率分布マップ。
             キーは、Choice 型では候補ラベル、Score 型では段階の説明文
             (`label_score_probabilities` を参照)。
-        free_energy (float | None): ヘルムホルツ自由エネルギー (OOD 検知指標)。
+        free_energy (float | None): 正規化自由エネルギー (OOD 検知指標)。
+            サーバーの応答の `gating.energy` で、Choice だけに付く。
         normalized_entropy (float | None): 正規化シャノンエントロピー (0.0 <= H <= 1.0)。
+            サーバーの応答の `gating.entropy` で、Score では正規化分散の指標が入る。
         top_margin (float | None): 上位2候補の確率差 (Top-Margin)。
-        route (str | None): ゲーティング判定ルート ('auto_execute', 'escalate', 等)。
+        route (str | None): ゲーティング判定ルート ('auto_execute', 'confirm_or_escalate', 'fallback')。
         effective_confidence (float): Noul 型等の尖り度を反映した実効確信度。
     """
 
@@ -79,7 +81,7 @@ class SokutoMeta(BaseModel):
     )
     free_energy: float | None = Field(
         default=None,
-        description="ヘルムホルツ自由エネルギー。",
+        description="正規化自由エネルギー。",
     )
     normalized_entropy: float | None = Field(
         default=None,
@@ -186,13 +188,17 @@ class Uncertain[T]:
         return self.meta.effective_confidence >= threshold
 
     def is_ood(self, energy_threshold: float = -1.0) -> bool:
-        """自由エネルギーに基づき OOD (未定義ドメイン) であるかを判定する。
+        """正規化自由エネルギーに基づき OOD (未定義ドメイン) であるかを判定する。
+
+        サーバーの OOD 判定 (`gating.is_ood`) は使わず、`meta.free_energy` を閾値と比べるだけである。
+        サーバーはモデルの較正値の閾値と温度で判定するため、結果が一致しない場合がある。
 
         Args:
-            energy_threshold (float): OOD 判定閾値。
+            energy_threshold (float): OOD 判定閾値。既定の -1.0 は sokuto-core の既定値で、
+                配布モデルの `calibration.json` の `energy_threshold` とは異なりうる。
 
         Returns:
-            bool: 自由エネルギーが閾値を超過していれば True。
+            bool: 自由エネルギーが閾値を超過していれば True。自由エネルギーが無い場合 (Choice 以外など) は False。
         """
         if self.meta.free_energy is None:
             return False

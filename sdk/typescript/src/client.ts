@@ -24,6 +24,12 @@ export class SokutoClient {
    * クライアントを初期化する。
    *
    * @param options 設定オプション。
+   * @param options.baseUrl sokuto サーバーの URL (既定 `http://localhost:3000`)。
+   * @param options.timeoutMs `predict` と `evaluateBatch` のタイムアウト (ミリ秒、既定 50)。
+   *   State 本文の再送も含めた、1 回の呼び出し全体に掛かる。超えると `fetch` を中断し、例外を投げる。
+   *   既定の 50ms は、Tier 2 のサーバー経由の遅延と同じ程度で、超えうる。
+   *   遅延は、Choice 1 問 (K=8) で約 50〜58ms である (`docs/benchmarks/` の実測)。
+   *   質問が増えると遅延も延びるため、使うモデルと入力に合わせて指定する。
    */
   constructor(options?: { baseUrl?: string; timeoutMs?: number }) {
     this.baseUrl = (options?.baseUrl ?? "http://localhost:3000").replace(

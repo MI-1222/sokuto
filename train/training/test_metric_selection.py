@@ -152,11 +152,38 @@ def test_resolve_metric_direction_covers_every_validation_distribution_metric() 
         "score_mae_normalized",
         "score_normalized_rps",
         "score_ece",
+        "score_predictive_std",
+        "score_argmax_expectation_gap",
         "noul_auc",
         "noul_ece",
     }
-    unresolved = [name for name in metrics if _is_unresolved(name)]
+    unresolved = [
+        name
+        for name in metrics
+        if name not in _DIRECTIONLESS_DIAGNOSTICS and _is_unresolved(name)
+    ]
     assert unresolved == [], f"向きが未定義の指標: {unresolved}。"
+
+
+_DIRECTIONLESS_DIAGNOSTICS = frozenset(
+    {"score_predictive_std", "score_argmax_expectation_gap"}
+)
+"""改善の向きを持たない診断値。二峰性の目安であり、小さいほど良いとは限らないため、最良の判定には使わない。"""
+
+
+@pytest.mark.parametrize(
+    "name",
+    sorted(_DIRECTIONLESS_DIAGNOSTICS) + ["score_confident_wrong", "score_samples"],
+)
+def test_resolve_metric_direction_rejects_directionless_diagnostics(name: str) -> None:
+    """向きを持たない診断値と件数が、最良の判定の指標として拒否されることの確認。"""
+    with pytest.raises(ValueError, match="向き"):
+        resolve_metric_direction(name)
+
+
+def test_resolve_metric_direction_treats_confident_wrong_rate_as_minimized() -> None:
+    """確信を持って誤った Score の割合が、小さいほど良い指標として扱われることの確認。"""
+    assert resolve_metric_direction("score_confident_wrong_rate") == "minimize"
 
 
 def _is_unresolved(name: str) -> bool:

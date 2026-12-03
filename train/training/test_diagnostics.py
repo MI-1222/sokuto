@@ -11,6 +11,7 @@ from transformers import ModernBertConfig, ModernBertModel
 from models.decision_head import JevDecisionModel
 from training.diagnostics import (
     TypeDiagnosticsTracker,
+    build_score_row_mask,
     collect_shared_parameters,
     compute_type_grad_norms,
     count_confident_wrong_scores,
@@ -190,6 +191,46 @@ def _confident_wrong_inputs(
         op_mask,
         torch.tensor(is_score, dtype=torch.bool),
     )
+
+
+@pytest.mark.parametrize(
+    ("question_types", "expected"),
+    [
+        (["score", "choice", "noul", "score"], [True, False, False, True]),
+        (["Score", "SCORE", "sCoRe"], [True, True, True]),
+        ([" score", "scores"], [False, False]),
+        (["unknown", None, "other"], [False, False, False]),
+        (None, [False, False, False]),
+        (["score", "score", "choice", "score"], [True, True, False]),
+    ],
+    ids=[
+        "mixed-types",
+        "case-variants",
+        "padded-or-misspelled-names-are-choice",
+        "unknown-and-none-are-choice",
+        "no-question-types",
+        "extra-types-are-ignored",
+    ],
+)
+def test_build_score_row_mask_marks_score_rows(
+    question_types: list[str | None] | None, expected: list[bool]
+) -> None:
+    """質問種別から、Score の行だけが True の bool テンソルになることを確かめる。
+
+    大文字小文字は損失と同じ規則で区別せず、種別が無い行と未知の種別 (前後に空白のある名前を含む) は Choice の扱いになる。
+    種別がバッチより長い場合は、余りを無視する。
+    """
+    mask = build_score_row_mask(question_types, batch_size=len(expected), device="cpu")
+
+    assert mask.dtype == torch.bool
+    assert mask.shape == (len(expected),)
+    assert mask.tolist() == expected
+
+
+def test_build_score_row_mask_rejects_question_types_shorter_than_batch() -> None:
+    """質問種別がバッチより短い場合に、ValueError になることを確かめる。"""
+    with pytest.raises(ValueError, match="質問種別"):
+        build_score_row_mask(["score"], batch_size=2, device="cpu")
 
 
 def test_count_confident_wrong_scores_counts_only_below_threshold() -> None:
@@ -375,6 +416,47 @@ def test_type_diagnostics_tracker_omits_rate_without_score_samples() -> None:
     assert summary["score_confident_wrong"] == 0
     assert summary["score_samples"] == 0
     assert "score_confident_wrong_rate" not in summary
+
+
+def test_type_diagnostics_tracker_confident_wrong_summary_reports_counts() -> None:
+    """確信を持って誤った件数の要約が、損失や勾配ノルムを含まず、件数と割合だけを返すことを確かめる。"""
+    tracker = TypeDiagnosticsTracker()
+    tracker.update_losses(
+        TypeLosses(means={"choice": torch.tensor(2.0)}, counts={"choice": 1})
+    )
+    tracker.update_confident_wrong(torch.tensor(1), torch.tensor(4))
+    tracker.update_confident_wrong(torch.tensor(2), torch.tensor(4))
+
+    summary = tracker.confident_wrong_summary()
+
+    assert summary == {
+        "score_confident_wrong": 3,
+        "score_samples": 8,
+        "score_confident_wrong_rate": pytest.approx(3 / 8, abs=1e-9),
+    }
+
+
+def test_type_diagnostics_tracker_confident_wrong_summary_omits_rate_without_samples() -> (
+    None
+):
+    """Score のサンプルが無ければ、件数を 0 で返し、割合のキーを省くことを確かめる。"""
+    tracker = TypeDiagnosticsTracker()
+
+    assert tracker.confident_wrong_summary() == {
+        "score_confident_wrong": 0,
+        "score_samples": 0,
+    }
+
+
+def test_type_diagnostics_tracker_summary_includes_confident_wrong_summary() -> None:
+    """`summary` が、`confident_wrong_summary` と同じ値を含むことを確かめる (訓練の指標の形を保つ)。"""
+    tracker = TypeDiagnosticsTracker()
+    tracker.update_confident_wrong(torch.tensor(1), torch.tensor(5))
+
+    summary = tracker.summary()
+
+    for name, value in tracker.confident_wrong_summary().items():
+        assert summary[name] == value, name
 
 
 def test_type_diagnostics_tracker_collects_grad_norm_records_in_order() -> None:

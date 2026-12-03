@@ -22,6 +22,8 @@ from eval.metrics import (
     compute_score_metrics,
     compute_selective_metrics,
     load_records,
+    mean_argmax_expectation_gap,
+    mean_predictive_std,
     normalized_rps,
     operating_point,
     quadratic_weighted_kappa,
@@ -138,6 +140,110 @@ def test_normalized_rps_is_one_for_opposite_extreme() -> None:
     """正解と最も離れた段階に確率 1 を置いた予測で、RPS が 1 となることの確認。"""
     probabilities = np.array([[1.0, 0.0, 0.0]])
     assert normalized_rps(probabilities, np.array([2])) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    ("probabilities", "expected_std", "expected_gap"),
+    [
+        ([[1.0, 0.0, 0.0]], 0.0, 0.0),
+        ([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]], 0.0, 0.0),
+        ([[0.1, 0.8, 0.1]], math.sqrt(0.2), 0.0),
+        ([[0.7, 0.2, 0.1]], math.sqrt(0.44), 0.4),
+        ([[0.1, 0.2, 0.7]], math.sqrt(0.44), 0.4),
+        ([[0.5, 0.1, 0.4]], math.sqrt(0.89), 0.9),
+        ([[0.5, 0.0, 0.5]], 1.0, 1.0),
+        ([[0.4, 0.4, 0.2]], math.sqrt(0.56), 0.8),
+        ([[0.5, 0.5]], 0.5, 0.5),
+        (
+            [[0.7, 0.2, 0.1], [0.1, 0.8, 0.1], [0.1, 0.2, 0.7], [0.2, 0.6, 0.2]],
+            (2 * math.sqrt(0.44) + math.sqrt(0.2) + math.sqrt(0.4)) / 4,
+            0.2,
+        ),
+    ],
+    ids=[
+        "point-mass-at-first-stage",
+        "point-mass-at-last-of-ten-stages",
+        "unimodal-center",
+        "skewed-low",
+        "skewed-high",
+        "bimodal-with-small-valley",
+        "bimodal-symmetric-tie",
+        "asymmetric-tie-takes-first-stage",
+        "two-stages-even",
+        "four-sample-mean",
+    ],
+)
+def test_predictive_std_and_argmax_expectation_gap_match_hand_computed_values(
+    probabilities: list[list[float]], expected_std: float, expected_gap: float
+) -> None:
+    """予測分布の標準偏差と、最大確率の段階と期待値の絶対差が、手計算の値になることの確認。
+
+    - 一点に集中した分布は、標準偏差も差も 0。
+    - 二峰の分布 (0.5, 0.1, 0.4) は期待値 0.9 が最大確率の段階 0 から 0.9 離れる。
+      同じ 3 段階の単峰 (0.1, 0.8, 0.1) は、期待値と最大確率の段階が一致して差が 0 になる。
+    - 同率の最大確率は最も小さい段階を採る。(0.4, 0.4, 0.2) の期待値は 0.8 で、
+      段階 0 を採れば差は 0.8 になる (同率の最後の段階 1 を採ると 0.2 になる)。
+    - 複数サンプルは、サンプルごとの値の平均 (標準偏差を先に取ってから平均する)。
+    """
+    array = np.array(probabilities)
+
+    assert mean_predictive_std(array) == pytest.approx(expected_std, abs=1e-9)
+    assert mean_argmax_expectation_gap(array) == pytest.approx(expected_gap, abs=1e-9)
+
+
+def test_predictive_std_averages_per_sample_deviations_not_pooled_variance() -> None:
+    """標準偏差は、分散を平均してから開平せず、サンプルごとの標準偏差を平均することの確認。
+
+    分散 0 と 1 の 2 件なら、平均は (0 + 1) / 2 = 0.5 であり、開平後の平均 sqrt(0.5) ではない。
+    """
+    probabilities = np.array([[1.0, 0.0, 0.0], [0.5, 0.0, 0.5]])
+
+    assert mean_predictive_std(probabilities) == pytest.approx(0.5, abs=1e-12)
+
+
+def test_predictive_std_clamps_slightly_negative_variance_to_zero() -> None:
+    """丸め誤差で分散が僅かに負になる鋭い分布でも、NaN にならず 0 以上の値を返すことの確認。
+
+    50 段階の段階 21 に確率 0.99999999999996 を置き、残りを段階 22 に置いた分布は、
+    `E[k^2] - E[k]^2` が約 -1.1e-13 になる (float64 で確認した入力)。
+    """
+    sharp = np.zeros((1, 50))
+    sharp[0, 21] = 0.99999999999996
+    sharp[0, 22] = 1.0 - sharp[0, 21]
+    expectation = sharp[0] @ np.arange(50.0)
+    assert sharp[0] @ np.arange(50.0) ** 2 - expectation**2 < 0.0
+
+    result = mean_predictive_std(sharp)
+
+    assert result >= 0.0
+    assert result == pytest.approx(0.0, abs=1e-5)
+
+
+@pytest.mark.parametrize(
+    "function",
+    [mean_predictive_std, mean_argmax_expectation_gap],
+    ids=["predictive-std", "argmax-expectation-gap"],
+)
+def test_predictive_std_and_gap_reject_empty_samples(function: Any) -> None:
+    """サンプルが 0 件のとき、NaN を返さず ValueError にすることの確認。"""
+    with pytest.raises(ValueError, match="サンプル"):
+        function(np.zeros((0, 3)))
+
+
+def test_compute_score_metrics_uses_shared_predictive_std_and_gap() -> None:
+    """`compute_score_metrics` の 2 つの診断値が、共有の関数と一致することの確認。"""
+    rows = [[0.5, 0.1, 0.4], [0.1, 0.8, 0.1], [0.2, 0.2, 0.6]]
+    records = [
+        score_record(f"s{index}", row, index % 3) for index, row in enumerate(rows)
+    ]
+
+    metrics = compute_score_metrics(records)
+
+    array = np.array(rows)
+    assert metrics.mean_predictive_std == pytest.approx(mean_predictive_std(array))
+    assert metrics.mean_argmax_expectation_gap == pytest.approx(
+        mean_argmax_expectation_gap(array)
+    )
 
 
 def test_roc_auc_counts_pairwise_orderings() -> None:

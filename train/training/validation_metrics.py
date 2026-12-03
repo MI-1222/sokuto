@@ -9,6 +9,9 @@
     - Score: 最大確率の段階の QWK (`score_qwk`)、期待値の絶対誤差を K - 1 で割った平均
       (`score_mae_normalized`)、正規化 RPS (`score_normalized_rps`)、
       段階ごとの二値 Adaptive ECE の平均 (`score_ece`)。
+      二峰性の診断値として、予測分布の標準偏差の平均 (`score_predictive_std`) と、
+      最大確率の段階と期待値の絶対差の平均 (`score_argmax_expectation_gap`) も出す。
+      この 2 つは段階の幅の単位で、小さいほど良いとは限らないため、最良の判定には使わない。
     - Noul: 真である確率の ROC AUC (`noul_auc`) と Adaptive ECE (`noul_ece`)。
 
 確率は、有効候補だけの softmax である。Noul の真は、先頭の候補 (ラベル 0) とする。
@@ -27,6 +30,8 @@ from torch import Tensor
 from eval.metrics import (
     adaptive_bin_count,
     adaptive_ece,
+    mean_argmax_expectation_gap,
+    mean_predictive_std,
     normalized_rps,
     quadratic_weighted_kappa,
     roc_auc,
@@ -197,7 +202,8 @@ class ValidationSampleCollector:
 
         Returns:
             dict[str, float]: `choice_ece`、`score_qwk`、`score_mae_normalized`、
-                `score_normalized_rps`、`score_ece`、`noul_auc`、`noul_ece` のうち計算できたもの。
+                `score_normalized_rps`、`score_ece`、`score_predictive_std`、
+                `score_argmax_expectation_gap`、`noul_auc`、`noul_ece` のうち計算できたもの。
         """
         metrics: dict[str, float] = {}
         if self._chunks[CHOICE_TYPE_KEY]:
@@ -225,6 +231,8 @@ class ValidationSampleCollector:
         mae_values: list[float] = []
         rps_values: list[float] = []
         ece_values: list[float] = []
+        std_values: list[float] = []
+        gap_values: list[float] = []
         for num_stages in np.unique(chunk.counts):
             rows = chunk.counts == num_stages
             probabilities = chunk.probabilities[rows][:, :num_stages]
@@ -239,6 +247,8 @@ class ValidationSampleCollector:
                 float(np.abs(expectations - labels).mean()) / (num_stages - 1)
             )
             rps_values.append(normalized_rps(probabilities, labels))
+            std_values.append(mean_predictive_std(probabilities))
+            gap_values.append(mean_argmax_expectation_gap(probabilities))
             ece_values.append(
                 float(
                     np.mean(
@@ -262,6 +272,8 @@ class ValidationSampleCollector:
             "score_mae_normalized": _weighted_mean(mae_values, sizes),
             "score_normalized_rps": _weighted_mean(rps_values, sizes),
             "score_ece": _weighted_mean(ece_values, sizes),
+            "score_predictive_std": _weighted_mean(std_values, sizes),
+            "score_argmax_expectation_gap": _weighted_mean(gap_values, sizes),
         }
         if qwk_values:
             metrics["score_qwk"] = _weighted_mean(qwk_values, qwk_sizes)

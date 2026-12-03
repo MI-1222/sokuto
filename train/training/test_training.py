@@ -1620,7 +1620,153 @@ def test_sft_trainer_evaluate_reports_type_losses(tmp_path: Path) -> None:
     for key in ("choice", "score", "noul"):
         assert metrics[f"loss_{key}"] > 0.0, key
     assert "type_grad_norms" not in metrics
-    assert "score_confident_wrong" not in metrics
+
+
+def test_sft_trainer_evaluate_reports_confident_wrong_scores(tmp_path: Path) -> None:
+    """検証の指標に、確信を持って誤った Score の件数と割合が、訓練と同じ名前で入ることを確かめる。
+
+    閾値 1.0 は確率が 1 未満の Score を全て数え、1e-9 は 1 件も数えない。
+    Score が 4 件のバッチを、Choice と Noul に挟んで与え、Score の件数だけが数えられることも確かめる。
+    """
+    batch = _mixed_type_train_batch(["choice", "score", "noul", "score"] * 2, seed=5)
+
+    all_wrong, model, _ = _build_diagnostics_trainer(
+        tmp_path / "all", type_grad_norm_interval=0, confident_wrong_threshold=1.0
+    )
+    metrics = all_wrong.evaluate(model, cast(DataLoader[dict[str, Any]], [batch]))
+    assert metrics["score_samples"] == 4
+    assert metrics["score_confident_wrong"] == 4
+    assert metrics["score_confident_wrong_rate"] == pytest.approx(1.0)
+
+    none_wrong, model, _ = _build_diagnostics_trainer(
+        tmp_path / "none", type_grad_norm_interval=0, confident_wrong_threshold=1e-9
+    )
+    metrics = none_wrong.evaluate(model, cast(DataLoader[dict[str, Any]], [batch]))
+    assert metrics["score_samples"] == 4
+    assert metrics["score_confident_wrong"] == 0
+    assert metrics["score_confident_wrong_rate"] == pytest.approx(0.0)
+
+
+def test_sft_trainer_evaluate_counts_confident_wrong_scores_between_extreme_thresholds(
+    tmp_path: Path,
+) -> None:
+    """閾値が Score ごとの正解の段階の確率の中間にあるとき、閾値未満の Score だけを数えることを確かめる。
+
+    モデルの出力から、Score 4 件の正解の段階の確率を求め、小さい方から 2 番目と 3 番目の中間を閾値にする。
+    数えるのは、閾値未満の下位 2 件だけである。
+    """
+    batch = _mixed_type_train_batch(["choice", "score", "noul", "score"] * 2, seed=5)
+    trainer, model, _ = _build_diagnostics_trainer(
+        tmp_path, type_grad_norm_interval=0, confident_wrong_threshold=0.5
+    )
+    model.eval()
+    with torch.no_grad():
+        logits = model(
+            input_ids=batch["input_ids"],
+            attention_mask=batch["attention_mask"],
+            op_indices=batch["op_indices"],
+            op_mask=batch["op_mask"],
+            question_type=batch["question_types"],
+        )
+    probabilities = torch.softmax(logits, dim=-1)
+    score_rows = [
+        i for i, kind in enumerate(batch["question_types"]) if kind == "score"
+    ]
+    true_probabilities = sorted(
+        float(probabilities[i, batch["labels"][i]]) for i in score_rows
+    )
+    assert len(true_probabilities) == 4
+    assert true_probabilities[2] - true_probabilities[1] > 1e-4
+    trainer.config.confident_wrong_threshold = (
+        true_probabilities[1] + true_probabilities[2]
+    ) / 2
+
+    metrics = trainer.evaluate(model, cast(DataLoader[dict[str, Any]], [batch]))
+
+    assert metrics["score_samples"] == 4
+    assert metrics["score_confident_wrong"] == 2
+    assert metrics["score_confident_wrong_rate"] == pytest.approx(0.5)
+
+
+def test_sft_trainer_evaluate_reports_confident_wrong_scores_with_plain_loss(
+    tmp_path: Path,
+) -> None:
+    """損失が `JevMultiTaskLoss` でなくても、確信を持って誤った Score の件数を出すことを確かめる。
+
+    件数はロジットだけから数えるため、型ごとの損失 (`loss_<型>`) が無くても出る。
+    """
+
+    class _PlainLoss(nn.Module):
+        """ロジットの総和に比例する、型を見ないスカラー損失。"""
+
+        def forward(
+            self, logits: torch.Tensor, labels: torch.Tensor, op_mask: torch.Tensor
+        ) -> torch.Tensor:
+            return logits.sum() * 0.0 + 1.0
+
+    trainer, model, _ = _build_diagnostics_trainer(
+        tmp_path, type_grad_norm_interval=0, confident_wrong_threshold=1.0
+    )
+    trainer.loss_fn = _PlainLoss()
+    batch = _mixed_type_train_batch(["choice", "score", "noul", "score"], seed=5)
+
+    metrics = trainer.evaluate(model, cast(DataLoader[dict[str, Any]], [batch]))
+
+    assert "loss_score" not in metrics
+    assert metrics["score_samples"] == 2
+    assert metrics["score_confident_wrong"] == 2
+
+
+def test_sft_trainer_evaluate_accumulates_confident_wrong_over_batches_and_resets(
+    tmp_path: Path,
+) -> None:
+    """確信を持って誤った件数が、検証のバッチをまたいで累積し、検証ごとに 0 から数え直すことを確かめる。"""
+    trainer, model, _ = _build_diagnostics_trainer(
+        tmp_path, type_grad_norm_interval=0, confident_wrong_threshold=1.0
+    )
+    batches = [
+        _mixed_type_train_batch(["score", "choice", "score"], seed=1),
+        _mixed_type_train_batch(["noul", "score"], seed=2),
+    ]
+    loader = cast(DataLoader[dict[str, Any]], batches)
+
+    first = trainer.evaluate(model, loader)
+    second = trainer.evaluate(model, loader)
+
+    assert first["score_samples"] == second["score_samples"] == 3
+    assert first["score_confident_wrong"] == second["score_confident_wrong"] == 3
+
+
+def test_sft_trainer_evaluate_reports_zero_confident_wrong_without_score_samples(
+    tmp_path: Path,
+) -> None:
+    """Score が無い検証では、件数を 0 で出し、割合と Score の診断値を出さないことを確かめる。"""
+    trainer, model, _ = _build_diagnostics_trainer(tmp_path, type_grad_norm_interval=0)
+    batch = _mixed_type_train_batch(["choice", "noul", "choice"], seed=3)
+
+    metrics = trainer.evaluate(model, cast(DataLoader[dict[str, Any]], [batch]))
+
+    assert metrics["score_samples"] == 0
+    assert metrics["score_confident_wrong"] == 0
+    assert "score_confident_wrong_rate" not in metrics
+    assert "score_predictive_std" not in metrics
+    assert "score_argmax_expectation_gap" not in metrics
+
+
+def test_sft_trainer_evaluate_reports_score_bimodality_diagnostics(
+    tmp_path: Path,
+) -> None:
+    """検証の指標に、Score の予測標準偏差と、最大確率の段階と期待値の乖離が入ることを確かめる。
+
+    3 段階の Score なので、標準偏差は 1 以下、乖離は 2 以下の範囲に収まる。
+    """
+    trainer, model, _ = _build_diagnostics_trainer(tmp_path, type_grad_norm_interval=0)
+    batch = _mixed_type_train_batch(["choice", "score", "noul"] * 4, seed=7)
+
+    metrics = trainer.evaluate(model, cast(DataLoader[dict[str, Any]], [batch]))
+
+    assert 0.0 <= metrics["score_predictive_std"] <= 1.0
+    assert 0.0 <= metrics["score_argmax_expectation_gap"] <= 2.0
 
 
 # ---------------------------------------------------------------------------

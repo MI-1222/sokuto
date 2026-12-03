@@ -42,12 +42,13 @@ from models.long_context import apply_yarn_to_modernbert
 from training.config import SFTConfig
 from training.diagnostics import (
     TypeDiagnosticsTracker,
+    build_score_row_mask,
     collect_shared_parameters,
     compute_type_grad_norms,
     count_confident_wrong_scores,
     validate_type_diagnostics_settings,
 )
-from training.loss import SCORE_TYPE_KEY, JevMultiTaskLoss, resolve_question_type_key
+from training.loss import JevMultiTaskLoss
 from training.metric_selection import (
     initial_best_value,
     is_improvement,
@@ -592,19 +593,7 @@ class SFTTrainer:
                         logits=logits,
                         labels=labels,
                         op_mask=op_mask,
-                        is_score=torch.tensor(
-                            [
-                                resolve_question_type_key(question_type)
-                                == SCORE_TYPE_KEY
-                                for question_type in (
-                                    q_types
-                                    if q_types is not None
-                                    else [None] * logits.size(0)
-                                )
-                            ],
-                            dtype=torch.bool,
-                            device=device,
-                        ),
+                        is_score=build_score_row_mask(q_types, logits.size(0), device),
                         threshold=self.config.confident_wrong_threshold,
                     )
                     self.type_diagnostics.update_confident_wrong(
@@ -755,9 +744,23 @@ class SFTTrainer:
                     op_mask=op_mask,
                     question_types=batch["question_types"],
                 )
+                # 確信を持って誤った Score の件数は、損失の種類によらず、ロジットから数える。
+                confident_wrong, score_samples = count_confident_wrong_scores(
+                    logits=logits,
+                    labels=labels,
+                    op_mask=op_mask,
+                    is_score=build_score_row_mask(
+                        batch["question_types"], logits.size(0), device
+                    ),
+                    threshold=self.config.confident_wrong_threshold,
+                )
+                eval_type_diagnostics.update_confident_wrong(
+                    confident_wrong, score_samples
+                )
 
         metrics = self.metrics_tracker.compute()
         metrics.update(eval_type_diagnostics.type_loss_summary())
+        metrics.update(eval_type_diagnostics.confident_wrong_summary())
         metrics.update(distribution_collector.compute())
 
         # 位置バイアス検証の実行 (Choice 型の順序不変性評価)

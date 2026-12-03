@@ -4,6 +4,7 @@
 不正な入力の拒否、ホストへの転送回数を確かめる。
 """
 
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -179,6 +180,41 @@ def test_score_metrics_match_hand_computed_values() -> None:
     assert metrics["score_ece"] == pytest.approx(0.15, abs=ABS_TOLERANCE)
 
 
+def test_score_diagnostics_match_hand_computed_values() -> None:
+    """3 段階の Score 4 件で、予測の標準偏差と、最大確率の段階と期待値の乖離が手計算の値になることの確認。
+
+    - 標準偏差 (段階の幅): 行ごとに sqrt(0.44)、sqrt(0.2)、sqrt(0.44)、sqrt(0.4) の平均。
+    - 乖離: 期待値 [0.4, 1.0, 1.6, 1.0] と最大確率の段階 [0, 1, 2, 1] の絶対差 [0.4, 0, 0.4, 0] の平均 0.2。
+    """
+    metrics = collect(make_batch(SCORE_ROWS, SCORE_LABELS, ["score"] * 4))
+
+    expected_std = (2 * math.sqrt(0.44) + math.sqrt(0.2) + math.sqrt(0.4)) / 4
+    assert metrics["score_predictive_std"] == pytest.approx(
+        expected_std, abs=ABS_TOLERANCE
+    )
+    assert metrics["score_argmax_expectation_gap"] == pytest.approx(
+        0.2, abs=ABS_TOLERANCE
+    )
+
+
+def test_score_diagnostics_separate_bimodal_from_unimodal_distributions() -> None:
+    """期待値が同じでも、二峰の分布の乖離が大きく、単峰の分布の乖離が 0 になることの確認。
+
+    二峰 (0.5, 0.1, 0.4) の期待値は 0.9 で、最大確率の段階 0 から 0.9 離れる。
+    単峰 (0.1, 0.8, 0.1) の期待値は 1.0 で、最大確率の段階 1 と一致する。
+    """
+    bimodal = collect(make_batch([[0.5, 0.1, 0.4]] * 3, [0, 2, 1], ["score"] * 3))
+    unimodal = collect(make_batch([[0.1, 0.8, 0.1]] * 3, [0, 2, 1], ["score"] * 3))
+
+    assert bimodal["score_argmax_expectation_gap"] == pytest.approx(
+        0.9, abs=ABS_TOLERANCE
+    )
+    assert unimodal["score_argmax_expectation_gap"] == pytest.approx(
+        0.0, abs=ABS_TOLERANCE
+    )
+    assert bimodal["score_predictive_std"] > unimodal["score_predictive_std"]
+
+
 def test_noul_metrics_match_hand_computed_values() -> None:
     """5 件の Noul で、AUC と ECE が手計算の値になることの確認。
 
@@ -278,6 +314,26 @@ def test_score_metrics_match_evaluation_harness(count: int) -> None:
 
 
 @pytest.mark.parametrize("count", [30, 130], ids=["bins-1", "bins-6"])
+def test_score_diagnostics_match_evaluation_harness(count: int) -> None:
+    """5 段階の Score で、予測の標準偏差と乖離が評価ハーネスと一致することの確認。"""
+    rng = np.random.default_rng(70 + count)
+    rows = random_rows(rng, count, 5, sharpness=0.5)
+    labels = rng.integers(0, 5, size=count).tolist()
+
+    metrics = collect(make_batch(rows, labels, ["score"] * count))
+
+    expected = compute_score_metrics(
+        score_records(rows, labels), num_bins=adaptive_bin_count(count)
+    )
+    assert metrics["score_predictive_std"] == pytest.approx(
+        expected.mean_predictive_std, abs=PARITY_TOLERANCE
+    )
+    assert metrics["score_argmax_expectation_gap"] == pytest.approx(
+        expected.mean_argmax_expectation_gap, abs=PARITY_TOLERANCE
+    )
+
+
+@pytest.mark.parametrize("count", [30, 130], ids=["bins-1", "bins-6"])
 def test_noul_metrics_match_evaluation_harness(count: int) -> None:
     """Noul の AUC と ECE が、評価ハーネスと一致することの確認。"""
     rng = np.random.default_rng(30 + count)
@@ -336,6 +392,39 @@ def test_score_metrics_are_count_weighted_means_over_stage_counts() -> None:
     )
     assert metrics["score_ece"] == pytest.approx(
         (40 * five.mean_stage_ece + 20 * three.mean_stage_ece) / 60,
+        abs=PARITY_TOLERANCE,
+    )
+
+
+def test_score_diagnostics_are_count_weighted_means_over_stage_counts() -> None:
+    """段階数の異なる Score の診断値が、段階数ごとの値の、件数で重みを付けた平均になることの確認。
+
+    値は段階の幅の単位のまま平均する (K - 1 で割らない)。
+    5 段階の 40 件と、3 段階の 20 件を、同じバッチで交互に並べる。
+    """
+    rng = np.random.default_rng(81)
+    rows_five = random_rows(rng, 40, 5, sharpness=0.5)
+    labels_five = rng.integers(0, 5, size=40).tolist()
+    rows_three = random_rows(rng, 20, 3, sharpness=0.5)
+    labels_three = rng.integers(0, 3, size=20).tolist()
+    batch = make_batch(
+        rows_five[:20] + rows_three + rows_five[20:],
+        labels_five[:20] + labels_three + labels_five[20:],
+        ["score"] * 60,
+        width=5,
+    )
+
+    metrics = collect(batch)
+
+    five = compute_score_metrics(score_records(rows_five, labels_five))
+    three = compute_score_metrics(score_records(rows_three, labels_three))
+    assert metrics["score_predictive_std"] == pytest.approx(
+        (40 * five.mean_predictive_std + 20 * three.mean_predictive_std) / 60,
+        abs=PARITY_TOLERANCE,
+    )
+    assert metrics["score_argmax_expectation_gap"] == pytest.approx(
+        (40 * five.mean_argmax_expectation_gap + 20 * three.mean_argmax_expectation_gap)
+        / 60,
         abs=PARITY_TOLERANCE,
     )
 
@@ -461,6 +550,33 @@ def test_collect_skips_rows_without_valid_candidates_and_single_stage_scores() -
     assert "choice_ece" not in metrics
     assert metrics["score_qwk"] == pytest.approx(0.8, abs=ABS_TOLERANCE)
     assert metrics["score_mae_normalized"] == pytest.approx(0.225, abs=ABS_TOLERANCE)
+
+
+def test_score_diagnostics_exclude_single_stage_rows() -> None:
+    """1 段階の Score の行 (標準偏差も乖離も 0) が、診断値の平均を薄めないことの確認。"""
+    rows = [*SCORE_ROWS, [1.0], [1.0]]
+    labels = [*SCORE_LABELS, 0, 0]
+
+    with_single = collect(make_batch(rows, labels, ["score"] * 6, width=3))
+    without = collect(make_batch(SCORE_ROWS, SCORE_LABELS, ["score"] * 4))
+
+    assert with_single["score_predictive_std"] == pytest.approx(
+        without["score_predictive_std"], abs=ABS_TOLERANCE
+    )
+    assert with_single["score_argmax_expectation_gap"] == pytest.approx(
+        0.2, abs=ABS_TOLERANCE
+    )
+
+
+def test_collect_does_not_report_score_diagnostics_for_other_types() -> None:
+    """Choice と Noul だけのバッチでは、Score の診断値を出さないことの確認。"""
+    metrics = collect(
+        make_batch([[0.6, 0.3, 0.1]], [0], ["choice"]),
+        make_batch([[0.7, 0.3]], [0], ["noul"]),
+    )
+
+    assert "score_predictive_std" not in metrics
+    assert "score_argmax_expectation_gap" not in metrics
 
 
 def test_collect_accepts_bfloat16_logits_and_computes_in_float32() -> None:

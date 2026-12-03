@@ -10,7 +10,12 @@ from typing import Any
 import torch
 from torch import Tensor, nn
 
-from training.loss import DEFAULT_MASK_VALUE, TypeLosses
+from training.loss import (
+    DEFAULT_MASK_VALUE,
+    SCORE_TYPE_KEY,
+    TypeLosses,
+    resolve_question_type_key,
+)
 
 DEFAULT_CONFIDENT_WRONG_THRESHOLD = 0.05
 """確信を持って誤ったとみなす、正解の段階の確率の閾値の既定値。"""
@@ -122,6 +127,45 @@ def compute_type_grad_norms(
     return {name: result[name] for name in type_losses}
 
 
+def build_score_row_mask(
+    question_types: Sequence[str | None] | None,
+    batch_size: int,
+    device: torch.device | str,
+) -> Tensor:
+    """質問種別から、Score の行を示す真偽のテンソルを作る。
+
+    質問種別は `resolve_question_type_key` で正規化する。
+    `None` (種別が無い) と未知の値は Choice として扱うため、Score の行にならない。
+
+    Args:
+        question_types (Sequence[str | None] | None): サンプルごとの質問種別。`None` なら全行が Choice。
+            バッチ以上の長さの場合、余りは無視する。
+        batch_size (int): バッチの大きさ。
+        device (torch.device | str): 返すテンソルの置き場所。
+
+    Returns:
+        Tensor: Score の行が True の bool テンソル `[batch_size]`。
+
+    Raises:
+        ValueError: `question_types` がバッチより短い場合。
+    """
+    if question_types is None:
+        return torch.zeros(batch_size, dtype=torch.bool, device=device)
+    if len(question_types) < batch_size:
+        raise ValueError(
+            "質問種別の数がバッチの大きさより少なくなっています: "
+            f"{len(question_types)} 件と {batch_size} 件。"
+        )
+    return torch.tensor(
+        [
+            resolve_question_type_key(question_type) == SCORE_TYPE_KEY
+            for question_type in question_types[:batch_size]
+        ],
+        dtype=torch.bool,
+        device=device,
+    )
+
+
 def count_confident_wrong_scores(
     logits: Tensor,
     labels: Tensor,
@@ -220,6 +264,29 @@ class TypeDiagnosticsTracker:
             for key, total in self._loss_sums.items()
         }
 
+    def confident_wrong_summary(self) -> dict[str, int | float]:
+        """確信を持って誤った Score の件数と割合だけを返す。
+
+        Returns:
+            dict[str, int | float]:`score_confident_wrong`、`score_samples` (どちらも更新が無ければ 0)、
+                `score_confident_wrong_rate` (Score のサンプルがある場合のみ)。
+        """
+        wrong = (
+            int(self._confident_wrong.item())
+            if self._confident_wrong is not None
+            else 0
+        )
+        samples = (
+            int(self._score_samples.item()) if self._score_samples is not None else 0
+        )
+        result: dict[str, int | float] = {
+            "score_confident_wrong": wrong,
+            "score_samples": samples,
+        }
+        if samples > 0:
+            result["score_confident_wrong_rate"] = wrong / samples
+        return result
+
     def summary(self) -> dict[str, Any]:
         """エポックの集計結果を指標の辞書にして返す。
 
@@ -230,18 +297,6 @@ class TypeDiagnosticsTracker:
                 `type_grad_norms` (測定結果の一覧、無ければ空の一覧)。
         """
         result: dict[str, Any] = dict(self.type_loss_summary())
-
-        wrong = (
-            int(self._confident_wrong.item())
-            if self._confident_wrong is not None
-            else 0
-        )
-        samples = (
-            int(self._score_samples.item()) if self._score_samples is not None else 0
-        )
-        result["score_confident_wrong"] = wrong
-        result["score_samples"] = samples
-        if samples > 0:
-            result["score_confident_wrong_rate"] = wrong / samples
+        result.update(self.confident_wrong_summary())
         result["type_grad_norms"] = list(self._grad_norm_records)
         return result

@@ -41,6 +41,7 @@ _MINIMIZED_METRICS = frozenset(
         "score_mae_normalized",
         "score_normalized_rps",
         "score_ece",
+        "score_confident_wrong_rate",
         "choice_ece",
         "noul_ece",
     }
@@ -53,6 +54,8 @@ def resolve_metric_direction(name: str) -> MetricDirection:
 
     `MetricsTracker` と `ValidationSampleCollector` が検証の結果に出す、
     正解率、複合指標、損失、Score の誤差、各型の ECE などの名前を扱う。
+    件数と、小さいほど良いとは限らない診断値 (`score_predictive_std`、
+    `score_argmax_expectation_gap`) は向きを持たないため、`ValueError` にする。
 
     Args:
         name (str): 検証の指標名 (`accuracy`、`composite_metric`、`loss`、`score_mae` など)。

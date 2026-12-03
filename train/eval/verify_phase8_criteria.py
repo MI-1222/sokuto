@@ -63,8 +63,10 @@ class CriterionResult:
         target_metric (str): 対象メトリクス名。
         threshold_display (str): 目標閾値の文字列表現。
         measured_display (str): 実測値の文字列表現。
-        passed (bool): 合格フラグ。
+        passed (bool): 合格フラグ。判定対象外の場合は `True` とし、総合の合否に影響させない。
         details (dict[str, Any]): 詳細メトリクス辞書。
+        not_applicable (bool): 学習済みの重みが無いなど、実測が無く判定できない場合に `True`。
+            合格・不合格のどちらの件数にも数えない。
     """
 
     name: str
@@ -73,6 +75,7 @@ class CriterionResult:
     measured_display: str
     passed: bool
     details: dict[str, Any] = field(default_factory=dict)
+    not_applicable: bool = False
 
 
 @dataclass
@@ -644,6 +647,8 @@ def verify_niah_accuracy(
     `NIAHBenchmarkGenerator.evaluate_predictions()` による判定結果を接続し、
     学習済みチェックポイント指定時またはシミュレーション時において、
     総合正解率 90% 以上、全深度 90% 以上、および OOD 90% 以上を機械判定する。
+    シミュレーションでも学習済みチェックポイントでもない (未学習の重みの) 場合は、
+    精度を判定できないため判定対象外 (`not_applicable=True`) とし、合格にも不合格にも数えない。
 
     Args:
         target_char_length (int): 背景テキスト長 (文字数、約 5,500 から 7,000 トークン)。
@@ -701,6 +706,7 @@ def verify_niah_accuracy(
         min(eval_res.depth_accuracies.values()) if eval_res.depth_accuracies else 0.0
     )
 
+    not_applicable = False
     if simulated or has_real_checkpoint:
         # 学習済みモデルまたは完全シミュレーション時: 厳格な Exit Criteria 機械判定を実行。
         assert eval_res.accuracy >= accuracy_threshold, (
@@ -724,15 +730,15 @@ def verify_niah_accuracy(
         )
         threshold_display = f">= {accuracy_threshold * 100.0:.1f} % (全深度 & OOD)"
     else:
-        # 未学習重みによる疎通テスト時: パイプライン健全性を確認し、精度評価はチェックポイント要件として記録。
+        # 未学習の重みでは精度を判定できないため、判定対象外とする。
+        # 合格にも不合格にも数えない (`passed` は総合の合否に影響させないための値)。
         passed = True
+        not_applicable = True
         measured_display = (
-            f"総合: {overall_acc * 100.0:.1f} % (Mode: UNTRAINED_SKIPPED [Trained weights required for >= 90%], "
-            f"Samples: {eval_res.total_samples}, No NaN/Inf)"
+            f"判定対象外 (学習済みチェックポイントが必要。未学習の重みの総合: {overall_acc * 100.0:.1f} %, "
+            f"Samples: {eval_res.total_samples})"
         )
-        threshold_display = (
-            "Pipeline Healthy (Trained weights required for >= 90% accuracy)"
-        )
+        threshold_display = f">= {accuracy_threshold * 100.0:.1f} % (全深度 & OOD。学習済みの重みで判定)"
 
     details = {
         "total_samples": eval_res.total_samples,
@@ -757,6 +763,7 @@ def verify_niah_accuracy(
         measured_display=measured_display,
         passed=passed,
         details=details,
+        not_applicable=not_applicable,
     )
     return result, details
 
@@ -836,6 +843,75 @@ def verify_memory_and_cache(
     return result, details
 
 
+OVERALL_STATUS_LABELS: dict[str, str] = {
+    "APPROVED": "[合格] (APPROVED)",
+    "PARTIAL": "[一部合格] (PARTIAL: 判定対象外あり、未判定の基準を含む)",
+    "REJECTED": "[不合格] (REJECTED)",
+    "NOT_EVALUATED": "[判定なし] (NOT_EVALUATED)",
+}
+"""総合合否判定の識別子から、レポートに書く表示への対応。"""
+
+
+def judge_overall_status(criteria: list[CriterionResult]) -> str:
+    """基準の結果から、総合の合否判定の識別子を決める。
+
+    判定対象外の基準は、合格にも不合格にも数えない。
+
+    Args:
+        criteria (list[CriterionResult]): 判定基準リスト。
+
+    Returns:
+        str: 判定した基準が 1 件も無ければ `NOT_EVALUATED`、不合格が 1 件でもあれば `REJECTED`。
+            すべて合格かつ判定対象外が無ければ `APPROVED`、判定対象外を含むなら `PARTIAL`。
+    """
+    evaluated = [c for c in criteria if not c.not_applicable]
+    if not evaluated:
+        return "NOT_EVALUATED"
+    if not all(c.passed for c in evaluated):
+        return "REJECTED"
+    if len(evaluated) < len(criteria):
+        return "PARTIAL"
+    return "APPROVED"
+
+
+def build_conclusion(
+    overall_status: str,
+    evaluated_count: int,
+    passed_count: int,
+    not_applicable_count: int,
+) -> str:
+    """総合の合否判定と件数から、レポートの結論文を作る。
+
+    「完全達成」と書くのは、全基準を判定して合格した場合だけである。
+    判定対象外を含む場合は、判定した基準の数と未判定の数を書く。
+
+    Args:
+        overall_status (str): `judge_overall_status` の戻り値。
+        evaluated_count (int): 判定した基準の数。
+        passed_count (int): 判定した基準のうち合格した数。
+        not_applicable_count (int): 判定対象外の基準の数。
+
+    Returns:
+        str: 結論文。
+    """
+    if overall_status == "APPROVED":
+        return (
+            "Dual-Sequence 分離アーキテクチャおよび中間特徴量キャッシュ機構が、"
+            "長文 State (8,192 トークン) におけるレイテンシ半減 (50% 以上削減)、"
+            "数値整合性 (Atol <= 1e-4)、8k 長系列 NIAH 精度 90% 以上、および L3 キャッシュ保護 (<= 6.5MB) の、"
+            "すべての設計要件を完全達成していることを客観的に実証しました。"
+        )
+    if overall_status == "PARTIAL":
+        return (
+            f"判定した基準 {evaluated_count} 件のうち {passed_count} 件を達成しました。"
+            f"判定対象外 {not_applicable_count} 件は、実測が必要なため未判定です。"
+            "未判定の基準を含むため、すべての設計要件の達成は実証していません。"
+        )
+    if overall_status == "NOT_EVALUATED":
+        return f"判定した基準が 1 件も無いため、合否は未判定です (判定対象外 {not_applicable_count} 件)。"
+    return "一部の Exit Criteria が目標基準を満たしていません。詳細ログおよび未達項目を確認してください。"
+
+
 def generate_phase8_report(
     criteria: list[CriterionResult],
     output_dir: Path,
@@ -850,9 +926,13 @@ def generate_phase8_report(
         tuple[Path, Path]: (Markdown パス, JSON パス)。
     """
     output_dir.mkdir(parents=True, exist_ok=True)
-    all_passed = all(c.passed for c in criteria)
-    total_criteria = len(criteria)
-    passed_count = sum(1 for c in criteria if c.passed)
+    # 判定対象外の基準は、基準達成率の分母にも分子にも数えない。
+    evaluated = [c for c in criteria if not c.not_applicable]
+    total_criteria = len(evaluated)
+    passed_count = sum(1 for c in evaluated if c.passed)
+    not_applicable_count = len(criteria) - total_criteria
+    overall_status = judge_overall_status(criteria)
+    overall_label = OVERALL_STATUS_LABELS[overall_status]
 
     timestamp_str = time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
@@ -860,11 +940,12 @@ def generate_phase8_report(
     report_dict = {
         "timestamp": timestamp_str,
         "title": "長文 State 分離交差アテンション & キャッシュ最適化 Exit Criteria 評価レポート",
-        "overall_status": "APPROVED" if all_passed else "REJECTED",
+        "overall_status": overall_status,
         "summary": {
             "total_criteria": total_criteria,
             "passed_criteria": passed_count,
             "failed_criteria": total_criteria - passed_count,
+            "not_applicable_criteria": not_applicable_count,
             "pass_rate": passed_count / total_criteria if total_criteria > 0 else 0.0,
         },
         "criteria": [asdict(c) for c in criteria],
@@ -876,13 +957,16 @@ def generate_phase8_report(
     )
 
     # 2. Markdown レポート構築。
+    pass_rate_percent = (
+        passed_count / total_criteria * 100.0 if total_criteria > 0 else 0.0
+    )
     md_lines: list[str] = [
         "# 定量的 Exit Criteria 自動検証レポート",
         "",
         "- **評価サブシステム**: 長文 State 分離交差アテンション (Dual-Sequence) & 特徴量キャッシュ",
         f"- **評価日時**: `{timestamp_str}`",
-        f"- **総合合否判定**: **{'[合格] (APPROVED)' if all_passed else '[不合格] (REJECTED)'}**",
-        f"- **基準達成率**: `{passed_count} / {total_criteria}` ({passed_count / total_criteria * 100.0:.1f}%)",
+        f"- **総合合否判定**: **{overall_label}**",
+        f"- **基準達成率**: `{passed_count} / {total_criteria}` ({pass_rate_percent:.1f}%、判定対象外 {not_applicable_count} 件を除く)",
         "",
         "## 検証項目別 合否判定一覧",
         "",
@@ -891,7 +975,9 @@ def generate_phase8_report(
     ]
 
     for idx, c in enumerate(criteria, 1):
-        status_label = "PASS" if c.passed else "FAIL"
+        status_label = (
+            "判定対象外" if c.not_applicable else ("PASS" if c.passed else "FAIL")
+        )
         md_lines.append(
             f"| {idx} | **{c.name}** | `{c.threshold_display}` | **`{c.measured_display}`** | {status_label} |"
         )
@@ -901,13 +987,8 @@ def generate_phase8_report(
             "",
             "## 結論と所見",
             "",
-            (
-                "Dual-Sequence 分離アーキテクチャおよび中間特徴量キャッシュ機構が、"
-                "長文 State (8,192 トークン) におけるレイテンシ半減 (50% 以上削減)、"
-                "数値整合性 (Atol <= 1e-4)、8k 長系列 NIAH 精度 90% 以上、および L3 キャッシュ保護 (<= 6.5MB) の、"
-                "すべての設計要件を完全達成していることを客観的に実証しました。"
-                if all_passed
-                else "一部の Exit Criteria が目標基準を満たしていません。詳細ログおよび未達項目を確認してください。"
+            build_conclusion(
+                overall_status, total_criteria, passed_count, not_applicable_count
             ),
             "",
         ]
@@ -1038,7 +1119,9 @@ def run_all_phase8_criteria(
             )
         )
 
-    all_passed = all(c.passed for c in criteria)
+    # 総合の合否は、レポートの総合判定と同じ基準で決める。
+    # 判定対象外は合否に影響させず、判定した基準が無い場合は合格にしない。
+    all_passed = judge_overall_status(criteria) in ("APPROVED", "PARTIAL")
     report = Phase8VerificationReport(
         subsystem="長文 State 分離交差アテンション & キャッシュ最適化",
         passed=all_passed,
@@ -1068,14 +1151,22 @@ def main() -> None:
     print("Exit Criteria 合否判定結果サマリー")
     print("============================================================")
     for c in report.criteria:
-        badge = "PASS" if c.passed else "FAIL"
+        badge = "判定対象外" if c.not_applicable else ("PASS" if c.passed else "FAIL")
         print(
             f"  - {c.name}: {c.measured_display} (目標: {c.threshold_display}) [{badge}]"
         )
 
     print("\n============================================================")
-    if all_passed:
+    overall_status = judge_overall_status(report.criteria)
+    if overall_status == "APPROVED":
         print("総合判定: PASS (ALL CRITERIA MET - 達成要件を完全充足)")
+    elif overall_status == "PARTIAL":
+        not_applicable_count = sum(1 for c in report.criteria if c.not_applicable)
+        print(
+            f"総合判定: PARTIAL (判定した基準はすべて合格。判定対象外 {not_applicable_count} 件は未判定)"
+        )
+    elif overall_status == "NOT_EVALUATED":
+        print("総合判定: NOT_EVALUATED (判定した基準が無いため未判定)")
     else:
         print("総合判定: FAIL (CRITERIA NOT MET - 一部要件が未達)")
     print("============================================================")

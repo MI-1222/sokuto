@@ -30,13 +30,13 @@ class SokutoClient:
     """sokuto-server 向け同期推論クライアント。
 
     Attributes:
-        base_url (str): sokuto サーバーのベース URL (例: "http://localhost:8080")。
+        base_url (str): sokuto サーバーのベース URL (例: "http://localhost:3000")。
         timeout (float): HTTP タイムアウト秒数。既定値は 10.0 秒。
     """
 
     def __init__(
         self,
-        base_url: str = "http://localhost:8080",
+        base_url: str = "http://localhost:3000",
         timeout: float = 10.0,
         http_client: httpx.Client | None = None,
     ) -> None:
@@ -375,7 +375,7 @@ class AsyncSokutoClient:
 
     def __init__(
         self,
-        base_url: str = "http://localhost:8080",
+        base_url: str = "http://localhost:3000",
         timeout: float = 10.0,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:

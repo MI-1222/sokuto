@@ -26,7 +26,7 @@ export class SokutoClient {
    * @param options 設定オプション。
    */
   constructor(options?: { baseUrl?: string; timeoutMs?: number }) {
-    this.baseUrl = (options?.baseUrl ?? "http://localhost:8080").replace(
+    this.baseUrl = (options?.baseUrl ?? "http://localhost:3000").replace(
       /\/+$/,
       "",
     );

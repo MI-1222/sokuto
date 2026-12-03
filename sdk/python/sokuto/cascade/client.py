@@ -51,7 +51,7 @@ class SokutoCascadeClient:
 
     def __init__(
         self,
-        sokuto_url: str = "http://localhost:8080",
+        sokuto_url: str = "http://localhost:3000",
         system2_provider: System2Provider | None = None,
         gating_config: GatingConfig | None = None,
         timeout: float = 0.05,

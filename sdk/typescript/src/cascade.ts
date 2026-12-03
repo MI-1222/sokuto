@@ -47,7 +47,7 @@ export class SokutoCascadeClient {
     circuitBreaker?: CircuitBreaker;
     sokutoClient?: SokutoClient;
   }) {
-    this.baseUrl = (options?.baseUrl ?? "http://localhost:8080").replace(
+    this.baseUrl = (options?.baseUrl ?? "http://localhost:3000").replace(
       /\/+$/,
       "",
     );

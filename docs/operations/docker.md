@@ -164,15 +164,17 @@ docker run -d \
 
 `docker-compose.yml` では、用途に応じた 4 種類のサービス／プロファイルが定義されています。
 いずれのサービスも、配布モデルが旧構成 (契約 v1) のため、`environment` で `SOKUTO_ALLOW_CONTRACT_V1=1` を指定しています。
-全コンテナにおいて常駐メモリは 1GB 未満に制限されており、
-実機測定でも Tier 1 は 350MB 未満、Tier 2 は 750MB 未満で安定動作します。
 
-| サービス名        | プロファイル          | モデル種別         | 想定リソース制限    | 実測常駐メモリ (RSS) | 主な用途                                            |
-| :---------------- | :-------------------- | :----------------- | :------------------ | :------------------- | :-------------------------------------------------- |
-| `sokuto-cpu`      | デフォルト (指定不要) | Tier 2 (310M-INT8) | CPU 4.0, Mem 1GB    | 約 350MB 〜 450MB    | 標準高精度 CPU 推論サービス (ポート: 3000)          |
-| `sokuto-tier1`    | `tier1`               | Tier 1 (130M-INT8) | CPU 2.0, Mem 512MB  | 約 200MB 〜 280MB    | 低遅延・省リソースエッジ推論 (ポート: 3001)         |
-| `sokuto-allinone` | `allinone`            | Tier 2 (内包)      | Mem 1GB             | 約 350MB 〜 450MB    | ボリュームマウント不要の自己完結実行 (ポート: 3002) |
-| `sokuto-gpu`      | `gpu`                 | Tier 2 (310M-INT8) | GPU (all), Mem 1GB+ | 約 400MB 〜 600MB    | CUDA アクセラレータ推論 (ポート: 3003)              |
+| サービス名        | プロファイル          | モデル種別         | リソース制限 (`limits`) | 主な用途                                            |
+| :---------------- | :-------------------- | :----------------- | :---------------------- | :-------------------------------------------------- |
+| `sokuto-cpu`      | デフォルト (指定不要) | Tier 2 (310M-INT8) | CPU 4.0, Mem 1GB        | 標準高精度 CPU 推論サービス (ポート: 3000)          |
+| `sokuto-tier1`    | `tier1`               | Tier 1 (130M-INT8) | CPU 2.0, Mem 512MB      | 低遅延・省リソースエッジ推論 (ポート: 3001)         |
+| `sokuto-allinone` | `allinone`            | Tier 2 (内包)      | Mem 1GB                 | ボリュームマウント不要の自己完結実行 (ポート: 3002) |
+| `sokuto-gpu`      | `gpu`                 | Tier 2 (310M-INT8) | なし (GPU は全台を予約) | CUDA アクセラレータ推論 (ポート: 3003)              |
+
+> [!WARNING]
+> Tier 2 の常駐メモリは、macOS の実測で約 0.9〜1.6GB で、長い State では約 2.9〜3.3GB です。`sokuto-cpu` と `sokuto-allinone` のメモリ上限 `1G` は、この実測より小さいため、起動後や長い入力の処理中に、コンテナが強制終了される場合があります。その場合は、`limits.memory` を引き上げてください。
+> Tier 1 の常駐メモリと、Linux のコンテナでの値は、測っていません。詳細は [パフォーマンス最適化](./optimization.md) の「メモリの見積もり」を参照してください。
 
 #### `sokuto-cpu` 定義 (抜粋)
 
@@ -239,11 +241,11 @@ environment:
 
 `GET /v1/models` は、配信中のモデル 1 件を `{"models": [{"name", "description", "release_date"}]}` の形で返します。
 
-| 項目 | 環境変数 | CLI | 未設定の場合 |
-| :-- | :-- | :-- | :-- |
-| `name` | `SOKUTO_MODEL_NAME` | `--model-name` | 固定の文字列 `sokuto` (推論の応答の `model` と同じ値) |
-| `description` | `SOKUTO_MODEL_DESCRIPTION` | `--model-description` | 固定の説明文 |
-| `release_date` | `SOKUTO_MODEL_RELEASE_DATE` | `--model-release-date` | 応答から省略する |
+| 項目           | 環境変数                    | CLI                    | 未設定の場合                                          |
+| :------------- | :-------------------------- | :--------------------- | :---------------------------------------------------- |
+| `name`         | `SOKUTO_MODEL_NAME`         | `--model-name`         | 固定の文字列 `sokuto` (推論の応答の `model` と同じ値) |
+| `description`  | `SOKUTO_MODEL_DESCRIPTION`  | `--model-description`  | 固定の説明文                                          |
+| `release_date` | `SOKUTO_MODEL_RELEASE_DATE` | `--model-release-date` | 応答から省略する                                      |
 
 - `release_date` は `YYYY-MM-DD` 形式の実在する日付で指定します。解釈できない値は、警告ログを出して省略します。
 - Jev は `release_date` を必須としていますが、sokuto にはモデルの公開日を知る手段がないため、指定がなければ偽の日付を入れず省略します。
@@ -300,6 +302,11 @@ GitHub Packages (GHCR) に公開された事前ビルド済み Multi-Arch イメ
 # GHCR の事前ビルド済みイメージを用いて起動
 docker compose -f docker/docker-compose.dist.yml up -d
 ```
+
+- イメージのタグは、環境変数 `SOKUTO_VERSION` で指定します(未指定は `latest`)。公開されるタグは [CI/CD パイプライン](./cicd.md) を参照してください
+- マウントするモデルのディレクトリは、環境変数 `SOKUTO_MODEL_PATH` で指定します(未指定は `./models/modernbert-310m-int8`。Tier 1 は `./models/quantized`)
+- ポートは `SOKUTO_PORT` でホスト側を変えられます(未指定は 3000)
+- メモリ上限は `sokuto-cpu` と同じ `1G` です。既定の Tier 2 では、3.1 節の注意のとおり、コンテナが強制終了される場合があります
 
 ---
 

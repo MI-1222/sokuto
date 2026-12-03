@@ -1,27 +1,27 @@
 # ONNX エクスポート ＆ INT8 量子化ガイド
 
 学習・較正が完了した PyTorch チェックポイントから、
-動的軸対応の ONNX グラフをエクスポートし、デシジョンヘッドを FP32 で保護するハイブリッド動的 INT8 量子化(Post-Training Quantization: PTQ)を適用して、
+動的軸対応の ONNX グラフをエクスポートし、決定ヘッド側の演算を FP32 で保護するハイブリッド動的 INT8 量子化(Post-Training Quantization: PTQ)を適用して、
 Rust 推論ランタイム向けの成果物バンドルをビルドする手順を解説します。
 
 ---
 
 ## 1. パイプライン概要
 
-Rust 本番推論ランタイム(`crates/sokuto-runtime`)でのゼロアロケーション・ミリ秒推論を実現するため、
+Rust 本番推論ランタイム(`crates/sokuto-runtime`)でのミリ秒単位の推論を実現するため、
 モデル変換パイプラインは 3 つのフェーズで実行されます。
 
 ```mermaid
 flowchart TD
   subgraph ExportPhase ["Phase 1: ONNX 動的軸エクスポート （exporter.py）"]
     PyTorch["PyTorch チェックポイント （best_checkpoint）"] --> TorchONNX["torch.onnx.export （Opset 17）"]
-    TorchONNX --> FP32_ONNX["FP32 ONNX モデル （model.onnx）<br/>動的軸: batch_size, sequence_length, num_options"]
-    FP32_ONNX --> Parity1["PyTorch ↔ ONNX 出力検証 （Atol < 1e-5, Rtol < 1e-4）"]
+    TorchONNX --> FP32_ONNX["FP32 ONNX モデル （model.onnx）<br/>入力: input_ids, attention_mask, op_indices, question_type<br/>動的軸: batch_size, sequence_length, num_options"]
+    FP32_ONNX --> Parity1["PyTorch ↔ ONNX 出力検証 （atol 1e-5, rtol 1e-4）"]
   end
 
   subgraph QuantPhase ["Phase 2: ハイブリッド動的 INT8 量子化 （quantize.py）"]
-    Parity1 --> Traverse["有向グラフ逆トラバース ＆ スコープ解析<br/>（find_nodes_to_exclude）"]
-    Traverse --> ExcludeList["FP32 保護対象ノードリスト<br/>（SAB, CORAL, ASL, Gather, out_proj）"]
+    Parity1 --> Traverse["グラフの接続と初期化子の名前による除外ノードの決定<br/>（find_nodes_to_exclude）"]
+    Traverse --> ExcludeList["FP32 保護対象ノードリスト<br/>（Gather, 型の FiLM, SAB, スカラー MLP）"]
     FP32_ONNX --> QuantEngine["onnxruntime.quantization.quantize_dynamic<br/>（per_channel = True）"]
     ExcludeList --> QuantEngine
     QuantEngine --> INT8_ONNX["INT8 ONNX モデル （model.onnx）"]
@@ -49,6 +49,7 @@ flowchart TD
 | `input_ids`         | `[batch_size, seq_len]`     | `0: batch_size, 1: sequence_length` | 入力トークン ID 列                 |
 | `attention_mask`    | `[batch_size, seq_len]`     | `0: batch_size, 1: sequence_length` | 有効トークンマスク                 |
 | `op_indices`        | `[batch_size, num_options]` | `0: batch_size, 1: num_options`     | 各候補の `[OP]` トークン出現位置   |
+| `question_type`     | `[batch_size]`              | `0: batch_size`                     | 質問の型 (Choice / Score / Noul)   |
 | **`logits`** (出力) | `[batch_size, num_options]` | `0: batch_size, 1: num_options`     | 各候補に対する未正規化出力ロジット |
 
 エクスポート時には Opset 17 を指定し、Advanced Indexing 演算(`Gather`)の展開整合性を担保します。
@@ -68,101 +69,45 @@ flowchart TD
 境界サンプルの逆転が発生します([PR #6](https://github.com/MI-1222/sokuto/pull/6) での課題)。
 
 `sokuto` では、
-計算負荷の 95% 以上を占める Transformer エンコーダ層の行列積(Linear / MatMul)のみを INT8 化し、
-デシジョンヘッドを高精度 FP32 のまま保護する **Selective Quantization** を採用しています。
+Transformer エンコーダ層の行列積(Linear / MatMul)を INT8 化し、
+決定ヘッド側の演算を FP32 のまま保護する **Selective Quantization** を採用しています。
 
-### 3.2 保護対象ノードの自動同定ロジック (`find_nodes_to_exclude`)
+### 3.2 保護対象ノードの同定ロジック (`find_nodes_to_exclude`)
 
-`train/export/quantize.py` に実装されている保護ノード同定アルゴリズムは、以下の 3 段階で安全に対象を抽出します。
+`train/export/quantize.py` の `find_nodes_to_exclude` は、ノード名を使わず、グラフの接続と初期化子の名前から保護するノードを決めます。
+ノード名は、エクスポートの方式で付け方が変わるため、判定に使いません。
 
-```python
-def find_nodes_to_exclude(model_proto: onnx.ModelProto) -> list[str]:
-    excluded_names: set[str] = set()
+`logits` の計算に使われるノード (出力から入力へ遡って集めたもの) のうち、次のいずれかを満たすものを除外します。
 
-    # 1. テンソル -> 生成元ノードの逆引きマップを構築
-    producer_map: dict[str, onnx.NodeProto] = {}
-    for node in model_proto.graph.node:
-        for out_name in node.output:
-            producer_map[out_name] = node
+1. **`op_indices` か `question_type` の値に依存する**: バックボーンはこの 2 つの値を読みません。候補の抽出 (Gather)、型の FiLM、Set Attention Block (SAB)、スカラー MLP が当たります。
+2. **名前が `decision_head.` で始まる初期化子を読む**。
+3. **2 のバイアスを加算する Add に、値を渡す MatMul**: TorchScript のエクスポートでは、線形層の重みの初期化子が改名され、バイアスの名前だけが残るためです。
 
-    # 2. 出力テンソル logits からの上流依存ノード探索 (逆トラバース)
-    visited_tensors: set[str] = set()
-    queue: list[str] = []
+次の場合は `ValueError` になります。
+ヘッドが 1 つも除外されないまま量子化されるのを防ぐためです。
 
-    for out in model_proto.graph.output:
-        if out.name == TENSOR_LOGITS:
-            queue.append(out.name)
-            visited_tensors.add(out.name)
+- ノードの名前が空、または重複している
+- 入力 `op_indices` か出力 `logits` が無い
+- `logits` が `op_indices` に依存しない
 
-    while queue:
-        tensor_name = queue.pop(0)
-        producer_node = producer_map.get(tensor_name)
-        if producer_node is None:
-            continue
-
-        # バックボーン境界に到達した場合はそれ以上遡らない
-        if is_backbone_node(producer_node.name):
-            continue
-
-        if producer_node.name not in excluded_names:
-            excluded_names.add(producer_node.name)
-            for inp_name in producer_node.input:
-                if inp_name not in visited_tensors:
-                    visited_tensors.add(inp_name)
-                    queue.append(inp_name)
-
-    # 3. スコープ名パターンマッチングおよび Gather 演算子の保護
-    head_keywords = [
-        "head",
-        "gather",
-        "decision",
-        "choice",
-        "score",
-        "noul",
-        "sab",
-        "coral",
-        "feature_proj",
-        "out_proj",
-    ]
-
-    for node in model_proto.graph.node:
-        node_name = node.name
-        # バックボーン内部ノードは除外しない
-        if is_backbone_node(node_name):
-            continue
-
-        lower_name = node_name.lower()
-        if any(kw in lower_name for kw in head_keywords):
-            excluded_names.add(node_name)
-
-        if "Gather" in node.op_type:
-            excluded_names.add(node_name)
-
-        if any(out == TENSOR_LOGITS for out in node.output):
-            excluded_names.add(node_name)
-
-    return sorted(excluded_names)
-```
-
-1. **有向グラフ逆トラバース**: 最終出力 `logits` から入力方向へ依存ノードを遡り、ヘッドを構成するすべての演算ノードを同定。バックボーン境界に達した時点で探索を打ち切ります。
-2. **スコープ名フォールバック**: `head`, `sab`, `coral`, `gather`, `feature_proj`, `out_proj` などのキーワードを含むノードを確実に除外リストへ追加。
-3. **バックボーン保護境界 (`is_backbone_node`)**: `backbone`, `model.encoder`, `bert` などの層は除外対象から厳格に保護し、確実に INT8 量子化を適用。
+量子化の後に、チェックポイントの決定ヘッドの重みを基準にしたグラフの監査 (5.2 節) で、ヘッドが FP32 のまま残ったことを確かめます。
 
 ---
 
 ## 4. パリティ検証と実測削減効果
 
-### 4.1 実機検証実績
+### 4.1 配布モデルでの実績
 
-| モデル            | FP32 容量                      | INT8 容量                      | 容量削減率     | Top-1 一致率 | 平均絶対誤差 (MAE) | コサイン類似度 |
-| :---------------- | :----------------------------- | :----------------------------- | :------------- | :----------- | :----------------- | :------------- |
-| **Tier 2 (310M)** | **1,270 MB** (1,270,052,804 B) | **537.5 MB** (563,632,511 B)\* | **55.6% 削減** | **100.0%**   | **0.0711**         | **0.9991**     |
-| **Tier 1 (130M)** | **505.7 MB** (530,308,141 B)   | **278.4 MB** (291,956,556 B)   | **44.9% 削減** | **100.0%**   | **0.2019**         | **0.9993**     |
+| モデル            | FP32 容量                     | INT8 容量                     | 容量削減率      | Top-1 一致率 (代表 10 件) | 平均絶対誤差 (MAE) | コサイン類似度 |
+| :---------------- | :---------------------------- | :---------------------------- | :-------------- | :------------------------ | :----------------- | :------------- |
+| **Tier 2 (310M)** | 1,270,052,804 B (1,211.2 MiB) | **563,632,511 B** (537.5 MiB) | **55.62% 削減** | 100.0%                    | 0.0711             | 0.9993         |
+| **Tier 1 (130M)** | 530,308,141 B (505.7 MiB)     | **291,956,556 B** (278.4 MiB) | **44.95% 削減** | 100.0%                    | 0.2019             | 0.9990         |
 
-> \* 注: Tier 2 (310M) の INT8 実測ファイル容量は
-> 563,632,511 バイト(2進換算 537.5 MiB、ディスク使用量/PR #6 ログ表記 552.7 MB)です。
+- 容量は、ファイルのバイト数です。MB (10^6) と MiB (2^20) を混ぜずに、バイト数を併記しています
+- Top-1 一致率 100% は、**代表 10 件**での値です。評価一式 (診断用評価、各 57〜6,930 件) では、判定の一致率は 0.93〜1.00 で、正解率の差は 1.7pt 以内でした
+- コサイン類似度は `quantize_metadata.json` に記録されず、2026-12-02 の測り直しの値です
 
-量子化パリティ評価の完全な比較表および検証プロトコルについては、
+条件と評価一式での比較表は、
 [ベンチマーク: 量子化パリティ評価 (docs/benchmarks/quantization-parity.md)](../benchmarks/quantization-parity.md) を参照してください。
 
 ---
@@ -180,14 +125,14 @@ cd train
 uv run python -m export.run_export \
   --checkpoint runs/rlcd_tier2/best_checkpoint \
   --backbone sbintuitions/modernbert-ja-310m \
-  --calibration runs/calibration/calibration.json \
+  --calibration runs/calibration/calib_<日時>/calibration.json \
   --output-dir ../models/modernbert-310m-fp32
 
 # (参考) Tier 1 (130M) の FP32 エクスポート
 uv run python -m export.run_export \
   --checkpoint runs/rlcd_tier1/best_checkpoint \
-  --calibration runs/calibration/calibration.json \
-  --output-dir ../models/default
+  --calibration runs/calibration/calib_<日時>/calibration.json \
+  --output-dir ../models/modernbert-130m-fp32
 ```
 
 ### 5.2 ステップ 2: ハイブリッド動的 INT8 量子化
@@ -217,7 +162,7 @@ uv run python -m export.quantize \
 
 # (参考) Tier 1 (130M) ハイブリッド動的 INT8 量子化の実行
 uv run python -m export.quantize \
-  --model-dir ../models/default \
+  --model-dir ../models/modernbert-130m-fp32 \
   --output-dir ../models/quantized \
   --checkpoint runs/rlcd_tier1/best_checkpoint \
   --per-channel \
@@ -231,9 +176,13 @@ uv run python -m export.quantize \
 ```bash
 cd train
 
-# 量子化パイプラインの包括ユニットテスト (4 件すべて PASSED を確認)
+# 量子化パイプラインのユニットテスト
 uv run pytest test_quantize.py -v
 ```
 
-生成された `models/modernbert-310m-int8/` ディレクトリは、
-そのまま Rust 推論サーバー(`sokuto-server`)または Docker コンテナのマウント先として即座に本番運用可能です。
+生成された `models/modernbert-310m-int8/` (Tier 1 は `models/quantized/`) ディレクトリは、
+Rust 推論サーバー(`sokuto-server`)のモデルディレクトリや、Docker コンテナのマウント先に指定できます。
+
+> [!WARNING]
+> `export.run_export` は、`--output-dir` を省略すると `models/default` に出力し、既存の成果物を上書きします。
+> 出力先は、必ず指定してください。

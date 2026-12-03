@@ -305,7 +305,7 @@ def compute_rps(
     """順位確率スコア (Ranked Probability Score: RPS) の平均値を算出する。
 
     数理仕様:
-    Score 型（順序尺度）における累積分布関数 (CDF) 間の二乗誤差平均（離散 Wasserstein-1 距離）を算出する。
+    Score 型（順序尺度）における累積分布関数 (CDF) 間の二乗誤差を、K-1 個の境界で平均した値を算出する。
     $$RPS = \\frac{1}{N} \\sum_{i=1}^N \\mathcal{L}_{\\text{rps}}(p_i, y_i)$$
 
     Args:

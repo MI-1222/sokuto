@@ -177,7 +177,11 @@ class MetricsTracker:
             if is_correct:
                 self.bucket_stats[bucket_key]["correct"] += 1
 
-            # 合成ネガティブ混同行列集計 (最後の候補が "該当なし" 枠)
+            # 合成ネガティブ混同行列集計。最後の候補を「該当なし」の選択とみなす。
+            # 合成時は「該当なし」を最後に足す。
+            # ただし、訓練データの Choice は候補順がエポックごとに並べ替えられるため、
+            # 最後の候補が「該当なし」とは限らない。
+            # この集計は、並べ替えの後の位置を知らないため、適合率と再現率は目安にとどまる。
             if neg_flags and i < len(neg_flags):
                 actual_neg = neg_flags[i]
                 pred_neg = pred_idx == (num_options - 1)

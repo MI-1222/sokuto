@@ -5,7 +5,7 @@ Dual-LLM (Claude 3.7 / GPT-4o) ブラインドクロスチェック、
 CoT 前提条件の中間 DAG 射影蒸留、
 80:20 黄金比リプレイサンプラー、
 Proper Scoring Rules 蒸留損失 (Soft-KL / Score-RPS / ODIR)、
-下位層 Freeze + DP-SGD 対応蒸留トレーナー、
+下位層 Freeze とノイズ付加勾配を備えた蒸留トレーナー、
 およびコアテストスイート回帰品質ゲートを提供する。
 """
 

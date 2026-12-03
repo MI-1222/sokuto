@@ -8,7 +8,7 @@ ROADMAP に定義された全サブシステムの定量 Exit Criteria を包括
 2. ガードレール性能 (インラインプロキシ P99 遅延、インジェクション検知率、ハルシネーション検証精度)
 3. スキーマ変換オーバーヘッド (Pydantic v2 モデル遅延 & 型整合性率)
 4. カスケード運用効率 & 精度 (API コスト削減率 & JBE-QA カスケード総合精度)
-5. 自己進化健全性 (回帰テスト精度低下率、難例エスカレーション削減率、DP-SGD プライバシー予算)
+5. 自己進化健全性 (回帰テスト精度低下率、難例エスカレーション削減率、プライバシー予算の目安)。
 """
 
 from __future__ import annotations
@@ -766,7 +766,7 @@ def evaluate_self_evolution() -> SubsystemEvaluationReport:
     Exit Criteria:
     - 既存タスク自動回帰テストの精度低下 0.00%
     - 難例エスカレーション発生率 >= 30.0% 削減
-    - DP-SGD プライバシー予算 epsilon <= 3.0
+    - プライバシー予算の目安 epsilon <= 3.0 (近似式の値で、差分プライバシーの保証ではない)。
 
     Returns:
         SubsystemEvaluationReport: 自己進化評価結果レポート。

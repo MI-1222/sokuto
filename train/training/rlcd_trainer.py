@@ -354,7 +354,9 @@ class RLCDTrainer:
             tokenizer (PreTrainedTokenizerFast | None): トークナイザー。
             base_config_path (Path | None): 元の SFT チェックポイントの `config.json`。
                 指定した場合、各チェックポイントに `config.json` としてコピーする。
-                書き出しがバックボーンと `mlp_hidden_size` を復元するために必要。
+                書き出しが、バックボーン (`model_name_or_path`) を復元するために必要。
+                書き出しは `mlp_hidden_size` を読まないため、既定の値以外で学習した場合は、
+                重みの形が合わず復元に失敗する。
         """
         self.config = config
         self.base_config_path = base_config_path

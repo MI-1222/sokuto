@@ -114,7 +114,7 @@ class SelfEvolutionPipelineRunner:
             silver_unified_samples, soft_labels_list=silver_soft_labels
         )
 
-        # Stage 5: 下位層 Freeze + DP-SGD 蒸留学習
+        # Stage 5: 下位層 Freeze + ノイズ付加勾配による蒸留学習を実行する。
         trainer = SelfEvolutionDistillationTrainer(
             model=model,
             distill_config=self.config.distillation,

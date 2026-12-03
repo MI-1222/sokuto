@@ -29,7 +29,7 @@ State の対照の主な指標は、正解が真の State の確率から正解�
 
 使い方は次のとおり。
     ```bash
-    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
+    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8 --allow-contract-v1
     uv run python -m eval.noul_diagnostic --base-url http://127.0.0.1:18080 --output-dir runs/eval/noul_question_pairs
     uv run python -m eval.noul_diagnostic --target state --base-url http://127.0.0.1:18080 --output-dir runs/eval/noul_state_pairs
     uv run python -m eval.noul_diagnostic --target partial --base-url http://127.0.0.1:18080 --output-dir runs/eval/noul_partial

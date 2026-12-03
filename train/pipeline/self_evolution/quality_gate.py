@@ -2,8 +2,9 @@
 
 自己進化再学習によって生成された新世代チェックポイントに対し、
 コアテストスイート (Contrast Sets 60ペア等) を用いた回帰検証を実行する。
-既存タスクの精度低下 0.00% (劣化ゼロ)、ECE <= 6.0%、プライバシー予算 epsilon <= 3.0、
-および難例エスカレーション削減率 >= 30.0% を厳格に判定し、本番昇格またはロールバックを自律判定する。
+既存タスクの精度低下 0.00% (劣化ゼロ)、ECE <= 6.0%、プライバシー予算の目安 epsilon <= 3.0、
+および難例エスカレーション削減率 >= 30.0% を判定し、本番昇格またはロールバックを自律判定する。
+epsilon は近似式で求めた目安であり、差分プライバシーの保証ではない。
 """
 
 from __future__ import annotations
@@ -153,7 +154,7 @@ class RegressionQualityGate:
             hard_records (list[HardSampleRecord]): 難例レコード列。
             resolved_sample_ids (set[str]): 解決済み難例ID。
             ece (float): 新世代モデルの ECE。
-            privacy_epsilon (float): 消費された DP-SGD プライバシー予算。
+            privacy_epsilon (float): 近似式で求めた、消費済みプライバシー予算の目安。
             output_dir (str | Path | None): レポート出力先ディレクトリ。
 
         Returns:

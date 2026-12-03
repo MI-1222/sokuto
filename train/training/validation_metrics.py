@@ -198,7 +198,9 @@ class ValidationSampleCollector:
         """集めたサンプルから、型ごとの分布指標を計算する。
 
         サンプルが無い型の指標は含めない。
-        QWK と AUC は、定義できない場合 (正解が 1 つの段階だけ、陽性か陰性が 0 件) は含めない。
+        QWK は、段階数ごとに、正解と予測がすべて同じ 1 つの段階に揃って定義できないグループを、
+        平均から除く。どのグループも定義できなければ含めない。
+        AUC は、陽性か陰性が 0 件の場合は含めない。
 
         Returns:
             dict[str, float]: `choice_ece`、`score_qwk`、`score_mae_normalized`、

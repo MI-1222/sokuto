@@ -25,7 +25,7 @@ class HierarchicalSFTConfig:
 
     Attributes:
         model_name_or_path (str): 事前学習済みバックボーンのモデル ID またはローカルパス。
-        mlp_hidden_size (int | None): 決定ヘッドの MLP 中間次元数。None の場合はバックボーンと同一。
+        mlp_hidden_size (int | None): 決定ヘッドの MLP 中間次元数。None の場合はバックボーンの隠れ層次元の半分 (`hidden_size // 2`)。
         max_sequence_length (int): 最大許容トークン系列長。
         batch_size (int): ミニバッチサイズ。
         gradient_accumulation_steps (int): 勾配累積ステップ数。

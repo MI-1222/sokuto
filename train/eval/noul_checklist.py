@@ -39,7 +39,7 @@ Noul が、言語現象ごとの能力 (切り口) を備えているかを、�
 
 使い方は次のとおり。
     ```bash
-    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
+    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8 --allow-contract-v1
     uv run python -m eval.noul_checklist --base-url http://127.0.0.1:18080 --output-dir runs/eval/noul_checklist
     ```
 """

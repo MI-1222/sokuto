@@ -45,7 +45,7 @@ Banking77-ja の発話から、正解 1 件と不正解の候補を混ぜた Cho
 
 使い方は次のとおり。
     ```bash
-    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
+    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8 --allow-contract-v1
     uv run python -m eval.choice_diagnostic --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_diagnostic
     uv run python -m eval.choice_diagnostic --candidate-counts 8 16 32 --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_candidate_counts
     uv run python -m eval.choice_diagnostic --permutations 3 --conditions full none --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_permutation

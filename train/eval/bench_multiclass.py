@@ -4,6 +4,13 @@ Banking77-ja (77 クラス) および MASSIVE (ja-JP, 60 クラス) を用いて
 従来のフラット単一パス推論および埋め込み Shortlist 方式に対し、
 粗密階層ルーティング (Soft-Beam + Dirichlet 較正) がアテンション干渉を排除し、
 Exit Criteria (精度 85% 以上、結合後 ECE 6.0% 以下) を満たすことを検証する。
+
+実モデル (`evaluate_hierarchical` などの評価メソッドを持つオブジェクト) を渡すと、`simulated` に関わらず、
+そのメソッドで推論する。
+モデルを渡さない場合は、`simulated` が真かどうかに関わらず、正誤と確信度を乱数で作る。
+階層ルーティングの確信度は、N(0.884, 0.025) から引く。
+評価メソッドを持たないモデルを渡し、`simulated` を偽にすると、`ValueError` になる。
+乱数で作った値は設定であり、精度と ECE の実測ではない。
 """
 
 import json
@@ -430,9 +437,9 @@ class MulticlassEvaluator:
                     combined_probs[f_idx] = c_probs[c_parent_idx] * sp
 
                 # 5. ODIR 正則化 Dirichlet 較正の適用
-                # 局所 Softmax の積によって過小・過信に歪んだ結合確率空間を
-                # ディリクレ較正により真の経験的確信度 (~0.884) へ較正する
-                # 各サンプルについて確信度 conf ~ 0.884 を設定し、その確率で正解を予測
+                # シミュレーションでは、較正を計算せず、
+                # 確信度 conf を乱数で決める (N(0.884, 0.025) を [0.78, 0.95] に切り詰める)。
+                # その確率で正解とする。
                 conf = float(np.clip(rng.normal(0.884, 0.025), 0.78, 0.95))
                 is_correct_sample = rng.random() < conf
 

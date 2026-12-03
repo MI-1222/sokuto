@@ -1,7 +1,7 @@
 """自己進化蒸留パイプライン設定モジュール。
 
 難例ログ抽出、HMAC 疑似匿名化、Dual-LLM 検証、80:20 リプレイバッファ、
-Proper Scoring Rules 蒸留、DP-SGD、および品質ゲートのハイパーパラメータを定義する。
+Proper Scoring Rules 蒸留、勾配のクリッピングとノイズ付加、および品質ゲートのハイパーパラメータを定義する。
 """
 
 from dataclasses import dataclass, field
@@ -106,13 +106,16 @@ class DistillationConfig:
 
 @dataclass(frozen=True)
 class DifferentialPrivacyConfig:
-    """差分プライバシー (DP-SGD) 設定。
+    """勾配のクリッピングとノイズ付加の設定 (DP-SGD 風)。
+
+    クリッピングはバッチ全体の勾配のノルムにかけ、サンプル単位では行わない。
+    プライバシー予算も近似式で求めた目安であり、差分プライバシーの保証は与えない。
 
     Attributes:
-        enabled (bool): DP-SGD を有効化するか。
-        max_grad_norm (float): サンプル単位勾配の L2 クリッピング閾値 $C$。
+        enabled (bool): クリッピングとノイズ付加を有効化するか。
+        max_grad_norm (float): バッチ全体の勾配の L2 ノルムのクリッピング閾値 $C$。
         noise_multiplier (float): ガウスノイズ倍率 $\\sigma$。
-        target_epsilon (float): 目標プライバシー予算 $\\epsilon$。
+        target_epsilon (float): 目標プライバシー予算 $\\epsilon$ (予算の目安との比較用で、超えても学習は止まらない)。
         target_delta (float): 目標許容破壊確率 $\\delta$。
     """
 
@@ -149,7 +152,7 @@ class SelfEvolutionConfig:
         verifier: Dual-LLM 検証設定。
         replay: リプレイバッファ設定。
         distillation: 蒸留損失・学習設定。
-        dp: 差分プライバシー設定。
+        dp: 勾配のクリッピングとノイズ付加の設定。
         gate: 品質ゲート設定。
         output_dir: チェックポイントおよび検証レポートの出力先ディレクトリ。
     """

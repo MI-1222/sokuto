@@ -28,7 +28,7 @@ class LongContextConfig:
         top_k_chunks (int): Top-k Cross-Attention で選択する上位チャンク数。
         use_insent (bool): InSeNT 対照損失をマルチタスク学習に導入するかどうか。
         lambda_seq (float): In-Sequence 損失 L_seq のブレンド比率 (1 - lambda_seq が L_batch)。
-        lambda_insent (float): マルチタスク総合損失における InSeNT 損失の加重係数 (推奨: 0.15)。
+        lambda_insent (float): マルチタスク総合損失における InSeNT 損失の加重係数 (既定: 0.15)。
         insent_temperature (float): InSeNT コサイン類似度 Softmax の温度パラメータ。
         gradient_checkpointing (bool): 長系列訓練時の VRAM 節約のための勾配チェックポインティング有効化。
     """

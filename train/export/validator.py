@@ -3,7 +3,11 @@
 `validate_export` は、次の 2 つをまとめて実行する。どちらも学習データとサーバーを要しない。
 
     - 形状の検証 (`validate_onnx_parity`): パディングの無い複数の形状で、
-      PyTorch と ONNX Runtime (ORT) の推論結果を突き合わせる (絶対誤差の上限は既定 1e-5)。
+      PyTorch と ONNX Runtime (ORT) の推論結果を、
+      要素ごとの `|差| <= atol + rtol * |ORT の値|` (既定は atol 1e-5、rtol 1e-4) と、
+      平均二乗誤差 1e-8 以下で突き合わせる。
+      rtol があるため、ロジットの絶対値が大きい要素ほど、許容する差は 1e-5 より広がり、
+      絶対値が 20 なら約 2e-3 になる。
     - 検証ゲート (`run_export_gates`): グラフの監査、
       型と長さと候補数が混ざったバッチでの数値の一致 (上限 1e-4)、置換同変性、パディングの不変性。
 
@@ -179,8 +183,8 @@ def validate_onnx_parity(
         onnx_path (Path | str): 検証対象の ONNX ファイルパス。
         test_cases (list[tuple[str, int, int, int]] | None):
             検証ケース (名前, バッチ, 系列長, 候補数) のリスト。None の場合は標準マトリクスを使用。
-        tolerance_atol (float): 許容される最大絶対誤差。
-        tolerance_rtol (float): 許容される相対誤差。
+        tolerance_atol (float): 要素ごとの判定 `|差| <= atol + rtol * |ORT の値|` の絶対誤差の項。
+        tolerance_rtol (float): 同じ判定の相対誤差の項。ロジットが大きい要素の許容を広げる。
         tolerance_mse (float): 許容される平均二乗誤差。
         seed (int): 乱数シード。
 
@@ -466,8 +470,9 @@ def validate_export(
     Args:
         model (JevDecisionModel): 基準となる PyTorch の決定モデル (CPU 上)。
         onnx_path (Path | str): 検証対象の FP32 ONNX のパス。
-        tolerance_atol (float): 形状の検証の最大絶対誤差の許容値。ゲートの上限は変えない。
-        tolerance_rtol (float): 形状の検証の相対誤差の許容値。
+        tolerance_atol (float): 形状の検証の判定 `|差| <= atol + rtol * |ORT の値|` の絶対誤差の項。
+            ゲートの上限は変えない。
+        tolerance_rtol (float): 形状の検証の判定の相対誤差の項。
         seed (int): 入力の乱数のシード。
 
     Returns:

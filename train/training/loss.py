@@ -427,8 +427,9 @@ class EarthMoverDistanceLoss(nn.Module):
 class RankedProbabilityScoreLoss(nn.Module):
     """Score (順序尺度) 向け Ranked Probability Score (RPS) 損失層。
 
-    累積分布関数 (CDF) 間の差の二乗平均 (離散型 Wasserstein-1 距離) を計算する。
-    重大インシデントにおける判定逆転 (例: 段階 5 を段階 1 と誤認) を二乗オーダーで強く抑止する。
+    累積分布関数 (CDF) 間の差の二乗を、K−1 個の境界で平均する。
+    CDF の差の絶対値を足す Wasserstein-1 距離とは異なり、差を二乗するため、
+    判定の大きな逆転 (例: 段階 5 を段階 1 と誤認) ほど強く罰する。
 
     数理仕様:
     予測確率ベクトル $p = \\text{Softmax}(z) \\in \\mathbb{R}^K$、正解 One-hot $q \\in \\mathbb{R}^K$。
@@ -945,11 +946,11 @@ class JevMultiTaskLoss(nn.Module):
             choice_weight (float): Choice 型損失の重み係数。
             score_weight (float): Score 型損失の重み係数。
             noul_weight (float): Noul 型損失の重み係数。
-            insent_weight (float): InSeNT 対照損失の重み係数 (0.0 で無効化, 推奨: 0.15)。
+            insent_weight (float): InSeNT 対照損失の重み係数 (0.0 で無効化)。
             insent_temperature (float): InSeNT 対照損失の温度パラメータ。
             insent_lambda_seq (float): InSeNT の In-Sequence 損失比率。
             description_bias_weight (float): 説明文の有無による偏りの罰則
-                (`description_bias_penalty`) の係数。0 で無効、推奨範囲は 0.01〜0.05。
+                (`description_bias_penalty`) の係数。0 で無効。
 
         Raises:
             ValueError: `score_loss_type` が 'rps' でも 'emd' でもない場合、

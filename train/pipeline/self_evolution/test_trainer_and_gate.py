@@ -55,7 +55,7 @@ def test_lower_layers_frozen() -> None:
 
 
 def test_dp_sgd_privacy_budget_tracking() -> None:
-    """DP-SGD 実行時にプライバシー予算 epsilon が正常に追跡され 3.0 以下に収まることを検証する。"""
+    """ノイズ付加勾配での学習時に、プライバシー予算の目安 epsilon が追跡され、3.0 以下に収まることを検証する。"""
     model = DummyModernBertModel(num_layers=4)
     distill_config = DistillationConfig(freeze_layers=1, num_epochs=1, batch_size=4)
     dp_config = DifferentialPrivacyConfig(

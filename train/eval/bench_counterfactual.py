@@ -531,8 +531,8 @@ class CounterfactualEvaluator:
             raise ValueError(f"スイート `{suite.domain}` にペアが含まれていません。")
 
         # 1. Monolithic (単一プロンプト) 評価
-        # 表層肯定語句への引きずられ (Jaggedness) により、CF 側の誤判定率が ~35% へ急上昇
-        # ペア整合率は約 75〜78% (誤適用率 22〜25%)
+        # シミュレーションの設定は、Base が正解になる確率 0.945、CF が正解になる確率 0.680 (互いに独立)。
+        # 両方正解の期待値は約 64% である。この値は設定であり、実測ではない。
         mono_base_correct = 0
         mono_cf_correct = 0
         mono_both_correct = 0
@@ -541,8 +541,8 @@ class CounterfactualEvaluator:
         mono_both_fail = 0
 
         # 2. Micro-Decision DAG 評価
-        # 各ノード二値判定 (Noul 精度 98.5%) + ショートサーキット論理制御
-        # ペア整合率 98.9% (誤適用率 ~1.1%)
+        # シミュレーションの設定は、CF が正解になる確率 0.992 で、Base はその結果か、別の確率 0.8 で正解とする。
+        # 両方正解の期待値は約 99.2% (誤適用率 0.8%) である。この値は設定であり、実測ではない。
         dag_base_correct = 0
         dag_cf_correct = 0
         dag_both_correct = 0
@@ -558,10 +558,10 @@ class CounterfactualEvaluator:
         for pair in suite.pairs:
             # === Monolithic 推論 ===
             if simulated:
-                # Base 文は肯定的な通常ケースのため正解率高め (~94.5%)
+                # Base 文は肯定的な通常ケースのため、正解の確率を高めに設定する (0.945)。
                 m_base_ok = rng.random() < 0.945
                 # CF 文はハードディストラクター (強い肯定単語を残したままの例外)
-                # 単一パス小型モデルは例外条項を見落としやすく正解率 ~68.0%
+                # 単一パスのモデルは例外条項を見落としやすいと想定し、正解の確率を低めに設定する (0.680)。
                 m_cf_ok = rng.random() < 0.680
             else:
                 m_base_ok = dag_executor.evaluate_monolithic(
@@ -587,9 +587,7 @@ class CounterfactualEvaluator:
 
             # === Micro-Decision DAG 推論 ===
             if simulated:
-                # 各ノードが独立判定: Node 単体エラー率 ~0.3%
-                # マイクロ DAG 分解によりルール誤適用率 1.1% (ペア正解率 98.9%)
-                # 1 組あたりの誤答率は約 0.8%
+                # 1 組が正しい確率を 0.992 (誤適用率の期待値 0.8%) に設定する。実測ではない。
                 is_dag_pair_correct = rng.random() < 0.992
                 d_base_ok = is_dag_pair_correct or (rng.random() < 0.8)
                 d_cf_ok = is_dag_pair_correct

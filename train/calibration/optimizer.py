@@ -595,7 +595,9 @@ class TemperatureOptimizer:
             else 0.0
         )
 
-        # 確信度 0.8 ウィンドウ ([0.75, 0.85]) の加重合成
+        # 確信度 0.8 のビンを、全体のビンから取り出す。ビン数が 10 (既定) なら、
+        # 添字 8 の 0.8 を超え 0.9 以下の区間である。
+        # 型ごとの `accuracy_at_08` の区間 [0.75, 0.85] とは別である。
         acc_08_bin = overall_post_bins[int(0.8 * num_bins)] if num_bins > 0 else {}
         cnt_08 = acc_08_bin.get("count", 0)
         acc_08 = acc_08_bin.get("accuracy", 0.0)

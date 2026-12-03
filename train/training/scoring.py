@@ -7,7 +7,7 @@
 1. 有界対数スコア ($S_{\\log}$ / $\\tilde{S}_{\\log}$): 下限 $-10.0$ の有界クランプ。
 2. 球面スコア ($S_{\\text{sph}}$): $L_2$ 正規化による大域的有界性保証。
 3. Brier スコア ($S_{\\text{brier}}$): 較正誤差評価用損失および RLCD 報酬。
-4. 順位確率スコア ($S_{\\text{rps}}$): Score 順序尺度専用の離散 Wasserstein-1 距離。
+4. 順位確率スコア ($S_{\\text{rps}}$): Score 順序尺度専用の、累積分布の差の二乗に基づくスコア。
 5. 統括エンジン (`ProperScoringEngine`): プリミティブ別動的ルーティング (Choice/Noul vs Score)。
 """
 

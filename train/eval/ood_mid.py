@@ -29,7 +29,7 @@ MASSIVE の発話は、Hugging Face の `AmazonScience/massive` の `refs/conver
 
 使い方は次のとおり。
     ```bash
-    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
+    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8 --allow-contract-v1
     uv run python -m eval.ood_mid --massive <test.parquet のパス> --base-url http://127.0.0.1:18080 --output-dir runs/eval/ood_mid
     uv run python -m eval.ood_mid --massive <test.parquet のパス> --scenarios split --no-descriptions --base-url http://127.0.0.1:18080
     ```

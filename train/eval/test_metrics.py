@@ -14,6 +14,7 @@ from eval.collect_model_outputs import write_jsonl
 from eval.metrics import (
     DEFAULT_TARGET_ACCURACIES,
     PROBABILITY_FLOOR,
+    adaptive_bin_count,
     adaptive_ece,
     aurc,
     compute_choice_metrics,
@@ -527,3 +528,66 @@ def test_load_records_rejects_non_object_line(tmp_path: Path) -> None:
     path.write_text("[1, 2]\n", encoding="utf-8")
     with pytest.raises(TypeError, match="1 行目"):
         load_records(path)
+
+
+# ---------------------------------------------------------------------------
+# ECE のビン数
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("count", "max_bins", "min_samples_per_bin", "expected"),
+    [
+        (1000, 10, 20, 10),
+        (200, 10, 20, 10),
+        (199, 10, 20, 9),
+        (41, 10, 20, 2),
+        (40, 10, 20, 2),
+        (39, 10, 20, 1),
+        (20, 10, 20, 1),
+        (19, 10, 20, 1),
+        (1, 10, 20, 1),
+        (100, 3, 20, 3),
+        (100, 10, 50, 2),
+        (7, 10, 1, 7),
+    ],
+    ids=[
+        "far-above-max",
+        "exactly-max",
+        "one-below-max",
+        "just-above-two",
+        "exactly-two",
+        "just-below-two",
+        "exactly-one",
+        "just-below-one",
+        "single-sample",
+        "max-bins-limits",
+        "min-samples-larger",
+        "min-samples-one",
+    ],
+)
+def test_adaptive_bin_count_follows_sample_count(
+    count: int, max_bins: int, min_samples_per_bin: int, expected: int
+) -> None:
+    """ビン数が `count // min_samples_per_bin` を、1 以上 `max_bins` 以下に収めた値になることの確認。"""
+    assert adaptive_bin_count(count, max_bins, min_samples_per_bin) == expected
+
+
+def test_adaptive_bin_count_default_keeps_twenty_samples_per_bin() -> None:
+    """既定では、1 ビンあたり 20 件を下限とし、ビン数の上限が 10 になることの確認。"""
+    assert adaptive_bin_count(39) == 1
+    assert adaptive_bin_count(40) == 2
+    assert adaptive_bin_count(10_000) == 10
+
+
+@pytest.mark.parametrize(
+    ("count", "max_bins", "min_samples_per_bin"),
+    [(0, 10, 20), (-1, 10, 20), (10, 0, 20), (10, 10, 0)],
+    ids=["zero-count", "negative-count", "zero-max-bins", "zero-min-samples"],
+)
+def test_adaptive_bin_count_rejects_non_positive_arguments(
+    count: int, max_bins: int, min_samples_per_bin: int
+) -> None:
+    """件数、ビン数の上限、1 ビンあたりの件数のいずれかが 1 未満の場合に、ValueError になることの確認。"""
+    with pytest.raises(ValueError, match="1 以上"):
+        adaptive_bin_count(count, max_bins, min_samples_per_bin)

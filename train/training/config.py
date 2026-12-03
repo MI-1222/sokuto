@@ -46,7 +46,7 @@ class SFTConfig:
         mixed_precision (str): 混合精度モード ('no', 'fp16', 'bf16')。
         max_grad_norm (float): 勾配クリッピングの最大ノルム。
         early_stopping_patience (int | None): 早期終了の許容エポック数。None の場合は早期終了なし。
-        eval_metric (str): 最良チェックポイントおよび早期終了の判定に使用するメトリクス名 ('composite_metric', 'choice_accuracy', 'accuracy', 'loss' 等)。
+        eval_metric (str): 最良チェックポイントおよび早期終了の判定に使用するメトリクス名。大きいほど良い指標 ('composite_metric', 'choice_accuracy', 'accuracy', 'score_qwk', 'noul_auc' 等) と、小さいほど良い指標 ('loss', 'score_mae', 'score_normalized_rps', 'choice_ece' 等) を、向きに従って比較する。向きの不明な名前と、検証の結果に無い名前は ValueError になる。
         evaluate_position_bias (bool): 検証フェーズで Choice 型の選択肢順序シャッフル不変性 (位置バイアス) を自動評価するかどうか。
         seed (int): 乱数シード。
         output_dir (str): 成果物およびログのベース出力ディレクトリ。

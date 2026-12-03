@@ -48,7 +48,14 @@ from training.diagnostics import (
     validate_type_diagnostics_settings,
 )
 from training.loss import SCORE_TYPE_KEY, JevMultiTaskLoss, resolve_question_type_key
+from training.metric_selection import (
+    initial_best_value,
+    is_improvement,
+    read_eval_metric,
+    resolve_metric_direction,
+)
 from training.metrics import MetricsTracker
+from training.validation_metrics import ValidationSampleCollector
 
 logger = logging.getLogger(__name__)
 
@@ -317,6 +324,7 @@ class SFTTrainer:
         validate_type_diagnostics_settings(
             config.type_grad_norm_interval, config.confident_wrong_threshold
         )
+        resolve_metric_direction(config.eval_metric)
         self.config = config
         self.accelerator = accelerator or Accelerator(
             mixed_precision=config.mixed_precision,
@@ -391,7 +399,6 @@ class SFTTrainer:
         # `prepare_data` が訓練 DataLoader 用に作る。差し替えたデータでは None のままである。
         self.train_sampler: TypeTemperatureSampler | None = None
 
-        self.best_metric = -1.0
         self.metrics_history: list[dict[str, Any]] = []
         self.val_samples: list[UnifiedSample] = []
 
@@ -691,6 +698,8 @@ class SFTTrainer:
         model.eval()
         self.metrics_tracker.reset()
         eval_type_diagnostics = TypeDiagnosticsTracker()
+        # 較正と順序の指標は、サンプルごとの確率を集め、検証の終わりに一度に計算する。
+        distribution_collector = ValidationSampleCollector()
 
         device = next(model.parameters()).device
         with torch.no_grad():
@@ -740,9 +749,16 @@ class SFTTrainer:
                     question_types=batch["question_types"],
                     is_negatives=batch["is_negatives"],
                 )
+                distribution_collector.add(
+                    logits=logits,
+                    labels=labels,
+                    op_mask=op_mask,
+                    question_types=batch["question_types"],
+                )
 
         metrics = self.metrics_tracker.compute()
         metrics.update(eval_type_diagnostics.type_loss_summary())
+        metrics.update(distribution_collector.compute())
 
         # 位置バイアス検証の実行 (Choice 型の順序不変性評価)
         if self.config.evaluate_position_bias and self.val_samples:
@@ -998,9 +1014,8 @@ class SFTTrainer:
         # 5. 初期ゼロショット検証 (ランダム水準の記録)
         initial_val_metrics = self.evaluate(prepared_model, prepared_val_loader)
         eval_key = self.config.eval_metric
-        initial_eval_metric = float(
-            initial_val_metrics.get(eval_key, initial_val_metrics.get("accuracy", 0.0))
-        )
+        eval_direction = resolve_metric_direction(eval_key)
+        initial_eval_metric = read_eval_metric(initial_val_metrics, eval_key)
         logger.info(
             "初期ゼロショット検証: Loss=%.4f, Acc=%.4f (%s=%.4f)。",
             initial_val_metrics["loss"],
@@ -1013,7 +1028,7 @@ class SFTTrainer:
         )
 
         # 6. 学習ループ
-        best_metric_val = -1.0
+        best_metric_val = initial_best_value(eval_direction)
         best_epoch = 0
         patience_counter = 0
 
@@ -1031,9 +1046,17 @@ class SFTTrainer:
             )
 
             val_metrics = self.evaluate(prepared_model, prepared_val_loader)
-            current_metric = float(
-                val_metrics.get(eval_key, val_metrics.get("accuracy", 0.0))
-            )
+            if eval_key in val_metrics:
+                current_metric = read_eval_metric(val_metrics, eval_key)
+            else:
+                # ゼロショットの検証には出ていた指標が、エポックの検証で定義できなかった場合
+                # (正解と予測が単一の段階に揃った Score の QWK など)。学習は止めず、改善とみなさない。
+                current_metric = float("nan")
+                logger.warning(
+                    "エポック %d の検証の結果に指標 %s が無いため、改善とみなしません。",
+                    epoch,
+                    eval_key,
+                )
             logger.info(
                 "エポック %d 完了: Train Loss=%.4f, Val Loss=%.4f, Val Acc=%.4f (%s=%.4f)。",
                 epoch,
@@ -1052,7 +1075,7 @@ class SFTTrainer:
                 }
             )
 
-            is_best = current_metric > best_metric_val
+            is_best = is_improvement(current_metric, best_metric_val, eval_direction)
             if is_best:
                 best_metric_val = current_metric
                 best_epoch = epoch

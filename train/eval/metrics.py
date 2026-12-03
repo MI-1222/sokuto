@@ -40,6 +40,9 @@ from scipy import stats
 DEFAULT_NUM_BINS = 10
 """Adaptive ECE のビン数の既定値。"""
 
+DEFAULT_MIN_SAMPLES_PER_BIN = 20
+"""件数に合わせて ECE のビン数を決めるときの、1 ビンあたりの最小の件数。"""
+
 DEFAULT_TARGET_ACCURACIES: tuple[float, ...] = (0.95, 0.98)
 """選択的分類で、自動実行率を求める選択精度の既定値。"""
 
@@ -260,6 +263,38 @@ def adaptive_ece(
         )
         ece += bin_index.size / total * gap
     return ece
+
+
+def adaptive_bin_count(
+    count: int,
+    max_bins: int = DEFAULT_NUM_BINS,
+    min_samples_per_bin: int = DEFAULT_MIN_SAMPLES_PER_BIN,
+) -> int:
+    """件数に合わせて、ECE のビン数を決める。
+
+    1 ビンあたりの件数が `min_samples_per_bin` を下回らないよう、`count // min_samples_per_bin` を
+    ビン数とし、1 以上 `max_bins` 以下に収める。件数の少ない型で、ビンごとの平均が 1 件の揺れに
+    左右されることを避ける。
+
+    Args:
+        count (int): 指標に使うサンプルの件数。
+        max_bins (int): ビン数の上限。
+        min_samples_per_bin (int): 1 ビンあたりの最小の件数。
+
+    Returns:
+        int: ビン数 (1 以上 `max_bins` 以下)。
+
+    Raises:
+        ValueError: `count`、`max_bins`、`min_samples_per_bin` のいずれかが 1 未満の場合。
+    """
+    for name, value in (
+        ("count", count),
+        ("max_bins", max_bins),
+        ("min_samples_per_bin", min_samples_per_bin),
+    ):
+        if value < 1:
+            raise ValueError(f"{name} は 1 以上にする必要があります: {value}。")
+    return max(1, min(max_bins, count // min_samples_per_bin))
 
 
 def normalized_rps(probabilities: FloatArray, labels: NDArray[np.int64]) -> float:

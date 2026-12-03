@@ -186,6 +186,11 @@ uv run python main.py \
 
 $$\text{composite\_metric} = 0.50 \times \text{Acc}_{\text{choice}} + 0.25 \times \max(0.0, 1.0 - \min(\text{MAE}_{\text{score}}, 1.0)) + 0.25 \times \text{Acc}_{\text{noul}}$$
 
+検証の指標には、型ごとの較正と順序の指標も含まれます。Choice の `choice_ece`、Score の `score_qwk`・`score_mae_normalized`(段階数 K − 1 で割った MAE)・`score_normalized_rps`・`score_ece`、Noul の `noul_auc`・`noul_ece` です。
+定義は評価ハーネス([`train/eval/metrics.py`](../../train/eval/metrics.py))と同じで、ECE の区間の数は件数に合わせて決まります(1 区間あたり 20 件を下限とし、最大 10 区間)。これらは検証の終わりにまとめて計算し、訓練のステップでは計算しません。
+
+最良チェックポイントと早期終了の判定には、`eval_metric` で指定した指標を使います。指標ごとに向きが決まっており、`composite_metric`・各正解率・`score_qwk`・`noul_auc` は大きいほど良く、`loss`・`score_mae`・`score_normalized_rps`・各 ECE は小さいほど良い指標として比べます。向きの不明な名前と、検証の結果に無い名前を指定すると `ValueError` になります。
+
 ※ なお、選択肢順序シャッフルに対する位置バイアス(変動幅 $\Delta p_{\max}$ や合格率 Pass Rate)は、`evaluate_position_bias: true` 設定時に独立して自動計測・追跡されます。
 
 SFT 完了後、出力された最良チェックポイントを

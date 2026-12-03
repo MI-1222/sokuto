@@ -1621,3 +1621,267 @@ def test_sft_trainer_evaluate_reports_type_losses(tmp_path: Path) -> None:
         assert metrics[f"loss_{key}"] > 0.0, key
     assert "type_grad_norms" not in metrics
     assert "score_confident_wrong" not in metrics
+
+
+# ---------------------------------------------------------------------------
+# 検証の分布指標と、最良チェックポイントの判定の向き
+# ---------------------------------------------------------------------------
+
+
+def test_sft_trainer_evaluate_reports_calibration_and_ordinal_metrics(
+    tmp_path: Path,
+) -> None:
+    """検証の指標に、各型の ECE、Score の正規化 MAE と正規化 RPS、Noul の AUC が入ることを確かめる。
+
+    正規化 MAE は、`MetricsTracker` の `score_mae` (段階の差) を K - 1 = 2 で割った値と一致する。
+    """
+    trainer, model, _ = _build_diagnostics_trainer(tmp_path, type_grad_norm_interval=0)
+    batch = _mixed_type_train_batch(["choice", "score", "noul"] * 4, seed=7)
+
+    metrics = trainer.evaluate(model, cast(DataLoader[dict[str, Any]], [batch]))
+
+    for key in (
+        "choice_ece",
+        "score_mae_normalized",
+        "score_normalized_rps",
+        "score_ece",
+        "noul_ece",
+        "noul_auc",
+    ):
+        assert key in metrics, key
+        assert 0.0 <= metrics[key] <= 1.0, key
+    assert metrics["score_mae_normalized"] == pytest.approx(
+        metrics["score_mae"] / 2, abs=1e-4
+    )
+
+
+def test_sft_trainer_train_epoch_does_not_collect_validation_samples(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """訓練のステップでは、検証の分布指標の集計を行わないことを確かめる。"""
+    from training.validation_metrics import ValidationSampleCollector
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("訓練のステップで検証の分布指標を集めた。")
+
+    monkeypatch.setattr(ValidationSampleCollector, "add", fail)
+    trainer, model, dataset = _build_diagnostics_trainer(
+        tmp_path, type_grad_norm_interval=0
+    )
+    batch = _mixed_type_train_batch(["choice", "score", "noul"], seed=8)
+
+    metrics = _run_train_epoch(trainer, model, dataset, [batch])
+
+    assert "choice_ece" not in metrics
+    assert "score_qwk" not in metrics
+
+
+def test_sft_trainer_rejects_eval_metric_without_known_direction(
+    tmp_path: Path,
+) -> None:
+    """向きの分からない `eval_metric` が、データを読む前の構築の時点で ValueError になることを確かめる。"""
+    config = SFTConfig(output_dir=str(tmp_path / "runs"), eval_metric="unknown_metric")
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+
+    with pytest.raises(ValueError, match="unknown_metric"):
+        SFTTrainer(
+            config=config,
+            model=model,
+            tokenizer=cast(PreTrainedTokenizerFast, DummyTokenizer()),
+            op_token_id=99,
+        )
+
+
+def _build_scripted_trainer(
+    tmp_path: Path, scripted: list[dict[str, float]], **config_overrides: Any
+) -> SFTTrainer:
+    """`evaluate` が、あらかじめ決めた検証の指標を順に返す Trainer を作る。
+
+    1 回目はゼロショットの検証で、2 回目以降がエポックごとの検証になる。
+    """
+    config = SFTConfig(
+        batch_size=2,
+        gradient_accumulation_steps=1,
+        output_dir=str(tmp_path / "runs"),
+        type_grad_norm_interval=0,
+        **config_overrides,
+    )
+    model = JevDecisionModel(
+        backbone=_LayeredDummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    tokenizer = cast(PreTrainedTokenizerFast, DummyTokenizer())
+    dataset = SFTDataset(samples=[], tokenizer=tokenizer, op_token_id=99)
+    batch = _mixed_type_train_batch(["choice", "score", "noul"], seed=9)
+    loader = cast(DataLoader[dict[str, Any]], [batch])
+    queue = list(scripted)
+
+    class ScriptedTrainer(SFTTrainer):
+        """検証の指標を台本どおりに返す Trainer。"""
+
+        def prepare_data(
+            self,
+        ) -> tuple[DataLoader[dict[str, Any]], DataLoader[dict[str, Any]], SFTDataset]:
+            return loader, loader, dataset
+
+        def evaluate(
+            self, model: nn.Module, val_loader: DataLoader[dict[str, Any]]
+        ) -> dict[str, Any]:
+            return dict(queue.pop(0))
+
+    return ScriptedTrainer(
+        config=config, model=model, tokenizer=tokenizer, op_token_id=99
+    )
+
+
+def _scripted_metrics(accuracy: float, **extra: float) -> dict[str, float]:
+    """台本の検証の指標を作る。`loss` と `accuracy` は、ログの出力に必要である。"""
+    return {"loss": 1.0, "accuracy": accuracy, **extra}
+
+
+def test_sft_trainer_train_keeps_lowest_value_of_minimized_metric_as_best(
+    tmp_path: Path,
+) -> None:
+    """小さいほど良い指標を `eval_metric` に指定すると、その値が最小のエポックが最良になることを確かめる。
+
+    `score_mae` は 0.5、0.2、0.3 と動く。正解率は上がり続けるため、
+    向きを見ない実装は、最後のエポックを最良にする。
+    """
+    scripted = [
+        _scripted_metrics(0.1, score_mae=0.9),
+        _scripted_metrics(0.2, score_mae=0.5),
+        _scripted_metrics(0.3, score_mae=0.2),
+        _scripted_metrics(0.4, score_mae=0.3),
+    ]
+    trainer = _build_scripted_trainer(
+        tmp_path, scripted, num_epochs=3, eval_metric="score_mae"
+    )
+
+    summary = trainer.train()
+
+    assert summary["best_epoch"] == 2
+    assert summary["best_metric"] == pytest.approx(0.2)
+
+
+def test_sft_trainer_train_keeps_highest_value_of_maximized_metric_as_best(
+    tmp_path: Path,
+) -> None:
+    """大きいほど良い指標では、値が最大のエポックが最良のままになることを確かめる。"""
+    scripted = [
+        _scripted_metrics(0.1, score_qwk=0.0),
+        _scripted_metrics(0.2, score_qwk=0.4),
+        _scripted_metrics(0.3, score_qwk=-0.5),
+        _scripted_metrics(0.4, score_qwk=0.1),
+    ]
+    trainer = _build_scripted_trainer(
+        tmp_path, scripted, num_epochs=3, eval_metric="score_qwk"
+    )
+
+    summary = trainer.train()
+
+    assert summary["best_epoch"] == 1
+    assert summary["best_metric"] == pytest.approx(0.4)
+
+
+def test_sft_trainer_train_counts_patience_by_direction_of_minimized_metric(
+    tmp_path: Path,
+) -> None:
+    """小さいほど良い指標では、値が上がったエポックだけが早期終了の待ちを進めることを確かめる。
+
+    `score_ece` は 0.5、0.4、0.6、0.7 と動く。許容 1 エポックなら、3 エポック目で打ち切る。
+    向きを見ない実装は、下がり続ける 1 から 2 エポック目で待ちが進み、2 エポック目で打ち切る。
+    """
+    scripted = [
+        _scripted_metrics(0.1, score_ece=0.9),
+        _scripted_metrics(0.2, score_ece=0.5),
+        _scripted_metrics(0.2, score_ece=0.4),
+        _scripted_metrics(0.2, score_ece=0.6),
+        _scripted_metrics(0.2, score_ece=0.7),
+    ]
+    trainer = _build_scripted_trainer(
+        tmp_path,
+        scripted,
+        num_epochs=4,
+        eval_metric="score_ece",
+        early_stopping_patience=1,
+    )
+
+    summary = trainer.train()
+
+    assert summary["best_epoch"] == 2
+    assert len(summary["metrics_history"]) == 4
+
+
+def test_sft_trainer_train_rejects_eval_metric_missing_from_validation_metrics(
+    tmp_path: Path,
+) -> None:
+    """検証の結果に無い指標が、accuracy に置き換えられず ValueError になることを確かめる。"""
+    scripted = [_scripted_metrics(0.1), _scripted_metrics(0.2)]
+    trainer = _build_scripted_trainer(
+        tmp_path, scripted, num_epochs=1, eval_metric="score_qwk"
+    )
+
+    with pytest.raises(ValueError, match="score_qwk"):
+        trainer.train()
+
+
+def test_sft_trainer_train_treats_metric_missing_after_zero_shot_as_no_improvement(
+    tmp_path: Path,
+) -> None:
+    """ゼロショットでは出ていた指標が途中のエポックで欠けても、学習を止めず改善とみなさないことを確かめる。
+
+    `score_qwk` は、正解と予測が単一の段階に揃うと定義できず、検証の結果から欠ける。
+    1 エポック目で欠けても、2 エポック目の値が最良になる。
+    """
+    scripted = [
+        _scripted_metrics(0.1, score_qwk=0.0),
+        _scripted_metrics(0.2),
+        _scripted_metrics(0.3, score_qwk=0.3),
+    ]
+    trainer = _build_scripted_trainer(
+        tmp_path, scripted, num_epochs=2, eval_metric="score_qwk"
+    )
+
+    summary = trainer.train()
+
+    assert summary["best_epoch"] == 2
+    assert summary["best_metric"] == pytest.approx(0.3)
+
+
+def test_sft_trainer_evaluate_distribution_metrics_match_collector_on_model_outputs(
+    tmp_path: Path,
+) -> None:
+    """`evaluate` が出す分布指標が、同じ出力をコレクターに渡した値と一致することを確かめる。
+
+    ロジット、正解、マスク、質問種別の受け渡しの取り違えを検出する。
+    """
+    from training.validation_metrics import ValidationSampleCollector
+
+    trainer, model, _ = _build_diagnostics_trainer(tmp_path, type_grad_norm_interval=0)
+    batch = _mixed_type_train_batch(["choice", "score", "noul"] * 4, seed=11)
+
+    metrics = trainer.evaluate(model, cast(DataLoader[dict[str, Any]], [batch]))
+
+    model.eval()
+    with torch.no_grad():
+        logits = model(
+            input_ids=batch["input_ids"],
+            attention_mask=batch["attention_mask"],
+            op_indices=batch["op_indices"],
+            op_mask=batch["op_mask"],
+            question_type=batch["question_types"],
+        )
+    collector = ValidationSampleCollector()
+    collector.add(
+        logits=logits,
+        labels=batch["labels"],
+        op_mask=batch["op_mask"],
+        question_types=batch["question_types"],
+    )
+    expected = collector.compute()
+    assert expected
+    for name, value in expected.items():
+        assert metrics[name] == pytest.approx(value, abs=1e-6), name

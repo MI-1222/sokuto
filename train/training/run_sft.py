@@ -140,7 +140,7 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
         "--eval-metric",
         type=str,
         default=None,
-        help="早期終了および最良判定に使用する評価メトリクス名。",
+        help="早期終了および最良判定に使用する評価メトリクス名 (composite_metric、loss、score_mae、choice_ece など)。大きいほど良いか小さいほど良いかは指標ごとに決まり、不明な名前は拒否する。",
     )
     parser.add_argument(
         "--evaluate-position-bias",

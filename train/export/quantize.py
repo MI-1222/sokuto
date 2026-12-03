@@ -98,10 +98,11 @@ class QuantizeResult:
         original_size_bytes (int): 量子化前のファイルサイズ (バイト)。
         quantized_size_bytes (int): 量子化後のファイルサイズ (バイト)。
         compression_ratio (float): 圧縮率 (1.0 - quantized / original)。
-        parity_passed (bool): パリティ検証に合格したかどうか。
+        parity_passed (bool | None): パリティ検証に合格したかどうか。
+            検証を省いた場合は None で、合格とも不合格とも見なさない。
         top1_agreement_rate (float | None): FP32 と INT8 の Top-1 決定一致率。
             FP32 側の上位 2 候補の確率の差が `PARITY_DECISION_MARGIN` 以上の入力での値。
-            該当する入力が無く、判定の一致を確かめられなかった場合は None。
+            該当する入力が無く、判定の一致を確かめられなかった場合と、検証を省いた場合は None。
         max_abs_error (float): ロジットの最大絶対誤差。
         mean_abs_error (float): ロジットの平均絶対誤差。
         excluded_nodes (list[str]): 量子化から除外したノードの名前。
@@ -116,7 +117,7 @@ class QuantizeResult:
     original_size_bytes: int
     quantized_size_bytes: int
     compression_ratio: float
-    parity_passed: bool
+    parity_passed: bool | None
     top1_agreement_rate: float | None
     max_abs_error: float
     mean_abs_error: float
@@ -131,8 +132,11 @@ class QuantizeResult:
 
     @property
     def rejected(self) -> bool:
-        """パリティ検証かグラフの監査に不合格で、モデルを改名して退避したかどうか。"""
-        return not self.parity_passed or not self.audit_passed
+        """パリティ検証かグラフの監査に不合格で、モデルを改名して退避したかどうか。
+
+        検証を省いた場合 (`parity_passed` が None) は、検証の不合格に数えない。
+        """
+        return self.parity_passed is False or not self.audit_passed
 
     def to_dict(self) -> dict[str, Any]:
         """辞書形式に変換する。
@@ -858,6 +862,7 @@ def create_quantized_bundle(
             監査の基準にする決定ヘッドの重みを読む。
         per_channel (bool): チャンネル単位量子化フラグ。
         verify (bool): パリティ検証を実施するかどうか。
+            False の場合は、結果の `parity_passed` と `top1_agreement_rate` を None にする。
 
     Returns:
         QuantizeResult: 量子化、検証、監査の要約結果。
@@ -913,6 +918,10 @@ def create_quantized_bundle(
         logger.info("量子化後のモデルの情報を calibration.json に記録しました。")
 
     # 3. パリティ検証と、4. グラフの監査。例外で落ちた場合も、不合格のモデルを残さない。
+    passed: bool | None = None
+    agreement: float | None = None
+    max_err = 0.0
+    mean_err = 0.0
     try:
         if verify:
             passed, agreement, max_err, mean_err = verify_quantized_parity(
@@ -920,13 +929,11 @@ def create_quantized_bundle(
                 int8_model_path=out_model,
                 tokenizer_path=src_dir / "tokenizer.json",
             )
-        else:
-            passed, agreement, max_err, mean_err = True, 1.0, 0.0, 0.0
         audit_violations = audit_quantized_bundle(src_model, out_model, head, quantized)
     except Exception:
         reject_model(out_model)
         raise
-    if not passed or audit_violations:
+    if passed is False or audit_violations:
         out_model = reject_model(out_model)
 
     result = QuantizeResult(
@@ -1030,7 +1037,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             verify=args.verify,
         )
         print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
-        if not result.parity_passed or not result.audit_passed:
+        if result.rejected:
             sys.exit(2)
     except Exception:
         logger.exception("量子化処理に失敗しました。")

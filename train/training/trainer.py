@@ -34,6 +34,12 @@ from transformers import (
 from data.builders import UnifiedDatasetBuilder
 from data.dataset import JevDataset, pad_jev_collate_fn
 from data.formatter import format_prompt, tokenize_sample
+from data.length_grouping import (
+    LengthGroupedBatchSampler,
+    compute_padding_ratio,
+    compute_token_lengths,
+    validate_length_grouping_settings,
+)
 from data.schema import QuestionType, UnifiedSample
 from data.type_sampler import TypeTemperatureSampler, validate_type_sampling_alpha
 from models.backbone import prepare_backbone_and_tokenizer, save_tokenizer_for_runtime
@@ -322,6 +328,10 @@ class SFTTrainer:
             accelerator (Accelerator | None): Accelerate インスタンス。
         """
         validate_type_sampling_alpha(config.type_sampling_alpha)
+        if config.length_grouping:
+            validate_length_grouping_settings(
+                config.batch_size, config.length_group_chunk_multiplier
+            )
         validate_type_diagnostics_settings(
             config.type_grad_norm_interval, config.confident_wrong_threshold
         )
@@ -399,6 +409,11 @@ class SFTTrainer:
 
         # `prepare_data` が訓練 DataLoader 用に作る。差し替えたデータでは None のままである。
         self.train_sampler: TypeTemperatureSampler | None = None
+        # 長さ順のバッチ化が有効な場合に、`prepare_data` が作る。`train_sampler` を包む。
+        self.train_batch_sampler: LengthGroupedBatchSampler | None = None
+        # 長さ順のバッチ化の、最初のエポックの計画。まとめる前 (`before`) とまとめた後 (`after`) の
+        # パディングの割合を持つ。無効な場合と、差し替えたデータでは None のままである。
+        self.padding_plan: dict[str, float] | None = None
 
         self.metrics_history: list[dict[str, Any]] = []
         self.val_samples: list[UnifiedSample] = []
@@ -468,12 +483,47 @@ class SFTTrainer:
             alpha=self.config.type_sampling_alpha,
             seed=self.config.seed,
         )
-        train_loader: DataLoader[dict[str, Any]] = DataLoader(
-            train_dataset,
-            batch_size=self.config.batch_size,
-            sampler=self.train_sampler,
-            collate_fn=lambda b: sft_collate_fn(b, pad_token_id=pad_id),
-        )
+        self.train_batch_sampler = None
+        self.padding_plan = None
+        train_loader: DataLoader[dict[str, Any]]
+        if self.config.length_grouping:
+            # 型の抽出確率を保ったまま、長さの近いサンプルを同じバッチへまとめる。
+            # トークン長は、学習の前に 1 回だけ求める。
+            token_lengths = compute_token_lengths(
+                train_samples,
+                self.tokenizer,
+                self.op_token_id,
+                self.config.max_sequence_length,
+            )
+            self.train_batch_sampler = LengthGroupedBatchSampler(
+                self.train_sampler,
+                token_lengths,
+                batch_size=self.config.batch_size,
+                chunk_multiplier=self.config.length_group_chunk_multiplier,
+                seed=self.config.seed,
+            )
+            plain_batches, grouped_batches = self.train_batch_sampler.plan_epoch()
+            self.padding_plan = {
+                "before": compute_padding_ratio(token_lengths, plain_batches),
+                "after": compute_padding_ratio(token_lengths, grouped_batches),
+            }
+            logger.info(
+                "長さ順のバッチ化: パディングの割合 %.1f%% -> %.1f%% (最初のエポックの計画)。",
+                self.padding_plan["before"] * 100.0,
+                self.padding_plan["after"] * 100.0,
+            )
+            train_loader = DataLoader(
+                train_dataset,
+                batch_sampler=self.train_batch_sampler,
+                collate_fn=lambda b: sft_collate_fn(b, pad_token_id=pad_id),
+            )
+        else:
+            train_loader = DataLoader(
+                train_dataset,
+                batch_size=self.config.batch_size,
+                sampler=self.train_sampler,
+                collate_fn=lambda b: sft_collate_fn(b, pad_token_id=pad_id),
+            )
 
         val_loader: DataLoader[dict[str, Any]] = DataLoader(
             val_dataset,
@@ -503,7 +553,7 @@ class SFTTrainer:
 
         内部ロジック:
         1. train_dataset.set_epoch(epoch) を呼び出し、候補シャッフルシードを更新する。
-           型のサンプラーがあれば、抽出順も更新する。
+           型のサンプラーと、長さ順のバッチサンプラーがあれば、抽出順とバッチの順も更新する。
         2. 各バッチでフォワード計算、op_mask によるマスク付き損失計算を実施する。
         3. 勾配蓄積と clip_grad_norm_ を経てオプティマイザを更新する。
         4. 型ごとの損失と、Score で確信を持って誤ったサンプルの件数を、毎バッチ集計する。
@@ -526,7 +576,8 @@ class SFTTrainer:
                 `score_confident_wrong`、`score_samples`、`score_confident_wrong_rate`、
                 `type_grad_norms` (測定ごとの記録の一覧。各記録は、エポック番号 `epoch`、
                 エポック内のバッチ番号 `step` (1 始まり)、型ごとの勾配ノルム、
-                そのバッチの `score_confident_wrong` と `score_samples` を持つ) を含む。
+                そのバッチの `score_confident_wrong` と `score_samples` を持つ)、
+                `padding_ratio` (attention mask が 0 のトークンの割合。バッチが 0 件なら省く) を含む。
         """
         # エポック連動動的シャッフルを更新 (位置バイアス排除)
         train_dataset.set_epoch(epoch)
@@ -534,6 +585,9 @@ class SFTTrainer:
         # サンプラーのエポックを上書きする。どの経路でも同じ順序になるよう、1 を引いて渡す。
         if self.train_sampler is not None:
             self.train_sampler.set_epoch(epoch - 1)
+        # バッチサンプラーは、元のサンプラーにもエポックを伝える。
+        if self.train_batch_sampler is not None:
+            self.train_batch_sampler.set_epoch(epoch - 1)
 
         model.train()
         self.metrics_tracker.reset()
@@ -542,9 +596,14 @@ class SFTTrainer:
 
         total_batches = len(train_loader)
         device = next(model.parameters()).device
+        # パディングの割合の集計。有効なトークン数は、同期を避けるためエポックの終わりまでデバイスに置く。
+        padded_tokens = 0
+        real_tokens = torch.zeros((), dtype=torch.long, device=device)
         for step, batch in enumerate(train_loader):
             input_ids = batch["input_ids"].to(device)
             attention_mask = batch["attention_mask"].to(device)
+            padded_tokens += attention_mask.numel()
+            real_tokens += attention_mask.sum()
             op_indices = batch["op_indices"].to(device)
             op_mask = batch["op_mask"].to(device)
             labels = batch["labels"].to(device)
@@ -668,7 +727,16 @@ class SFTTrainer:
                     }
                 )
 
-        return {**self.metrics_tracker.compute(), **self.type_diagnostics.summary()}
+        epoch_metrics = {
+            **self.metrics_tracker.compute(),
+            **self.type_diagnostics.summary(),
+        }
+        # バッチが 0 件のエポックは、割合を 0 と偽らず省く。
+        if padded_tokens > 0:
+            epoch_metrics["padding_ratio"] = (
+                padded_tokens - int(real_tokens.item())
+            ) / padded_tokens
+        return epoch_metrics
 
     def evaluate(
         self,
@@ -955,7 +1023,8 @@ class SFTTrainer:
             progress_callback (Callable[[dict[str, Any]], None] | None): 進捗通知コールバック。
 
         Returns:
-            dict[str, Any]: 最終結果サマリー辞書。
+            dict[str, Any]: 最終結果サマリー辞書。長さ順のバッチ化が有効なら、`padding_plan`
+                (最初のエポックの、まとめる前後のパディングの割合) を含む。無効なら None。
         """
         logger.info("=== SFT 学習開始 (出力先: %s) ===", self.run_dir)
 
@@ -1124,6 +1193,13 @@ class SFTTrainer:
             if best_epoch < len(self.metrics_history)
             else {}
         )
+        # 長さ順のバッチ化が有効なときだけ、最初のエポックの計画を残す。
+        padding_plan_line = (
+            f"- **Padding Ratio (plan, first epoch)**: "
+            f"{self.padding_plan['before']:.1%} -> {self.padding_plan['after']:.1%}\n"
+            if self.padding_plan is not None
+            else ""
+        )
         summary_text = (
             f"# SFT Training Summary\n\n"
             f"- **Run Directory**: `{self.run_dir}`\n"
@@ -1131,7 +1207,8 @@ class SFTTrainer:
             f"- **Epochs Trained**: {min(epoch, self.config.num_epochs)}\n"
             f"- **Best Epoch**: {best_epoch}\n"
             f"- **Best {eval_key}**: {best_metric_val:.4f}\n"
-            f"- **Initial Zero-Shot Accuracy**: {initial_val_metrics['accuracy']:.4f}\n\n"
+            f"- **Initial Zero-Shot Accuracy**: {initial_val_metrics['accuracy']:.4f}\n"
+            f"{padding_plan_line}\n"
             f"## Final Validation Metrics (Best Checkpoint)\n\n"
             f"```json\n{json.dumps(best_val_data, indent=2, ensure_ascii=False)}\n```\n"
         )
@@ -1151,5 +1228,6 @@ class SFTTrainer:
             "best_metric": best_metric_val,
             "eval_metric": eval_key,
             "initial_accuracy": initial_val_metrics["accuracy"],
+            "padding_plan": self.padding_plan,
             "metrics_history": self.metrics_history,
         }

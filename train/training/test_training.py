@@ -4,6 +4,8 @@
 多面的メトリクス集計、および小規模学習ループの統合動作を検証する。
 """
 
+import dataclasses
+import random
 from collections import Counter
 from pathlib import Path
 from typing import Any, cast
@@ -16,6 +18,10 @@ from torch.utils.data import DataLoader, Dataset, SequentialSampler
 from transformers import ModernBertConfig, ModernBertModel, PreTrainedTokenizerFast
 
 from data.formatter import format_prompt
+from data.length_grouping import (
+    LengthGroupedBatchSampler,
+    compute_padding_ratio,
+)
 from data.schema import QuestionType, UnifiedSample
 from data.type_sampler import TypeTemperatureSampler
 from models.backbone import DEFAULT_MODERNBERT_MODEL_ID, prepare_backbone_and_tokenizer
@@ -1064,15 +1070,25 @@ class _FakeBuilder:
 
 
 def _build_trainer_with_fake_builder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alpha: float
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    alpha: float,
+    **config_overrides: Any,
 ) -> SFTTrainer:
-    """データセット構築器を差し替えた `SFTTrainer` を作る。"""
+    """データセット構築器を差し替えた `SFTTrainer` を作る。
+
+    `DummyTokenizer` はトークナイズできないため、既定では長さ順のバッチ化を無効にして、
+    型の温度サンプラーだけを確かめる。長さ順のバッチ化を確かめるテストは、有効にして、
+    トークン長の算出を差し替える。
+    """
     monkeypatch.setattr("training.trainer.UnifiedDatasetBuilder", _FakeBuilder)
+    overrides: dict[str, Any] = {"length_grouping": False, **config_overrides}
     config = SFTConfig(
         type_sampling_alpha=alpha,
         batch_size=4,
         seed=13,
         output_dir=str(tmp_path / "runs"),
+        **overrides,
     )
     model = JevDecisionModel(
         backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
@@ -2031,3 +2047,500 @@ def test_sft_trainer_evaluate_distribution_metrics_match_collector_on_model_outp
     assert expected
     for name, value in expected.items():
         assert metrics[name] == pytest.approx(value, abs=1e-6), name
+
+
+# --- 長さの近いサンプルのバッチ化 ---
+
+
+def _patch_token_lengths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[dict[str, Any]]:
+    """トークン長の算出を、決まった値を返す関数に差し替え、呼び出しの記録を返す。"""
+    calls: list[dict[str, Any]] = []
+
+    def fake_lengths(
+        samples: Any, tokenizer: Any, op_token_id: int, max_length: int
+    ) -> list[int]:
+        calls.append(
+            {
+                "samples": samples,
+                "tokenizer": tokenizer,
+                "op_token_id": op_token_id,
+                "max_length": max_length,
+            }
+        )
+        return [(index * 7) % 23 + 5 for index in range(len(samples))]
+
+    monkeypatch.setattr("training.trainer.compute_token_lengths", fake_lengths)
+    return calls
+
+
+def test_sft_config_length_grouping_fields_default_and_roundtrip(
+    tmp_path: Path,
+) -> None:
+    """長さ順のバッチ化の設定の既定、保存、旧い設定の読み込みを確かめる。"""
+    default = SFTConfig()
+    assert default.length_grouping is True
+    assert default.length_group_chunk_multiplier == 50
+
+    config = SFTConfig(length_grouping=False, length_group_chunk_multiplier=7)
+    restored_yaml = SFTConfig.from_yaml(config.save_yaml(tmp_path / "config.yaml"))
+    assert restored_yaml.length_grouping is False
+    assert restored_yaml.length_group_chunk_multiplier == 7
+    restored_json = SFTConfig.from_json(config.save_json(tmp_path / "config.json"))
+    assert restored_json.length_grouping is False
+    assert restored_json.length_group_chunk_multiplier == 7
+
+    # キーが無い旧い設定は、既定値で読み込まれる。
+    legacy = SFTConfig.from_dict({"batch_size": 8})
+    assert legacy.length_grouping is True
+    assert legacy.length_group_chunk_multiplier == 50
+
+
+@pytest.mark.parametrize("multiplier", [0, -1])
+def test_sft_trainer_rejects_invalid_chunk_multiplier_when_grouping_enabled(
+    tmp_path: Path, multiplier: int
+) -> None:
+    """長さ順のバッチ化が有効なとき、倍数が 1 未満だと構築時に `ValueError` になることを確かめる。"""
+    config = SFTConfig(
+        length_grouping=True,
+        length_group_chunk_multiplier=multiplier,
+        output_dir=str(tmp_path / "runs"),
+    )
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    with pytest.raises(ValueError, match="chunk_multiplier"):
+        SFTTrainer(
+            config=config,
+            model=model,
+            tokenizer=cast(PreTrainedTokenizerFast, DummyTokenizer()),
+            op_token_id=99,
+        )
+
+
+def test_sft_trainer_ignores_chunk_multiplier_when_grouping_disabled(
+    tmp_path: Path,
+) -> None:
+    """長さ順のバッチ化が無効なら、倍数を検査しないことを確かめる。"""
+    config = SFTConfig(
+        length_grouping=False,
+        length_group_chunk_multiplier=0,
+        output_dir=str(tmp_path / "runs"),
+    )
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    SFTTrainer(
+        config=config,
+        model=model,
+        tokenizer=cast(PreTrainedTokenizerFast, DummyTokenizer()),
+        op_token_id=99,
+    )
+
+
+def test_sft_trainer_prepare_data_batches_train_loader_by_length(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """訓練 `DataLoader` が、温度サンプラーを包んだ長さ順のバッチサンプラーを使うことを確かめる。"""
+    calls = _patch_token_lengths(monkeypatch)
+    trainer = _build_trainer_with_fake_builder(
+        tmp_path,
+        monkeypatch,
+        alpha=0.5,
+        length_grouping=True,
+        length_group_chunk_multiplier=3,
+        max_sequence_length=1024,
+    )
+    train_loader, val_loader, train_dataset = trainer.prepare_data()
+
+    batch_sampler = train_loader.batch_sampler
+    assert isinstance(batch_sampler, LengthGroupedBatchSampler)
+    assert trainer.train_batch_sampler is batch_sampler
+    assert isinstance(trainer.train_sampler, TypeTemperatureSampler)
+    assert batch_sampler.sampler is trainer.train_sampler
+    assert batch_sampler.batch_size == 4
+    assert batch_sampler.chunk_multiplier == 3
+    assert batch_sampler.seed == 13
+
+    # トークン長は、訓練サンプルについて 1 回だけ求める (検証では求めない)。
+    assert len(calls) == 1
+    assert calls[0]["samples"] is train_dataset.samples
+    assert calls[0]["op_token_id"] == 99
+    assert calls[0]["max_length"] == 1024
+    assert batch_sampler.lengths == [(i * 7) % 23 + 5 for i in range(66)]
+
+    # バッチ数と各サンプルの出現回数は、温度サンプラーと変わらない。
+    assert len(train_loader) == 17
+    drawn = [index for batch in batch_sampler for index in batch]
+    assert Counter(drawn) == Counter(trainer.train_sampler)
+
+    # 検証の順は変えない。
+    assert isinstance(val_loader.sampler, SequentialSampler)
+    assert val_loader.batch_sampler is not batch_sampler
+
+
+def test_sft_trainer_prepare_data_keeps_type_quotas_with_length_grouping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """長さ順のバッチ化を入れても、型ごとの抽出件数が手計算の割当と一致することを確かめる。"""
+    _patch_token_lengths(monkeypatch)
+    trainer = _build_trainer_with_fake_builder(
+        tmp_path, monkeypatch, alpha=0.5, length_grouping=True
+    )
+    train_loader, _, train_dataset = trainer.prepare_data()
+    batch_sampler = cast(LengthGroupedBatchSampler, train_loader.batch_sampler)
+
+    # `test_sft_trainer_prepare_data_counts_synthetic_negatives_as_choice` と同じ割当。
+    drawn = Counter(
+        train_dataset.samples[index].question_type.value
+        for batch in batch_sampler
+        for index in batch
+    )
+    assert dict(drawn) == {"choice": 31, "noul": 20, "score": 15}
+
+
+def test_sft_trainer_prepare_data_without_grouping_keeps_type_sampler_and_skips_lengths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """無効にすると、従来どおり温度サンプラーを直接使い、トークン長を求めないことを確かめる。"""
+
+    def forbidden(*args: Any, **kwargs: Any) -> list[int]:
+        raise AssertionError("無効のときにトークン長を求めました。")
+
+    monkeypatch.setattr("training.trainer.compute_token_lengths", forbidden)
+    trainer = _build_trainer_with_fake_builder(
+        tmp_path, monkeypatch, alpha=0.5, length_grouping=False
+    )
+    train_loader, _, _ = trainer.prepare_data()
+
+    assert trainer.train_batch_sampler is None
+    assert trainer.padding_plan is None
+    assert isinstance(train_loader.sampler, TypeTemperatureSampler)
+
+
+def test_sft_trainer_prepare_data_records_padding_ratio_before_and_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """まとめる前後のパディングの割合が、計画の値として記録され、ログにも出ることを確かめる。"""
+    _patch_token_lengths(monkeypatch)
+    trainer = _build_trainer_with_fake_builder(
+        tmp_path, monkeypatch, alpha=0.5, length_grouping=True
+    )
+    with caplog.at_level("INFO", logger="training.trainer"):
+        train_loader, _, _ = trainer.prepare_data()
+    batch_sampler = cast(LengthGroupedBatchSampler, train_loader.batch_sampler)
+
+    plain, grouped = batch_sampler.plan_epoch()
+    before = compute_padding_ratio(batch_sampler.lengths, plain)
+    after = compute_padding_ratio(batch_sampler.lengths, grouped)
+    assert trainer.padding_plan == {"before": before, "after": after}
+    assert after < before
+    assert f"{before:.1%}" in caplog.text
+    assert f"{after:.1%}" in caplog.text
+
+
+@pytest.mark.parametrize("accumulation_steps", [1, 2])
+def test_accelerate_prepare_keeps_length_grouped_batches_unchanged(
+    accumulation_steps: int,
+) -> None:
+    """`accelerator.prepare` と勾配蓄積を通しても、バッチの中身と順序が変わらないことを確かめる。
+
+    反復のたびに、Accelerate が渡すエポック (0 始まり) で並びが決まる。
+    """
+    types = ["choice"] * 40 + ["noul"] * 14 + ["score"] * 7
+    lengths = [(index * 13) % 37 + 3 for index in range(len(types))]
+
+    def build() -> LengthGroupedBatchSampler:
+        sampler = TypeTemperatureSampler(types, alpha=0.5, seed=21)
+        return LengthGroupedBatchSampler(
+            sampler, lengths, batch_size=4, chunk_multiplier=3, seed=9
+        )
+
+    def expected_at(epoch: int) -> list[list[int]]:
+        fresh = build()
+        fresh.set_epoch(epoch)
+        return list(fresh)
+
+    dataset = cast(Dataset[int], list(range(len(types))))
+    loader: DataLoader[Any] = DataLoader(dataset, batch_sampler=build())
+    accelerator = Accelerator(gradient_accumulation_steps=accumulation_steps)
+    prepared = accelerator.prepare(loader)
+    model = nn.Linear(1, 1)
+
+    def collect() -> list[list[int]]:
+        batches: list[list[int]] = []
+        for batch in prepared:
+            with accelerator.accumulate(model):
+                batches.append([int(index) for index in batch])
+        return batches
+
+    first = collect()
+    second = collect()
+    assert first == expected_at(0)
+    assert second == expected_at(1)
+    assert first != second
+    assert len(prepared) == len(first)
+
+
+def test_sft_trainer_train_epoch_updates_batch_sampler_epoch(tmp_path: Path) -> None:
+    """`train_epoch` が、バッチサンプラーを経て、元のサンプラーのエポックも更新することを確かめる。"""
+    config = SFTConfig(batch_size=2, output_dir=str(tmp_path / "runs"))
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    tokenizer = cast(PreTrainedTokenizerFast, DummyTokenizer())
+    trainer = SFTTrainer(
+        config=config, model=model, tokenizer=tokenizer, op_token_id=99
+    )
+    sampler = TypeTemperatureSampler(["choice", "noul"], alpha=0.5, seed=0)
+    batch_sampler = LengthGroupedBatchSampler(sampler, [3, 4], batch_size=2)
+    trainer.train_batch_sampler = batch_sampler
+
+    dataset = SFTDataset(samples=[], tokenizer=tokenizer, op_token_id=99)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.0)
+    trainer.train_epoch(
+        epoch=3,
+        model=model,
+        train_loader=cast(DataLoader[dict[str, Any]], []),
+        train_dataset=dataset,
+        optimizer=optimizer,
+        lr_scheduler=None,
+    )
+    assert batch_sampler.epoch == 2
+    assert sampler.epoch == 2
+
+
+def test_sft_trainer_train_epoch_reports_padding_ratio(tmp_path: Path) -> None:
+    """エポックの指標に、実際のバッチのパディングの割合が入ることを確かめる。
+
+    attention mask の 0 の数を、全トークン数で割った値である。
+    1 つ目のバッチは有効 8 + 5 = 13、2 つ目は 6 + 2 = 8 で、全体は 2 * 8 * 2 = 32 トークン。
+    """
+    trainer, model, dataset = _build_diagnostics_trainer(
+        tmp_path, type_grad_norm_interval=0
+    )
+    first = _mixed_type_train_batch(["choice", "choice"], seed=1)
+    second = _mixed_type_train_batch(["choice", "choice"], seed=2)
+    first["attention_mask"] = torch.tensor([[1] * 8, [1] * 5 + [0] * 3])
+    second["attention_mask"] = torch.tensor([[1] * 6 + [0] * 2, [1] * 2 + [0] * 6])
+
+    metrics = _run_train_epoch(trainer, model, dataset, [first, second])
+
+    assert metrics["padding_ratio"] == pytest.approx((32 - 21) / 32, abs=1e-12)
+
+
+def test_sft_trainer_train_epoch_padding_ratio_is_zero_without_padding(
+    tmp_path: Path,
+) -> None:
+    """パディングが無ければ、割合が 0 になることを確かめる。"""
+    trainer, model, dataset = _build_diagnostics_trainer(
+        tmp_path, type_grad_norm_interval=0
+    )
+    metrics = _run_train_epoch(
+        trainer, model, dataset, [_mixed_type_train_batch(["choice", "choice"])]
+    )
+    assert metrics["padding_ratio"] == 0.0
+
+
+def test_sft_trainer_train_epoch_omits_padding_ratio_for_empty_epoch(
+    tmp_path: Path,
+) -> None:
+    """バッチが 0 件のエポックでは、割合を 0 と偽らず指標から省くことを確かめる。"""
+    trainer, model, dataset = _build_diagnostics_trainer(
+        tmp_path, type_grad_norm_interval=0
+    )
+    metrics = _run_train_epoch(trainer, model, dataset, [])
+    assert "padding_ratio" not in metrics
+
+
+# --- 長さ順のバッチ化: 実トークナイザーを通した結合と、計画の記録 ---
+
+
+class _VariedStateBuilder:
+    """State の長さが大きく異なる、3 つの型のサンプルを返す、テスト用のデータセット構築器。"""
+
+    def __init__(self, seed: int, negative_ratio: float) -> None:
+        self.negative_injector = _FakeNegativeInjector()
+
+    def stream_samples(
+        self,
+        dataset_names: list[str] | None,
+        split: str,
+        max_samples_per_dataset: int | None,
+    ) -> list[UnifiedSample]:
+        rng = random.Random(0 if split == "train" else 1)
+        samples: list[UnifiedSample] = []
+        for index in range(96):
+            question_type = (
+                QuestionType.CHOICE,
+                QuestionType.SCORE,
+                QuestionType.NOUL,
+            )[index % 3]
+            base = _typed_sample(index, question_type)
+            samples.append(
+                dataclasses.replace(
+                    base,
+                    state="配送が遅れています。" * rng.randint(1, 40),
+                    criteria=(
+                        {f"opt_{i}": "配送の遅延" * (i % 3) for i in range(5)}
+                        if question_type == QuestionType.CHOICE
+                        else base.criteria
+                    ),
+                    target=(
+                        "opt_2" if question_type == QuestionType.CHOICE else base.target
+                    ),
+                )
+            )
+        return samples
+
+
+@pytest.fixture(scope="module")
+def real_tokenizer_and_op() -> tuple[PreTrainedTokenizerFast, int]:
+    """ModernBERT トークナイザーと [OP] トークン ID を提供するフィクスチャ。"""
+    _, tokenizer, op_token_id = prepare_backbone_and_tokenizer(
+        DEFAULT_MODERNBERT_MODEL_ID
+    )
+    return tokenizer, op_token_id
+
+
+def _build_real_tokenizer_trainer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    real_tokenizer_and_op: tuple[PreTrainedTokenizerFast, int],
+    length_grouping: bool,
+) -> SFTTrainer:
+    """実トークナイザーと、State の長さの異なるサンプルで、`SFTTrainer` を作る。"""
+    monkeypatch.setattr("training.trainer.UnifiedDatasetBuilder", _VariedStateBuilder)
+    tokenizer, op_token_id = real_tokenizer_and_op
+    config = SFTConfig(
+        batch_size=8,
+        seed=3,
+        length_grouping=length_grouping,
+        length_group_chunk_multiplier=4,
+        max_sequence_length=512,
+        output_dir=str(tmp_path / "runs"),
+    )
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    return SFTTrainer(
+        config=config, model=model, tokenizer=tokenizer, op_token_id=op_token_id
+    )
+
+
+def test_sft_trainer_length_grouping_plan_matches_real_collated_batches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    real_tokenizer_and_op: tuple[PreTrainedTokenizerFast, int],
+) -> None:
+    """実トークナイザーで、計画のトークン長と、`DataLoader` が実際に作るバッチが一致することを確かめる。
+
+    訓練の Choice は、候補を並べ替えてトークナイズされる。それでも、バッチごとの系列長と、
+    パディングの割合が、並べ替え前に求めたトークン長からの計画と一致する。
+    """
+    trainer = _build_real_tokenizer_trainer(
+        tmp_path, monkeypatch, real_tokenizer_and_op, length_grouping=True
+    )
+    train_loader, _, _ = trainer.prepare_data()
+    batch_sampler = trainer.train_batch_sampler
+    assert batch_sampler is not None
+    assert trainer.padding_plan is not None
+    # State の長さを変えているため、まとめる前のバッチには大きなパディングがある。
+    assert trainer.padding_plan["before"] > 0.2
+
+    expected_max_lengths = [
+        max(batch_sampler.lengths[i] for i in batch) for batch in batch_sampler
+    ]
+    actual_max_lengths: list[int] = []
+    padded = real = 0
+    for batch in train_loader:
+        mask = batch["attention_mask"]
+        actual_max_lengths.append(mask.size(1))
+        padded += mask.numel()
+        real += int(mask.sum())
+
+    assert actual_max_lengths == expected_max_lengths
+    assert (padded - real) / padded == pytest.approx(
+        trainer.padding_plan["after"], abs=1e-12
+    )
+    assert trainer.padding_plan["after"] < trainer.padding_plan["before"] / 2
+
+
+def test_sft_trainer_without_length_grouping_has_larger_real_padding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    real_tokenizer_and_op: tuple[PreTrainedTokenizerFast, int],
+) -> None:
+    """無効のときの実際のパディングの割合が、有効のときより大きいことを確かめる。"""
+
+    def real_padding_ratio(length_grouping: bool) -> float:
+        trainer = _build_real_tokenizer_trainer(
+            tmp_path / str(length_grouping),
+            monkeypatch,
+            real_tokenizer_and_op,
+            length_grouping=length_grouping,
+        )
+        train_loader, _, _ = trainer.prepare_data()
+        padded = real = 0
+        for batch in train_loader:
+            padded += batch["attention_mask"].numel()
+            real += int(batch["attention_mask"].sum())
+        return (padded - real) / padded
+
+    assert real_padding_ratio(True) < real_padding_ratio(False) / 2
+
+
+def _build_summary_trainer(
+    tmp_path: Path, padding_plan: dict[str, float] | None
+) -> SFTTrainer:
+    """`train()` の最後まで回し、与えた計画を持つ、モックデータの Trainer を作る。"""
+    config = SFTConfig(
+        num_epochs=1, batch_size=2, seed=42, output_dir=str(tmp_path / "runs")
+    )
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    tokenizer = cast(PreTrainedTokenizerFast, DummyTokenizer())
+    batch = _mixed_type_train_batch(["choice", "choice"])
+    loader = cast(DataLoader[dict[str, Any]], [batch])
+    dataset = SFTDataset(samples=[], tokenizer=tokenizer, op_token_id=99)
+
+    class PlanTrainer(SFTTrainer):
+        def prepare_data(
+            self,
+        ) -> tuple[DataLoader[dict[str, Any]], DataLoader[dict[str, Any]], SFTDataset]:
+            self.padding_plan = padding_plan
+            return loader, loader, dataset
+
+    return PlanTrainer(config=config, model=model, tokenizer=tokenizer, op_token_id=99)
+
+
+def test_sft_trainer_train_records_padding_plan_in_summary(tmp_path: Path) -> None:
+    """パディングの計画が、`train()` の戻り値と `final_summary.md` に残ることを確かめる。"""
+    plan = {"before": 0.4375, "after": 0.0625}
+    trainer = _build_summary_trainer(tmp_path, plan)
+
+    summary = trainer.train()
+
+    assert summary["padding_plan"] == plan
+    text = (trainer.run_dir / "final_summary.md").read_text(encoding="utf-8")
+    assert "43.8% -> 6.2%" in text
+
+
+def test_sft_trainer_train_summary_has_no_padding_plan_without_grouping(
+    tmp_path: Path,
+) -> None:
+    """計画が無い場合は、戻り値が None で、`final_summary.md` にパディングの行が無いことを確かめる。"""
+    trainer = _build_summary_trainer(tmp_path, None)
+
+    summary = trainer.train()
+
+    assert summary["padding_plan"] is None
+    text = (trainer.run_dir / "final_summary.md").read_text(encoding="utf-8")
+    assert "Padding" not in text

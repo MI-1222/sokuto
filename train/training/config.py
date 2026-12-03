@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from contract import MAX_SEQUENCE_LENGTH
+from data.length_grouping import DEFAULT_LENGTH_GROUP_CHUNK_MULTIPLIER
 from data.type_sampler import DEFAULT_TYPE_SAMPLING_ALPHA
 from models.backbone import DEFAULT_BACKBONE_MODEL_ID
 from training.diagnostics import (
@@ -35,6 +36,8 @@ class SFTConfig:
         negative_ratio (float): 合成ネガティブサンプルの混入比率。
         max_samples_per_dataset (int | None): データセットごとの最大取得サンプル数。データバランシングや高速検証に使用。
         type_sampling_alpha (float): 質問タイプの温度サンプリングの指数 α。型の抽出確率を件数の α 乗に比例させる。0 で型ごとに均等、1 で件数の比のまま。訓練にだけ使い、検証は全件を同じ順で読む。
+        length_grouping (bool): 長さの近いサンプルを同じバッチへまとめるか。型の温度サンプリングで引いた並びを、大きな塊に区切り、塊の中で長さ順に並べてからバッチに分け、バッチの順を混ぜる。各サンプルの出現回数 (型の抽出確率) は変わらない。訓練にだけ使い、検証の順は変えない。
+        length_group_chunk_multiplier (int): 長さ順に並べる塊の大きさの、バッチサイズに対する倍数。大きいほどバッチ内の長さがそろうが、バッチの構成が元の並びから離れる。`length_grouping` が真のときだけ使う。
         batch_size (int): デバイスあたりのミニバッチサイズ。
         gradient_accumulation_steps (int): 勾配累積ステップ数。
         learning_rate_backbone (float): 事前学習済みバックボーン Transformer レイヤーの学習率。
@@ -83,6 +86,9 @@ class SFTConfig:
     negative_ratio: float = 0.15
     max_samples_per_dataset: int | None = 5000
     type_sampling_alpha: float = DEFAULT_TYPE_SAMPLING_ALPHA
+
+    length_grouping: bool = True
+    length_group_chunk_multiplier: int = DEFAULT_LENGTH_GROUP_CHUNK_MULTIPLIER
 
     batch_size: int = 16
     gradient_accumulation_steps: int = 2

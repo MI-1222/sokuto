@@ -4,7 +4,8 @@
 
     - `export.generate_parity_fixtures` で期待値を作り、同じモデルのサーバーの応答と、
       生ロジット、確率、Noul の確率、Score の期待値を比べる。差が上限以下であることを求める。
-      上限は、生ロジットが 1e-4、確率などの値が 1e-5 である (FP32 と量子化後のモデルで同じ)。
+      上限は、生ロジットが FP32 で 1e-4、動的 INT8 で 1e-3、確率などの値が 1e-5 である。
+      動的 INT8 かどうかは、`model.onnx` のグラフが量子化の演算を含むかで決める。
     - 同じサーバーで `eval.batch_drift` を実行し、バッチの組み方で値がずれないことを確かめる。
       その基準には、バッチの組み方による `route` と OOD 判定の反転も含む。
 
@@ -13,7 +14,9 @@
 
 x86 (Docker のエミュレーション) では、同じ機械でも Python と Rust の ONNX Runtime の計算の差で、
 生ロジット (大きさ約 20) の差が FP32 で 1.7e-5、動的 INT8 で 3.6e-5 になった。確率などの値の差は 1e-5 以内だった。
-生ロジットの上限は、この実測に余裕を持たせた値である。実機の x86 では測っていない。
+生ロジットの上限は、この実測に余裕を持たせた値である。
+実機の x86 では、小さなモデルの動的 INT8 の生ロジットが 5.2e-4 ずれた (確率の差は 1e-7 未満)。
+このため、動的 INT8 の生ロジットの上限だけを広げている。
 
 次のモデルは、生成スクリプトがサーバーの計算を再現しないため対象外とする。
 
@@ -40,6 +43,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import onnx
+from google.protobuf.message import DecodeError
 
 from eval.batch_drift import BatchDriftReport, format_reports, run_drift_test
 from eval.batch_drift_cases import build_drift_items
@@ -47,12 +52,22 @@ from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.collect_model_outputs import DEFAULT_TIMEOUT_SEC
 from eval.diagnostic_suite import ReferenceTimeSettings, managed_server
 from export.generate_parity_fixtures import generate_all_fixtures
+from export.graph_audit import QUANTIZATION_OP_TYPES
 
 DEFAULT_LOGIT_MAX_ABS_ERROR: float = 1.0e-4
-"""期待値とサーバーの生ロジットの絶対誤差の上限 (この値以下を合格とする)。
+"""FP32 のモデルで、期待値とサーバーの生ロジットの絶対誤差の上限 (この値以下を合格とする)。
 
 生ロジットは大きさが 20 前後になり、計算の順序の差が値に出やすい。
 x86 の実測 (最大 3.6e-5) に余裕を持たせた値である。
+"""
+
+DEFAULT_INT8_LOGIT_MAX_ABS_ERROR: float = 1.0e-3
+"""動的 INT8 のモデルで、期待値とサーバーの生ロジットの絶対誤差の上限 (この値以下を合格とする)。
+
+期待値 (Python) とサーバー (`ort`) は、ONNX Runtime の版が違う。
+動的 INT8 では、活性化の量子化の丸めが分かれると、生ロジットがまとまって動く。
+実機の x86 (AMX と VNNI を持つ CPU) で 5.2e-4 のずれを測ったため、FP32 より広くする。
+確率などの値は、FP32 と同じ `DEFAULT_VALUE_MAX_ABS_ERROR` で照合する。
 """
 
 DEFAULT_VALUE_MAX_ABS_ERROR: float = 1.0e-5
@@ -129,6 +144,29 @@ class ModelGateReport:
             and bool(self.drift)
             and all(report.passed for report in self.drift)
         )
+
+
+def is_dynamic_int8_model(model_path: Path) -> bool:
+    """ONNX のグラフが、量子化の演算 (`DynamicQuantizeLinear`、`MatMulInteger` など) を含むかを返す。
+
+    判定に使う演算の一覧は、グラフの監査と同じ `QUANTIZATION_OP_TYPES` である。
+    この一覧は `QuantizeLinear` と `DequantizeLinear` も含むため、静的量子化 (QDQ) のモデルも True になる。
+    このプロジェクトの量子化は動的 INT8 だけのため、量子化したモデルを動的 INT8 として扱う。
+    調べるのは最上位のグラフのノードだけで、`If` や `Loop` のサブグラフは調べない。
+    外部データの重みは読み込まない。
+
+    Args:
+        model_path (Path): `model.onnx` のパス。
+
+    Returns:
+        bool: 量子化の演算を 1 つでも含む場合は True。
+
+    Raises:
+        OSError: ファイルを読めない場合。
+        DecodeError: ONNX として解析できない場合。
+    """
+    model = onnx.load(str(model_path), load_external_data=False)
+    return any(node.op_type in QUANTIZATION_OP_TYPES for node in model.graph.node)
 
 
 def check_model_dir(model_dir: Path) -> list[str]:
@@ -418,9 +456,13 @@ def _verify_model(
     record_dir: Path,
     port: int,
     max_logit_error: float,
+    max_int8_logit_error: float,
     max_value_error: float,
 ) -> ModelGateReport:
-    """1 つのモデルの期待値を作り、サーバーを起動して照合する。記録は `record_dir` に保存する。"""
+    """1 つのモデルの期待値を作り、サーバーを起動して照合する。記録は `record_dir` に保存する。
+
+    生ロジットの上限は、動的 INT8 のモデルでは `max_int8_logit_error`、それ以外では `max_logit_error` を使う。
+    """
     errors = check_model_dir(model_dir)
     if errors:
         return ModelGateReport(model_dir, errors=tuple(errors))
@@ -429,6 +471,11 @@ def _verify_model(
         reference_time=DRIFT_REFERENCE_TIME, attach_reference_time=False
     )
     try:
+        logit_limit = (
+            max_int8_logit_error
+            if is_dynamic_int8_model(model_dir / "model.onnx")
+            else max_logit_error
+        )
         fixtures = generate_all_fixtures(model_dir)
         _write_json(record_dir / "fixtures.json", fixtures)
         with managed_server(
@@ -436,9 +483,9 @@ def _verify_model(
         ) as base_url:
             query = http_query_fn(base_url, DEFAULT_TIMEOUT_SEC)
             report, responses = verify_server(
-                model_dir, fixtures, query, max_logit_error, max_value_error
+                model_dir, fixtures, query, logit_limit, max_value_error
             )
-    except (OSError, RuntimeError, ValueError, httpx.HTTPError) as error:
+    except (OSError, RuntimeError, ValueError, DecodeError, httpx.HTTPError) as error:
         return ModelGateReport(
             model_dir,
             errors=(f"照合が {type(error).__name__} で失敗しました: {error}",),
@@ -478,7 +525,13 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--max-logit-error",
         type=float,
         default=DEFAULT_LOGIT_MAX_ABS_ERROR,
-        help="期待値との生ロジットの絶対誤差の上限。",
+        help="FP32 のモデルで、期待値との生ロジットの絶対誤差の上限。",
+    )
+    parser.add_argument(
+        "--max-int8-logit-error",
+        type=float,
+        default=DEFAULT_INT8_LOGIT_MAX_ABS_ERROR,
+        help="動的 INT8 のモデルで、期待値との生ロジットの絶対誤差の上限。",
     )
     parser.add_argument(
         "--max-value-error",
@@ -492,7 +545,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> None:
     """モデルごとに期待値の生成、サーバーとの照合、ずれの測定を実行する。不合格があれば終了コード 1 で終わる。"""
     args = _parse_args(argv)
-    for limit in (args.max_logit_error, args.max_value_error):
+    for limit in (
+        args.max_logit_error,
+        args.max_int8_logit_error,
+        args.max_value_error,
+    ):
         if not _is_valid_limit(limit):
             raise SystemExit(
                 f"上限は 0 以上の有限値を指定する必要があります: {limit}。"
@@ -522,6 +579,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             record_dir,
             args.port,
             args.max_logit_error,
+            args.max_int8_logit_error,
             args.max_value_error,
         )
         report_path.write_text(format_report(reports) + "\n", encoding="utf-8")

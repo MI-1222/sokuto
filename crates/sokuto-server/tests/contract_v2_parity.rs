@@ -2,10 +2,11 @@
 //!
 //! 小さなモデルのフィクスチャ (Python の ONNX Runtime で計算した期待値) と、
 //! `POST /v1/systemone` の応答を、生ロジット、確率、Noul の確率、Score の期待値で照合する。
-//! 絶対誤差の上限は、生ロジットが 1e-4、そのほかが 1e-5 である。
+//! 絶対誤差の上限は、生ロジットが FP32 で 1e-4、動的 INT8 で 1e-3、そのほかが 1e-5 である。
 //! 合格のときも、値の種類ごとの最大差を `契約 v2 の最大差` で始まる 1 行に出力する。
 //! 標準出力は、`--nocapture` を付けると表示される。
-//! x86 では、Python と Rust の ONNX Runtime の計算が、大きさ約 20 のロジットで最大 3.6e-5 (INT8) ずれる。
+//! x86 では、Python と Rust の ONNX Runtime の計算が、大きさ約 20 のロジットで最大 3.6e-5 (INT8) ずれた。
+//! 実機の x86 では、学習の結果によって、INT8 の生ロジットが 5.2e-4 ずれた (確率の差は 1e-7 未満)。
 //! arm64 では差が 0 である。
 //! モデルは互換フラグ無しで読み込み、契約 v2 と判定されることも確かめる。
 //! ルーティング判定と確信度は照合しない。
@@ -48,8 +49,43 @@ const FIXTURE_DIR_ENV: &str = "SOKUTO_CONTRACT_FIXTURE_DIR";
 /// 確率、Noul の確率、Score の期待値の絶対誤差の上限 (この値以下を合格とする)。
 const PARITY_ATOL: f64 = 1.0e-5;
 
-/// 生ロジットの絶対誤差の上限 (この値以下を合格とする)。ゲート 3 と `e2e_parity` の上限と同じ値である。
+/// FP32 のモデルの生ロジットの絶対誤差の上限 (この値以下を合格とする)。ゲート 3 と `e2e_parity` の上限と同じ値である。
 const LOGIT_ATOL: f64 = 1.0e-4;
+
+/// 動的 INT8 のモデルの生ロジットの絶対誤差の上限 (この値以下を合格とする)。
+///
+/// 期待値 (Python) とサーバー (`ort`) は、ONNX Runtime の版が違う。
+/// 動的 INT8 では、活性化の量子化の丸めが分かれると、生ロジットがまとまって動く。
+/// 実機の x86 (AMX と VNNI を持つ CPU) で 5.2e-4 のずれを測ったため、FP32 より広くする。
+/// 確率などの値は、FP32 と同じ `PARITY_ATOL` で照合する。
+const INT8_LOGIT_ATOL: f64 = 1.0e-3;
+
+/// 照合するモデルの精度。生ロジットの上限を決める。
+#[derive(Clone, Copy, Debug)]
+enum ModelPrecision {
+    /// FP32 のモデル。
+    Fp32,
+    /// 動的 INT8 に量子化したモデル。
+    Int8,
+}
+
+impl ModelPrecision {
+    /// フィクスチャのディレクトリ名と、出力に使う名前。
+    fn name(self) -> &'static str {
+        match self {
+            Self::Fp32 => "fp32",
+            Self::Int8 => "int8",
+        }
+    }
+
+    /// 生ロジットの絶対誤差の上限。
+    fn logit_tolerance(self) -> f64 {
+        match self {
+            Self::Fp32 => LOGIT_ATOL,
+            Self::Int8 => INT8_LOGIT_ATOL,
+        }
+    }
+}
 
 /// 差を記録する値の種類。
 #[derive(Clone, Copy)]
@@ -72,14 +108,6 @@ impl DiffKind {
             Self::Probability => "確率",
             Self::Noul => "Noul",
             Self::Score => "Score",
-        }
-    }
-
-    /// 絶対誤差の上限。
-    fn tolerance(self) -> f64 {
-        match self {
-            Self::Logit => LOGIT_ATOL,
-            Self::Probability | Self::Noul | Self::Score => PARITY_ATOL,
         }
     }
 }
@@ -107,8 +135,9 @@ impl DiffStat {
 }
 
 /// 期待値との照合の結果。不一致の一覧と、値の種類ごとの最大差を持つ。
-#[derive(Default)]
 struct Comparison {
+    /// 照合するモデルの精度。
+    precision: ModelPrecision,
     /// 上限を超えた値と、構造の不一致の説明。
     mismatches: Vec<String>,
     /// 生ロジットの差。
@@ -122,6 +151,26 @@ struct Comparison {
 }
 
 impl Comparison {
+    /// 指定した精度のモデルの照合を、差の記録が空の状態で始める。
+    fn new(precision: ModelPrecision) -> Self {
+        Self {
+            precision,
+            mismatches: Vec::new(),
+            logit: DiffStat::default(),
+            probability: DiffStat::default(),
+            noul: DiffStat::default(),
+            score: DiffStat::default(),
+        }
+    }
+
+    /// 指定した種類の値の絶対誤差の上限。生ロジットだけが、モデルの精度で変わる。
+    fn tolerance(&self, kind: DiffKind) -> f64 {
+        match kind {
+            DiffKind::Logit => self.precision.logit_tolerance(),
+            DiffKind::Probability | DiffKind::Noul | DiffKind::Score => PARITY_ATOL,
+        }
+    }
+
     /// 指定した種類の差の記録を返す。
     fn stat_mut(&mut self, kind: DiffKind) -> &mut DiffStat {
         match kind {
@@ -135,7 +184,7 @@ impl Comparison {
     /// 値の種類ごとの最大差を、上限と比べた件数とともに 1 行で表す。
     ///
     /// 合格のときも CI のログに残し、上限に対する余裕を後から確かめられるようにする。
-    fn summary(&self, model_name: &str) -> String {
+    fn summary(&self) -> String {
         let kinds = [
             (DiffKind::Logit, self.logit),
             (DiffKind::Probability, self.probability),
@@ -152,32 +201,37 @@ impl Comparison {
                         "{} {:.3e} (上限 {:.1e}、{} 件)",
                         kind.label(),
                         stat.max,
-                        kind.tolerance(),
+                        self.tolerance(*kind),
                         stat.count
                     )
                 }
             })
             .collect();
-        format!("契約 v2 の最大差 [{model_name}]: {}。", parts.join("、"))
+        format!(
+            "契約 v2 の最大差 [{}]: {}。",
+            self.precision.name(),
+            parts.join("、")
+        )
     }
 }
 
 #[tokio::test]
 #[ignore = "小さなモデルのフィクスチャが必要。SOKUTO_CONTRACT_FIXTURE_DIR を指定して --ignored で実行する"]
 async fn test_contract_v2_fp32_responses_match_fixtures() {
-    assert_responses_match_fixtures("fp32").await;
+    assert_responses_match_fixtures(ModelPrecision::Fp32).await;
 }
 
 #[tokio::test]
 #[ignore = "小さなモデルのフィクスチャが必要。SOKUTO_CONTRACT_FIXTURE_DIR を指定して --ignored で実行する"]
 async fn test_contract_v2_int8_responses_match_fixtures() {
-    assert_responses_match_fixtures("int8").await;
+    assert_responses_match_fixtures(ModelPrecision::Int8).await;
 }
 
 /// 指定した名前のモデルを読み込み、全ケースの応答を期待値と照合する。
 ///
 /// 不一致は全ケースの分を集めてから失敗させる。
-async fn assert_responses_match_fixtures(model_name: &str) {
+async fn assert_responses_match_fixtures(precision: ModelPrecision) {
+    let model_name = precision.name();
     let model_dir = fixture_root().join(model_name);
     let fixtures = read_json(&model_dir.join("fixtures.json"));
     let app = create_router(build_state(&model_dir), None);
@@ -185,7 +239,7 @@ async fn assert_responses_match_fixtures(model_name: &str) {
     let cases = fixtures["cases"]
         .as_array()
         .expect("cases の配列が存在すること。");
-    let mut comparison = Comparison::default();
+    let mut comparison = Comparison::new(precision);
     let mut compared_types = BTreeSet::new();
     for case in cases {
         let case_id = case["id"].as_str().expect("ケースの ID が存在すること。");
@@ -215,7 +269,7 @@ async fn assert_responses_match_fixtures(model_name: &str) {
     }
 
     // 失敗のときも、合格のときと同じ形で差を残す。標準出力は `--nocapture` を付けると表示される。
-    println!("{}", comparison.summary(model_name));
+    println!("{}", comparison.summary());
     assert!(
         comparison.mismatches.is_empty(),
         "{model_name}: 期待値との不一致が {} 件あります。\n{}",
@@ -338,7 +392,7 @@ fn compare_value(
     };
     let diff = (actual - expected).abs();
     comparison.stat_mut(kind).record(diff);
-    if diff.is_nan() || diff > kind.tolerance() {
+    if diff.is_nan() || diff > comparison.tolerance(kind) {
         comparison.mismatches.push(format!(
             "{location}: {name} が {actual} で、期待は {expected} です (差 {diff:.3e})。"
         ));
@@ -491,9 +545,19 @@ mod comparator {
     use super::*;
     use indexmap::IndexMap;
 
-    /// 1 問の回答を期待値と照合し、比較の結果を返す。
+    /// 1 問の回答を FP32 のモデルの上限で照合し、比較の結果を返す。
     fn compare(question: &Value, expected: &Value, actual: &Answer) -> Comparison {
-        let mut comparison = Comparison::default();
+        compare_with(ModelPrecision::Fp32, question, expected, actual)
+    }
+
+    /// 1 問の回答を、指定した精度のモデルの上限で照合し、比較の結果を返す。
+    fn compare_with(
+        precision: ModelPrecision,
+        question: &Value,
+        expected: &Value,
+        actual: &Answer,
+    ) -> Comparison {
+        let mut comparison = Comparison::new(precision);
         compare_answer("case/q", question, expected, actual, &mut comparison);
         comparison
     }
@@ -501,6 +565,11 @@ mod comparator {
     /// 1 問の回答を期待値と照合し、不一致の一覧を返す。
     fn mismatches(question: &Value, expected: &Value, actual: &Answer) -> Vec<String> {
         compare(question, expected, actual).mismatches
+    }
+
+    /// Choice の 1 問を、指定した精度のモデルの上限で照合し、不一致の一覧を返す。
+    fn mismatches_with(precision: ModelPrecision, actual: &Answer) -> Vec<String> {
+        compare_with(precision, &choice_question(), &choice_expected(), actual).mismatches
     }
 
     fn choice_question() -> Value {
@@ -557,6 +626,48 @@ mod comparator {
             mismatches(&choice_question(), &choice_expected(), &shifted).len(),
             2
         );
+    }
+
+    #[test]
+    fn test_int8_logit_tolerance_is_wider_than_fp32() {
+        // 実機の x86 で、動的 INT8 の生ロジットが約 5e-4 ずれた例を、INT8 だけが許す。
+        let shifted = choice_answer("a", 0.8, Some(vec![1.0 + 5.0e-4, -1.0 + 5.0e-4]));
+        assert!(
+            mismatches_with(ModelPrecision::Int8, &shifted).is_empty(),
+            "INT8 で 5e-4 のずれを不一致にした。"
+        );
+        assert_eq!(mismatches_with(ModelPrecision::Fp32, &shifted).len(), 2);
+        // INT8 でも 2e-3 のずれは許さない。
+        let far = choice_answer("a", 0.8, Some(vec![1.0 + 2.0e-3, -1.0]));
+        assert_eq!(mismatches_with(ModelPrecision::Int8, &far).len(), 1);
+    }
+
+    #[test]
+    fn test_int8_keeps_value_tolerance() {
+        // INT8 でも、確率などの値の上限は FP32 と同じ 1e-5 のままとする。
+        let shifted = choice_answer("a", 0.8 + 2.0e-5, Some(vec![1.0, -1.0]));
+        assert_eq!(mismatches_with(ModelPrecision::Int8, &shifted).len(), 2);
+    }
+
+    #[test]
+    fn test_int8_summary_shows_int8_logit_tolerance() {
+        let actual = choice_answer("a", 0.8, Some(vec![1.0 + 3.0e-4, -1.0]));
+        let summary = compare_with(
+            ModelPrecision::Int8,
+            &choice_question(),
+            &choice_expected(),
+            &actual,
+        )
+        .summary();
+        assert!(
+            summary.starts_with("契約 v2 の最大差 [int8]: "),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("生ロジット 3.000e-4 (上限 1.0e-3、2 件)"),
+            "{summary}"
+        );
+        assert!(summary.contains("(上限 1.0e-5、2 件)"), "{summary}");
     }
 
     #[test]
@@ -712,7 +823,7 @@ mod comparator {
 
     #[test]
     fn test_max_diff_keeps_the_largest_across_answers() {
-        let mut comparison = Comparison::default();
+        let mut comparison = Comparison::new(ModelPrecision::Fp32);
         for shift in [1.0e-5, 4.0e-5, 2.0e-5] {
             let actual = choice_answer("a", 0.8, Some(vec![1.0 + shift, -1.0]));
             compare_answer(
@@ -745,9 +856,9 @@ mod comparator {
     #[test]
     fn test_summary_lists_max_diffs_with_tolerances_and_counts() {
         let actual = choice_answer("a", 0.8 + 4.0e-6, Some(vec![1.0 + 3.0e-5, -1.0]));
-        let summary = compare(&choice_question(), &choice_expected(), &actual).summary("int8");
+        let summary = compare(&choice_question(), &choice_expected(), &actual).summary();
         assert!(
-            summary.starts_with("契約 v2 の最大差 [int8]: "),
+            summary.starts_with("契約 v2 の最大差 [fp32]: "),
             "{summary}"
         );
         assert!(

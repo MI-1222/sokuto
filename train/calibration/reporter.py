@@ -1,6 +1,6 @@
 """較正評価 Exit Criteria 判定およびレポート生成モジュール。
 
-Phase 4 ロードマップの達成条件（ECE <= 0.08, 確信度0.8での精度 78-82%, Brier Score 10% 改善など）
+較正の達成条件 (ECE <= 0.08, 確信度0.8での精度 78-82%, Brier Score 10% 改善など)
 を機械的に合否判定し、機械可読な JSON および人間可読な Markdown レポートを出力する。
 """
 
@@ -14,7 +14,7 @@ def evaluate_exit_criteria(
     eval_summary: dict[str, Any],
     min_confidence_samples: int = 15,
 ) -> dict[str, Any]:
-    """Phase 4 Exit Criteria の合否判定を機械的に実行する。
+    """較正の Exit Criteria の合否判定を機械的に実行する。
 
     判定項目:
     1. 全体の事後 ECE が 0.08 (8%) 以下であること。
@@ -221,10 +221,10 @@ class CalibrationReporter:
             "# 📈 Sokuto: キャリブレーション信頼性評価レポート",
             "",
             f"- **評価実行日時**: {now_str}",
-            f"- **Phase 4 Exit Criteria 判定**: **{status_badge}**",
+            f"- **較正の Exit Criteria 判定**: **{status_badge}**",
             f"- **総評価サンプル数**: {eval_summary.get('total_samples', 0)} 件",
             "",
-            "## 1. Phase 4 Exit Criteria (達成条件) 自動合否判定",
+            "## 1. 較正の Exit Criteria (達成条件) 自動合否判定",
             "",
             "| 判定項目 | 目標基準 | 実測値 | 判定ステータス |",
             "| :--- | :--- | :--- | :---: |",

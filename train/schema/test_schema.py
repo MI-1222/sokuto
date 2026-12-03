@@ -216,7 +216,7 @@ class CircularModelA(BaseModel):
 
 
 def test_dag_synthesizer_from_discriminated_union() -> None:
-    """Discriminated Union から Phase 6 互換 DAG 定義が自動生成されることを検証する。"""
+    """Discriminated Union から Rust ランタイムと互換の DAG 定義が自動生成されることを検証する。"""
     union_type = Annotated[
         ApproveSubModel | RejectSubModel, Field(discriminator="status")
     ]

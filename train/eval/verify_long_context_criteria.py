@@ -79,7 +79,7 @@ class CriterionResult:
 
 
 @dataclass
-class Phase8VerificationReport:
+class LongContextVerificationReport:
     """Exit Criteria 総合評価レポート。
 
     Attributes:
@@ -912,7 +912,7 @@ def build_conclusion(
     return "一部の Exit Criteria が目標基準を満たしていません。詳細ログおよび未達項目を確認してください。"
 
 
-def generate_phase8_report(
+def generate_long_context_report(
     criteria: list[CriterionResult],
     output_dir: Path,
 ) -> tuple[Path, Path]:
@@ -951,7 +951,7 @@ def generate_phase8_report(
         "criteria": [asdict(c) for c in criteria],
     }
 
-    json_path = output_dir / "phase8_exit_criteria_report.json"
+    json_path = output_dir / "long_context_exit_criteria_report.json"
     json_path.write_text(
         json.dumps(report_dict, ensure_ascii=False, indent=2), encoding="utf-8"
     )
@@ -994,7 +994,7 @@ def generate_phase8_report(
         ]
     )
 
-    md_path = output_dir / "phase8_exit_criteria_report.md"
+    md_path = output_dir / "long_context_exit_criteria_report.md"
     md_path.write_text("\n".join(md_lines), encoding="utf-8")
 
     return md_path, json_path
@@ -1012,8 +1012,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output-dir",
         type=str,
-        default="runs/phase8_eval",
-        help="評価レポート出力先ディレクトリパス (デフォルト: runs/phase8_eval)。",
+        default="runs/long_context_eval",
+        help="評価レポート出力先ディレクトリパス (デフォルト: runs/long_context_eval)。",
     )
     parser.add_argument(
         "--checkpoint-dir",
@@ -1042,13 +1042,13 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def run_all_phase8_criteria(
-    output_dir: Path | str = "runs/phase8_eval",
+def run_all_long_context_criteria(
+    output_dir: Path | str = "runs/long_context_eval",
     fast: bool = False,
     simulated: bool = False,
     skip_rust: bool = False,
     checkpoint_dir: Path | str | None = None,
-) -> tuple[bool, Phase8VerificationReport]:
+) -> tuple[bool, LongContextVerificationReport]:
     """全 Exit Criteria を順次実行し総合判定レポートを返却する。
 
     Args:
@@ -1059,7 +1059,7 @@ def run_all_phase8_criteria(
         checkpoint_dir (Path | str | None): 学習済みチェックポイントパス。
 
     Returns:
-        tuple[bool, Phase8VerificationReport]: (総合合否フラグ, レポートオブジェクト)。
+        tuple[bool, LongContextVerificationReport]: (総合合否フラグ, レポートオブジェクト)。
     """
     out_path = Path(output_dir)
     state_len = 2048 if fast else 8192
@@ -1122,13 +1122,13 @@ def run_all_phase8_criteria(
     # 総合の合否は、レポートの総合判定と同じ基準で決める。
     # 判定対象外は合否に影響させず、判定した基準が無い場合は合格にしない。
     all_passed = judge_overall_status(criteria) in ("APPROVED", "PARTIAL")
-    report = Phase8VerificationReport(
+    report = LongContextVerificationReport(
         subsystem="長文 State 分離交差アテンション & キャッシュ最適化",
         passed=all_passed,
         criteria=criteria,
     )
 
-    generate_phase8_report(criteria, out_path)
+    generate_long_context_report(criteria, out_path)
     return all_passed, report
 
 
@@ -1139,7 +1139,7 @@ def main() -> None:
     print("定量的 Exit Criteria 自動検証スイート開始")
     print("============================================================\n")
 
-    all_passed, report = run_all_phase8_criteria(
+    all_passed, report = run_all_long_context_criteria(
         output_dir=args.output_dir,
         fast=args.fast,
         simulated=args.simulated,

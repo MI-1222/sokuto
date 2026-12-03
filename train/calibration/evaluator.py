@@ -509,7 +509,7 @@ def compute_accuracy_at_confidence(
     """目標確信度周辺のローカルウィンドウにおける実正答率と統計量を算出する。
 
     数理仕様:
-    Roadmap 4.4 Exit Criteria の「確信度 0.8 近傍で実正答率が 78% 〜 82%」を検証するため、
+    Exit Criteria の「確信度 0.8 近傍で実正答率が 78% 〜 82%」を検証するため、
     $[\\text{target\\_conf} - \\text{window}, \\text{target\\_conf} + \\text{window}]$ の
     確信度区間に入るサンプルを抽出し、精度および Wilson 信頼区間を計算する。
 

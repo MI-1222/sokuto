@@ -132,7 +132,7 @@ class SokutoClient:
         timeout_ms: int | None = None,
         synthesizer: DagSynthesizer | None = None,
     ) -> Any:
-        """Phase 6 のインプロセス DAG を実行する。
+        """サーバーのインプロセス DAG を実行する。
 
         synthesizer が指定された場合、DAG の実行結果から対応する
         Pydantic サブモデルインスタンスを自動復元して返却する。
@@ -278,7 +278,7 @@ class AsyncSokutoClient:
         timeout_ms: int | None = None,
         synthesizer: DagSynthesizer | None = None,
     ) -> Any:
-        """Phase 6 のインプロセス DAG を非同期実行する。
+        """サーバーのインプロセス DAG を非同期実行する。
 
         synthesizer が指定された場合、DAG の実行結果から対応する
         Pydantic サブモデルインスタンスを自動復元して返却する。

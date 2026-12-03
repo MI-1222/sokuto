@@ -1,8 +1,8 @@
-"""キャリブレーション信頼性評価 (4.4) 単体・結合テストスイート。
+"""キャリブレーション信頼性評価の単体・結合テストスイート。
 
 Adaptive ECE、RPS (Ranked Probability Score)、Noul 二値絶対確率較正、
 確信度 0.8 ウィンドウ精度評価、信頼性ダイアグラム描画・画像生成、
-Phase 4 Exit Criteria 自動合否判定、および総合レポート生成を包括的に検証する。
+較正の Exit Criteria 自動合否判定、および総合レポート生成を包括的に検証する。
 """
 
 from pathlib import Path
@@ -327,7 +327,7 @@ def test_evaluate_exit_criteria_and_report_generation() -> None:
         assert md_p.exists()
 
         md_content = md_p.read_text(encoding="utf-8")
-        assert "Phase 4 Exit Criteria" in md_content
+        assert "較正の Exit Criteria" in md_content
         assert "✅ PASS" in md_content
         assert "事後期待較正誤差 (ECE)" in md_content
 

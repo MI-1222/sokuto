@@ -1,7 +1,7 @@
-"""Discriminated Union および階層依存モデルから Phase 6 インプロセス DAG への自動合成モジュール。
+"""Discriminated Union および階層依存モデルからインプロセス DAG への自動合成モジュール。
 
 Pydantic の Field(discriminator=...) や Literal 分岐を静的解析し、
-Phase 6 互換の宣言的 DagDefinition (JSON スキーマ) を決定論的に自動生成する。
+Rust ランタイムと互換の宣言的 DagDefinition (JSON スキーマ) を決定論的に自動生成する。
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ class DagSynthesisError(ValueError):
 
 
 class DagSynthesizer:
-    """判別共用体 (Discriminated Union) から Phase 6 インプロセス DAG を合成するエンジン。
+    """判別共用体 (Discriminated Union) からインプロセス DAG を合成するエンジン。
 
     Attributes:
         dag_id (str): 合成される DAG の識別子。
@@ -53,7 +53,7 @@ class DagSynthesizer:
         union_type: Any,
         discriminator_field: str | None = None,
     ) -> dict[str, Any]:
-        """Discriminated Union 型定義から Phase 6 互換の DAG 定義辞書を自動生成する。
+        """Discriminated Union 型定義から Rust ランタイムと互換の DAG 定義辞書を自動生成する。
 
         例:
         ```python
@@ -74,7 +74,7 @@ class DagSynthesizer:
             discriminator_field (str | None): 判別キーフィールド名。型アノテーションから取得できない場合に指定。
 
         Returns:
-            dict[str, Any]: Phase 6 の DagDefinition スキーマに準拠した辞書。
+            dict[str, Any]: Rust ランタイムの DagDefinition スキーマに準拠した辞書。
 
         Raises:
             DagSynthesisError: 判別キーが見つからない場合や循環参照が存在する場合。
@@ -188,7 +188,7 @@ class DagSynthesizer:
                 }
             else:
                 # 複数フィールドがある場合は Parallel または直列チェーンノードを作成
-                # Phase 6 の Parallel ノードを活用
+                # DAG の Parallel ノードを活用
                 branch_entry_id = f"node_{lit_val}"
                 sub_parallel_node_ids = []
 

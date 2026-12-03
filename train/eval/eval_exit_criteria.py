@@ -1,6 +1,6 @@
 """Exit Criteria 総合自動合否判定 CLI スクリプト。
 
-ROADMAP に定義された全サブシステムの定量 Exit Criteria を包括的に自動検証し、
+全サブシステムの定量 Exit Criteria を包括的に自動検証し、
 合否判定テーブルならびに Markdown / JSON 形式の包括レポートを出力する。
 
 対象サブシステム:

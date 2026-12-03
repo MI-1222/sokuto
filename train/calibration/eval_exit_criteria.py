@@ -1,4 +1,4 @@
-"""Phase 4 Exit Criteria 一括自動評価スクリプト。
+"""学習済みモデルの Exit Criteria 一括自動評価スクリプト。
 
 SFT / RLCD で訓練された最新の JevDecisionModel を読み込み、
 検証データセット (10,010 件) 全体に対して Exit Criteria の 7 項目を一括評価・判定する。
@@ -26,7 +26,9 @@ def parse_args() -> argparse.Namespace:
     Returns:
         argparse.Namespace: 解析済み引数。
     """
-    parser = argparse.ArgumentParser(description="Phase 4 Exit Criteria 一括評価。")
+    parser = argparse.ArgumentParser(
+        description="学習済みモデルの Exit Criteria 一括評価。"
+    )
     parser.add_argument(
         "--checkpoint-dir",
         type=str,
@@ -46,7 +48,7 @@ def main() -> None:
     """一括評価メイン関数。"""
     args = parse_args()
     checkpoint_dir = Path(args.checkpoint_dir).resolve()
-    print(f"=== Phase 4 Exit Criteria 一括評価開始: {checkpoint_dir} ===")
+    print(f"=== 学習済みモデルの Exit Criteria 一括評価開始: {checkpoint_dir} ===")
 
     config = SFTConfig.from_json(checkpoint_dir / "config.json")
     config.evaluate_position_bias = True
@@ -90,7 +92,7 @@ def main() -> None:
     # 2. キャリブレーション評価 (ECE, 確信度 0.8 精度, Brier Score)
     print("2/3 キャリブレーション信頼性評価中...")
     calib_config = CalibrationRunConfig(
-        output_dir="train/runs/calibration/phase4_eval", num_bins=10
+        output_dir="train/runs/calibration/exit_criteria_eval", num_bins=10
     )
     optimizer = TemperatureOptimizer(config=calib_config)
     cache = optimizer.collect_logits(model=model, dataloader=val_loader, device=device)
@@ -132,7 +134,7 @@ def main() -> None:
 
     # 4. 判定結果サマリー表示
     print("\n============================================================")
-    print("📋 Phase 4 Exit Criteria 判定結果")
+    print("📋 学習済みモデルの Exit Criteria 判定結果")
     print("============================================================")
     checks = [
         (

@@ -660,7 +660,7 @@ class TemperatureOptimizer:
         4. run_metadata.json (環境情報・Git 情報)
         5. summary.md (人間向け確認レポート)
         6. plots/ (信頼性ダイアグラム画像 PNG / SVG)
-        7. calibration_report.json / calibration_report.md (Phase 4 Exit Criteria 判定レポート)
+        7. calibration_report.json / calibration_report.md (較正の Exit Criteria 判定レポート)
 
         Args:
             output_dir (Path | str): 保存先ディレクトリ。

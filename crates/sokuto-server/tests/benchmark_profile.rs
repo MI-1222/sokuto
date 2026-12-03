@@ -1,4 +1,4 @@
-//! # Pillar 1: 本番パイプライン経由のレイテンシ検証スイート
+//! # 本番パイプライン経由のレイテンシ検証スイート
 //!
 //! HTTP ハンドラーと同一の経路 (`SystemOneRequest::validate` → `InferenceService::execute`) で
 //! 4 つの代表シナリオを実行し、ガードレール、`spawn_blocking` によるスレッド転送、
@@ -50,7 +50,7 @@ async fn measure_single_request(service: &InferenceService, req: SystemOneReques
 }
 
 #[tokio::test]
-async fn test_pillar1_latency_via_inference_service() {
+async fn test_latency_via_inference_service() {
     // 本番と同じくゲーティングを有効にした構成で計測する。
     let state = match init_production_like_app_state(128, 1) {
         Some(s) => s,
@@ -61,7 +61,7 @@ async fn test_pillar1_latency_via_inference_service() {
     };
 
     println!("\n================================================================================");
-    println!(" [Pillar 1] 本番パイプライン経由 (InferenceService::execute) レイテンシ検証");
+    println!(" 本番パイプライン経由 (InferenceService::execute) レイテンシ検証");
     println!("================================================================================\n");
 
     // 環境変数 SOKUTO_BENCH_FULL=1 が設定されている場合はフル試行、通常テスト時は軽量試行とする。

@@ -12,14 +12,14 @@ from typing import cast
 import pytest
 import torch
 
-import eval.verify_phase8_criteria as verify_module
+import eval.verify_long_context_criteria as verify_module
 from contract import TOKEN_OPTION_MARKER
 from data.schema import QuestionType, UnifiedSample
-from eval.verify_phase8_criteria import (
+from eval.verify_long_context_criteria import (
     CriterionResult,
     build_evaluation_dual_models,
-    generate_phase8_report,
-    run_all_phase8_criteria,
+    generate_long_context_report,
+    run_all_long_context_criteria,
     run_niah_model_inference,
     verify_latency_reduction,
     verify_memory_and_cache,
@@ -116,7 +116,7 @@ def test_verify_niah_accuracy_real() -> None:
     assert details["is_simulated"] is False
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        _, json_path = generate_phase8_report([result], Path(tmp_dir))
+        _, json_path = generate_long_context_report([result], Path(tmp_dir))
         summary = json.loads(json_path.read_text(encoding="utf-8"))["summary"]
     assert summary["total_criteria"] == 0
     assert summary["passed_criteria"] == 0
@@ -200,11 +200,11 @@ def test_verify_memory_and_cache() -> None:
     assert "physical_alignment_note" in details
 
 
-def test_run_all_phase8_criteria_integration() -> None:
+def test_run_all_long_context_criteria_integration() -> None:
     """全基準の一括実行およびレポート生成が完全通過することを検証する。"""
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_path = Path(tmp_dir)
-        all_passed, report = run_all_phase8_criteria(
+        all_passed, report = run_all_long_context_criteria(
             output_dir=tmp_path,
             fast=True,
             simulated=True,
@@ -215,8 +215,8 @@ def test_run_all_phase8_criteria_integration() -> None:
         assert len(report.criteria) >= 4
 
         # レポートファイルの永続化確認。
-        json_file = tmp_path / "phase8_exit_criteria_report.json"
-        md_file = tmp_path / "phase8_exit_criteria_report.md"
+        json_file = tmp_path / "long_context_exit_criteria_report.json"
+        md_file = tmp_path / "long_context_exit_criteria_report.md"
         assert json_file.exists()
         assert md_file.exists()
 
@@ -244,10 +244,10 @@ def test_verify_niah_accuracy_simulated_is_evaluated() -> None:
     assert result.passed is True
 
 
-def test_phase8_report_excludes_not_applicable_from_counts() -> None:
+def test_report_excludes_not_applicable_from_counts() -> None:
     """判定対象外の基準が、基準達成率の分母にも分子にも入らないことの確認。"""
     with tempfile.TemporaryDirectory() as tmp_dir:
-        _, json_path = generate_phase8_report(
+        _, json_path = generate_long_context_report(
             [
                 _criterion(True),
                 _criterion(True),
@@ -264,10 +264,10 @@ def test_phase8_report_excludes_not_applicable_from_counts() -> None:
     assert summary["pass_rate"] == 1.0
 
 
-def test_phase8_report_with_not_applicable_does_not_claim_full_achievement() -> None:
+def test_report_with_not_applicable_does_not_claim_full_achievement() -> None:
     """判定対象外を含むとき、完全達成と書かず、判定した件数と未判定の件数を書くことの確認。"""
     with tempfile.TemporaryDirectory() as tmp_dir:
-        md_path, json_path = generate_phase8_report(
+        md_path, json_path = generate_long_context_report(
             [
                 _criterion(True),
                 _criterion(True),
@@ -286,10 +286,10 @@ def test_phase8_report_with_not_applicable_does_not_claim_full_achievement() -> 
     assert "判定対象外" in markdown.split("## 結論と所見")[0]
 
 
-def test_phase8_report_keeps_full_conclusion_when_all_evaluated() -> None:
+def test_report_keeps_full_conclusion_when_all_evaluated() -> None:
     """全基準を判定して合格したときは、従来どおり合格と完全達成の結論になることの確認。"""
     with tempfile.TemporaryDirectory() as tmp_dir:
-        md_path, json_path = generate_phase8_report(
+        md_path, json_path = generate_long_context_report(
             [_criterion(True), _criterion(True)], Path(tmp_dir)
         )
         markdown = md_path.read_text(encoding="utf-8")
@@ -298,10 +298,10 @@ def test_phase8_report_keeps_full_conclusion_when_all_evaluated() -> None:
     assert "完全達成" in markdown
 
 
-def test_phase8_report_rejected_takes_priority_over_not_applicable() -> None:
+def test_report_rejected_takes_priority_over_not_applicable() -> None:
     """不合格の基準があるとき、判定対象外が混ざっても不合格になることの確認。"""
     with tempfile.TemporaryDirectory() as tmp_dir:
-        md_path, json_path = generate_phase8_report(
+        md_path, json_path = generate_long_context_report(
             [_criterion(True), _criterion(False), _criterion(True, True)],
             Path(tmp_dir),
         )
@@ -312,10 +312,10 @@ def test_phase8_report_rejected_takes_priority_over_not_applicable() -> None:
     assert "完全達成" not in markdown
 
 
-def test_phase8_report_all_not_applicable_is_not_evaluated() -> None:
+def test_report_all_not_applicable_is_not_evaluated() -> None:
     """全基準が判定対象外のとき、例外なく生成され、未判定と書くことの確認。"""
     with tempfile.TemporaryDirectory() as tmp_dir:
-        md_path, json_path = generate_phase8_report(
+        md_path, json_path = generate_long_context_report(
             [_criterion(True, not_applicable=True)], Path(tmp_dir)
         )
         markdown = md_path.read_text(encoding="utf-8")
@@ -327,10 +327,10 @@ def test_phase8_report_all_not_applicable_is_not_evaluated() -> None:
     assert "完全達成" not in markdown
 
 
-def test_phase8_report_not_applicable_failed_flag_is_not_counted_as_failure() -> None:
+def test_report_not_applicable_failed_flag_is_not_counted_as_failure() -> None:
     """判定対象外の基準は、`passed` が偽でも不合格に数えず、不合格の判定にもならないことの確認。"""
     with tempfile.TemporaryDirectory() as tmp_dir:
-        _, json_path = generate_phase8_report(
+        _, json_path = generate_long_context_report(
             [_criterion(True), _criterion(False, not_applicable=True)],
             Path(tmp_dir),
         )
@@ -340,10 +340,10 @@ def test_phase8_report_not_applicable_failed_flag_is_not_counted_as_failure() ->
     assert report["summary"]["not_applicable_criteria"] == 1
 
 
-def test_phase8_report_empty_criteria_is_not_evaluated() -> None:
+def test_report_empty_criteria_is_not_evaluated() -> None:
     """基準が 1 件も無くても、例外なく生成され、未判定になることの確認。"""
     with tempfile.TemporaryDirectory() as tmp_dir:
-        _, json_path = generate_phase8_report([], Path(tmp_dir))
+        _, json_path = generate_long_context_report([], Path(tmp_dir))
         report = json.loads(json_path.read_text(encoding="utf-8"))
     assert report["overall_status"] == "NOT_EVALUATED"
     assert report["summary"]["pass_rate"] == 0.0
@@ -358,7 +358,7 @@ def _stub_verifier(criterion: CriterionResult):
     return _verify
 
 
-def test_run_all_phase8_criteria_all_not_applicable_is_not_passed(
+def test_run_all_long_context_criteria_all_not_applicable_is_not_passed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """全基準が判定対象外のとき、総合の合否が合格にならず、レポートの判定と一致することの確認。"""
@@ -371,11 +371,11 @@ def test_run_all_phase8_criteria_all_not_applicable_is_not_passed(
     ):
         monkeypatch.setattr(verify_module, name, _stub_verifier(not_applicable))
     with tempfile.TemporaryDirectory() as tmp_dir:
-        all_passed, report = run_all_phase8_criteria(
+        all_passed, report = run_all_long_context_criteria(
             output_dir=tmp_dir, fast=True, simulated=True, skip_rust=True
         )
         status = json.loads(
-            (Path(tmp_dir) / "phase8_exit_criteria_report.json").read_text(
+            (Path(tmp_dir) / "long_context_exit_criteria_report.json").read_text(
                 encoding="utf-8"
             )
         )["overall_status"]
@@ -384,7 +384,7 @@ def test_run_all_phase8_criteria_all_not_applicable_is_not_passed(
     assert report.passed is False
 
 
-def test_run_all_phase8_criteria_not_applicable_failed_flag_does_not_reject(
+def test_run_all_long_context_criteria_not_applicable_failed_flag_does_not_reject(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """判定対象外の基準の `passed` が偽でも、残りが合格なら総合が不合格にならないことの確認。"""
@@ -404,21 +404,21 @@ def test_run_all_phase8_criteria_not_applicable_failed_flag_does_not_reject(
         _stub_verifier(_criterion(False, not_applicable=True)),
     )
     with tempfile.TemporaryDirectory() as tmp_dir:
-        all_passed, report = run_all_phase8_criteria(
+        all_passed, report = run_all_long_context_criteria(
             output_dir=tmp_dir, fast=True, simulated=True, skip_rust=True
         )
     assert all_passed is True
     assert report.passed is True
 
 
-def test_run_all_phase8_criteria_untrained_weights_is_partial() -> None:
+def test_run_all_long_context_criteria_untrained_weights_is_partial() -> None:
     """未学習の重みの一括実行が、NIAH を判定対象外にして `PARTIAL` のレポートを出すことの確認。"""
     with tempfile.TemporaryDirectory() as tmp_dir:
-        all_passed, report = run_all_phase8_criteria(
+        all_passed, report = run_all_long_context_criteria(
             output_dir=tmp_dir, fast=True, simulated=False, skip_rust=True
         )
         json_report = json.loads(
-            (Path(tmp_dir) / "phase8_exit_criteria_report.json").read_text(
+            (Path(tmp_dir) / "long_context_exit_criteria_report.json").read_text(
                 encoding="utf-8"
             )
         )

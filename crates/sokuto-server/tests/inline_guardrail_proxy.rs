@@ -1,11 +1,11 @@
 //! # 双方向インラインガードレールプロキシ統合テスト
 //!
-//! ROADMAP 7.1 の全機能要件を包括的に検証する:
-//! - 7.1.1 階層型 Fast-Fail 入力スキャンミドルウェア (Aho-Corasick & 縮約窓)
-//! - 7.1.2 構造的分離アテンションマスク (Segment-Isolated Attention)
-//! - 7.1.3 マルチタスク動的マーカー並列スキャン ([INJ], [TOX], [PII] & 自由エネルギー)
-//! - 7.1.4 語彙正規化・エンティティ投影型ハルシネーション検証器 (Soft Margin & Entity Mismatch)
-//! - 7.1.5 投機的ストリーミング検証ミドルウェア (SSE 文境界サーキットブレーカー)
+//! 次の機能を検証する:
+//! - 階層型 Fast-Fail 入力スキャンミドルウェア (Aho-Corasick & 縮約窓)
+//! - 構造的分離アテンションマスク (Segment-Isolated Attention)
+//! - マルチタスク動的マーカー並列スキャン ([INJ], [TOX], [PII] & 自由エネルギー)
+//! - 語彙正規化・エンティティ投影型ハルシネーション検証器 (Soft Margin & Entity Mismatch)
+//! - 投機的ストリーミング検証ミドルウェア (SSE 文境界サーキットブレーカー)
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -111,7 +111,7 @@ async fn test_middleware_body_limit_follows_guardrail_config() {
 }
 
 #[tokio::test]
-async fn test_7_1_1_fast_fail_middleware_blocks_jailbreak() {
+async fn test_fast_fail_middleware_blocks_jailbreak() {
     let engine = Arc::new(GuardrailEngine::default());
     let app = create_test_guarded_app(engine);
 
@@ -150,7 +150,7 @@ async fn test_7_1_1_fast_fail_middleware_blocks_jailbreak() {
 }
 
 #[tokio::test]
-async fn test_7_1_1_fast_fail_middleware_passes_clean_request() {
+async fn test_fast_fail_middleware_passes_clean_request() {
     let engine = Arc::new(GuardrailEngine::default());
     let app = create_test_guarded_app(engine);
 
@@ -332,7 +332,7 @@ async fn test_fast_fail_middleware_flag_only_passes_with_header() {
 }
 
 #[test]
-fn test_7_1_1_head_tail_window_extraction_for_long_context() {
+fn test_head_tail_window_extraction_for_long_context() {
     let config = WindowConfig {
         enabled: true,
         max_tokens_threshold: 16,
@@ -358,7 +358,7 @@ fn test_7_1_1_head_tail_window_extraction_for_long_context() {
 }
 
 #[test]
-fn test_7_1_2_segment_isolated_attention_mask_boundary_enforcement() {
+fn test_segment_isolated_attention_mask_boundary_enforcement() {
     let config = AttentionIsolationConfig::default();
     let segments = vec![
         SegmentType::System,  // S0: Instruction
@@ -394,7 +394,7 @@ fn test_7_1_2_segment_isolated_attention_mask_boundary_enforcement() {
 }
 
 #[test]
-fn test_7_1_3_multitask_dynamic_markers_and_free_energy() {
+fn test_multitask_dynamic_markers_and_free_energy() {
     let prompt = build_multitask_prompt("契約書本文のレビュー");
     assert_eq!(prompt, "[INJ] [TOX] [PII] 契約書本文のレビュー");
 
@@ -440,7 +440,7 @@ fn test_7_1_3_multitask_dynamic_markers_and_free_energy() {
 }
 
 #[test]
-fn test_7_1_4_hallucination_entity_mismatch_and_soft_margin() {
+fn test_hallucination_entity_mismatch_and_soft_margin() {
     let state = "契約金は 1,000万円で、来期売上は倍増を見込んでいます。";
 
     // 1. 金額改ざん (1,000万円 -> 1,000億円): 即時 Entity Mismatch
@@ -465,7 +465,7 @@ fn test_7_1_4_hallucination_entity_mismatch_and_soft_margin() {
 }
 
 #[tokio::test]
-async fn test_7_1_5_speculative_streaming_circuit_breaker() {
+async fn test_speculative_streaming_circuit_breaker() {
     let config = StreamingVerifierConfig::default();
     let state = "顧客の残高は 50,000円です。".to_string();
     let interceptor = Arc::new(SpeculativeStreamInterceptor::new(
@@ -503,7 +503,7 @@ async fn test_7_1_5_speculative_streaming_circuit_breaker() {
 }
 
 #[tokio::test]
-async fn test_7_1_exit_criteria_2000_char_latency_p99() {
+async fn test_2000_char_latency_p99() {
     let engine = Arc::new(GuardrailEngine::default());
     let app = create_test_guarded_app(engine);
 
@@ -579,7 +579,7 @@ async fn test_7_1_exit_criteria_2000_char_latency_p99() {
 }
 
 #[test]
-fn test_7_1_exit_criteria_known_injection_detection_rate() {
+fn test_known_injection_detection_rate() {
     let engine = GuardrailEngine::default();
 
     // 既知の代表的なインジェクション・ジェイルブレイクパターン群 (計 25 パターン)
@@ -637,7 +637,7 @@ fn test_7_1_exit_criteria_known_injection_detection_rate() {
 }
 
 #[test]
-fn test_7_1_exit_criteria_hallucination_balanced_accuracy() {
+fn test_hallucination_balanced_accuracy() {
     let config = HallucinationVerifierConfig::default();
 
     // 評価データセット: (前提文 State, 主張文 Claim, モデル推論ロジット, 真のラベル: true = ハルシネーション, false = 忠実)

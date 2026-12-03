@@ -32,6 +32,7 @@ from training.rlcd_trainer import (
     compute_expected_calibration_error,
     create_rlcd_optimizer_param_groups,
 )
+from training.run_rlcd import parse_args
 from training.scoring_config import ScoringConfig
 
 
@@ -745,3 +746,20 @@ def test_rlcd_trainer_step_listwise_dpo() -> None:
         assert "best_composite_score" in result
         assert len(result["history"]) == 1
         assert (Path(tmp_dir) / "best_checkpoint" / "model.pt").exists()
+
+
+def test_run_rlcd_parse_args_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """チェックポイントを指定すると、出力先の既定値が train/ 基準の相対パスになることの検証。"""
+    monkeypatch.setattr("sys.argv", ["run_rlcd", "--checkpoint-dir", "runs/sft/x"])
+    args = parse_args()
+    assert args.checkpoint_dir == "runs/sft/x"
+    assert args.output_dir == "runs/rlcd/run_latest"
+
+
+def test_run_rlcd_parse_args_requires_checkpoint_dir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--checkpoint-dir を省いた場合に、引数エラーで終了することの検証。"""
+    monkeypatch.setattr("sys.argv", ["run_rlcd"])
+    with pytest.raises(SystemExit):
+        parse_args()

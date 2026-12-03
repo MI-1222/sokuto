@@ -242,6 +242,7 @@ def main() -> None:
         train_dataloader=train_loader,
         val_dataloader=val_loader,
         tokenizer=tokenizer,
+        base_config_path=sft_config_path,
     )
 
     result = trainer.train()

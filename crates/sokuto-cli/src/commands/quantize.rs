@@ -74,10 +74,10 @@ pub struct QuantizeResultDetails {
     pub quantized_size_bytes: u64,
     /// 圧縮率。
     pub compression_ratio: f64,
-    /// パリティ検証合否。
-    pub parity_passed: bool,
-    /// Top-1 決定一致率。
-    pub top1_agreement_rate: f64,
+    /// パリティ検証合否。検証を省いた場合は `None`。
+    pub parity_passed: Option<bool>,
+    /// Top-1 決定一致率。検証を省いた場合と、一致を確かめられる入力が無かった場合は `None`。
+    pub top1_agreement_rate: Option<f64>,
     /// 最大絶対誤差。
     pub max_abs_error: f64,
     /// 平均絶対誤差。
@@ -180,15 +180,7 @@ pub fn run_quantize(args: QuantizeArgs) -> Result<(), CliError> {
                 res.quantized_size_bytes as f64 / 1_048_576.0,
                 res.compression_ratio * 100.0
             );
-            println!(
-                "Top-1 決定一致率   : {:.1}% ({})",
-                res.top1_agreement_rate * 100.0,
-                if res.parity_passed {
-                    "合格"
-                } else {
-                    "警告"
-                }
-            );
+            println!("Top-1 決定一致率   : {}", format_parity_summary(res));
             println!("最大絶対誤差 (Max) : {:.4}", res.max_abs_error);
             println!("平均絶対誤差 (Mean): {:.4}", res.mean_abs_error);
             println!(
@@ -207,6 +199,21 @@ pub fn run_quantize(args: QuantizeArgs) -> Result<(), CliError> {
     }
 
     Ok(())
+}
+
+/// パリティ検証の結果を、サマリーの 1 行に表示する文字列にする。
+///
+/// 検証を省いた場合は、測定値が無いため、一致率を出さずに「未検証」と表示する。
+fn format_parity_summary(res: &QuantizeResultDetails) -> String {
+    let Some(passed) = res.parity_passed else {
+        return "未検証 (パリティ検証を省略)".to_string();
+    };
+    let rate = match res.top1_agreement_rate {
+        Some(rate) => format!("{:.1}%", rate * 100.0),
+        None => "算出不可".to_string(),
+    };
+    let verdict = if passed { "合格" } else { "警告" };
+    format!("{rate} ({verdict})")
 }
 
 /// Python 量子化スクリプトを `uv run` で起動するコマンドを組み立てる。
@@ -373,6 +380,91 @@ mod tests {
             verify,
             script_path: None,
         }
+    }
+
+    /// Python 側が書き出す `quantize_metadata.json` の形式で、`quantize_result` の JSON を作る。
+    fn metadata_json(parity_passed: &str, top1_agreement_rate: &str) -> String {
+        format!(
+            r#"{{
+                "timestamp": "2026-12-03T00:00:00+00:00",
+                "quantize_result": {{
+                    "input_model_path": "in/model.onnx",
+                    "output_model_path": "out/model.onnx",
+                    "bundle_dir": "out",
+                    "original_size_bytes": 10,
+                    "quantized_size_bytes": 5,
+                    "compression_ratio": 0.5,
+                    "parity_passed": {parity_passed},
+                    "top1_agreement_rate": {top1_agreement_rate},
+                    "max_abs_error": 0.0,
+                    "mean_abs_error": 0.0,
+                    "excluded_nodes": [],
+                    "quantized_nodes": [],
+                    "audit_passed": true,
+                    "audit_violations": [],
+                    "rejected": false
+                }},
+                "per_channel": true
+            }}"#
+        )
+    }
+
+    #[test]
+    fn test_metadata_with_unrecorded_parity_is_deserialized() {
+        let meta: QuantizeMetadata = serde_json::from_str(&metadata_json("null", "null"))
+            .expect("検証を省いて null になった合否と一致率を読めること。");
+        let recorded = serde_json::to_value(&meta.quantize_result).unwrap();
+        assert!(
+            recorded["parity_passed"].is_null(),
+            "null の合否は未記録として読むこと。"
+        );
+        assert!(
+            recorded["top1_agreement_rate"].is_null(),
+            "null の一致率は未記録として読むこと。"
+        );
+    }
+
+    #[test]
+    fn test_metadata_with_recorded_parity_is_deserialized() {
+        let meta: QuantizeMetadata = serde_json::from_str(&metadata_json("true", "0.995"))
+            .expect("検証した合否と一致率を読めること。");
+        let recorded = serde_json::to_value(&meta.quantize_result).unwrap();
+        assert_eq!(recorded["parity_passed"], serde_json::json!(true));
+        assert_eq!(recorded["top1_agreement_rate"], serde_json::json!(0.995));
+    }
+
+    /// 合否と一致率を指定した、結果の詳細を作る。
+    fn sample_details(
+        parity_passed: Option<bool>,
+        top1_agreement_rate: Option<f64>,
+    ) -> QuantizeResultDetails {
+        let json = metadata_json("null", "null");
+        let mut meta: QuantizeMetadata = serde_json::from_str(&json).unwrap();
+        meta.quantize_result.parity_passed = parity_passed;
+        meta.quantize_result.top1_agreement_rate = top1_agreement_rate;
+        meta.quantize_result
+    }
+
+    #[test]
+    fn test_format_parity_summary_shows_unverified_without_rate() {
+        let summary = format_parity_summary(&sample_details(None, None));
+        assert_eq!(summary, "未検証 (パリティ検証を省略)");
+    }
+
+    #[test]
+    fn test_format_parity_summary_shows_rate_and_verdict() {
+        assert_eq!(
+            format_parity_summary(&sample_details(Some(true), Some(0.995))),
+            "99.5% (合格)"
+        );
+        assert_eq!(
+            format_parity_summary(&sample_details(Some(false), Some(0.5))),
+            "50.0% (警告)"
+        );
+        assert_eq!(
+            format_parity_summary(&sample_details(Some(false), None)),
+            "算出不可 (警告)"
+        );
     }
 
     /// コマンドの引数を文字列の一覧で取り出す。

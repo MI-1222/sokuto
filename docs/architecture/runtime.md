@@ -5,7 +5,7 @@
 純粋な Rust(`crates/sokuto-runtime`)と ONNX Runtime C API をベースに構築されています。
 
 配布モデルの実測は、短い入力の Choice(K=3)1 問で Tier 1 が約 13ms、Tier 2 が約 23ms(p50、トークナイズ + forward、Apple Silicon の Mac)です。
-サーバー経由の 3 問(約 216 トークン)では、Tier 2 で約 112ms でした(2026-11-15、Apple M4 Pro)。
+サーバー経由の Choice 1 問(K=8、約 160 トークン)の中央値は、Tier 1 で約 25〜30ms、Tier 2 で約 50〜60ms です(HTTP と JSON を含む)。
 メモリは、モデルのファイル容量が 278.4 MiB(Tier 1)と 537.5 MiB(Tier 2)で、Tier 2 の常駐メモリは macOS で約 0.9〜1.6GB です。
 測定の条件は [ベンチマーク](../benchmarks/index.md) を参照してください。
 

@@ -169,7 +169,6 @@ curl -X POST http://localhost:3000/v1/systemone \
 
 次のような構造化 JSON レスポンスが返却されます。
 値は、応答の形を示す一例です。モデルや版によって変わります。
-同じリクエストを配布の Tier 2 で実行した記録(2026-11-15)では、`department` が `tech_support`(確率 0.947)、`urgency` の `score` が 2.544、`churn_risk` の `noul` が 0.249、`input_tokens` が 242 でした。
 
 ```json
 {
@@ -227,8 +226,8 @@ curl -X POST http://localhost:3000/v1/systemone \
 - **ゼロ生成トークン(`output_tokens: 0`)**:
   入力トークン数 `input_tokens: 244` に対し、テキスト生成を行わないため `output_tokens` は 0 であり、文章生成に由来する JSON の構文崩れや Markdown の混入は起きません。
 - **遅延**:
-  3 つの質問を 1 回のバッチ推論で評価します。ほぼ同じ大きさ(216 トークン)の 3 問のリクエストを、Tier 2 で実測したところ、サーバーの推論の所要時間(`sokuto_inference_duration_seconds`)は約 112ms でした(2026-11-15 の測定)。`curl` の合計時間は約 114〜121ms です(Apple M4 Pro、セッションプール 1、CPU)。
-  - [ベンチマーク](../benchmarks/latency-throughput.md) の約 23ms(Tier 2)は、短い State に対する 1 問を、サーバーを介さずに測った値で、条件が異なります。質問の数が増えるか、State が長くなると、遅延は増えます。
+  3 つの質問を 1 回のバッチ推論で評価します。遅延は、質問の数と State の長さに応じて増えます。サーバー経由の測定は [レイテンシ・スループット](../benchmarks/latency-throughput.md) を参照してください。
+  - ベンチマークの約 23ms(Tier 2)は、短い State に対する 1 問を、サーバーを介さずに測った値で、このリクエストとは条件が異なります。
 
 ---
 

@@ -147,7 +147,7 @@ crates/
 ## 5. 関連ドキュメント
 
 - [プリミティブ数理仕様](./primitives.md): Choice / Score / Noul の数理的定義と損失設計
-- [SAB と置換同変性](./attention-sab.md): 特殊トークン `[OP]` と位置バイアス解消
+- [SAB と置換同変性](./attention-sab.md): 特殊トークン `[OP]` と、候補の提示順序の影響
 - [不確実性 Gating](./gating.md): 複合確信度 $S_{\text{confidence}}$ と適応型エスカレーション
 - [自由エネルギー OOD 安全弁](./ood-safety.md): ヘルムホルツ自由エネルギーと低温弁別温度
 - [推論ランタイム設計](./runtime.md): ORT のスレッド数の算出、セッションプール、バッファの再利用、`mimalloc`

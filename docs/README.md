@@ -6,7 +6,7 @@
 
 ## ドキュメント体系マップ
 
-`sokuto` のドキュメントは、読者の関心やユースケースに合わせて全 6 カテゴリ(計 29 ドキュメント)で構成されています。
+`sokuto` のドキュメントは、読者の関心やユースケースに合わせて全 6 カテゴリ(計 30 ドキュメント)で構成されています。
 
 ```mermaid
 flowchart TD
@@ -19,7 +19,7 @@ flowchart TD
 
   subgraph Core ["理論 ＆ 実証"]
     ARCH["3. architecture/<br />(決定数理・SAB・Gating・OOD安全弁)"]
-    BENCH["4. benchmarks/<br />(精度・較正ECE・CPUレイテンシ)"]
+    BENCH["4. benchmarks/<br />(精度・較正ECE・CPUレイテンシ・他実装との比較)"]
   end
 
   subgraph Implementation ["再現 ＆ 運用"]
@@ -83,20 +83,21 @@ Python による学習基盤と Rust による推論基盤の責務分離、3 �
 - [primitives.md](architecture/primitives.md): Choice(Softmax)、Score(段階ごとの softmax と RPS)、Noul(差分シグモイドと BCE)の数理定義
 - [attention-sab.md](architecture/attention-sab.md): 特殊トークン `[OP]` セントロイド初期化と置換同変アテンション(SAB: Set Attention Block)
 - [gating.md](architecture/gating.md): 正規化エントロピー $\tilde{H}$ と Top-Margin $M$ による複合確信度スコアリングと Gating 機構
-- [ood-safety.md](architecture/ood-safety.md): ヘルムホルツ自由エネルギー原理、低温安全弁回路($T_{\text{energy}}=0.15$)、ハイブリッド安全弁
+- [ood-safety.md](architecture/ood-safety.md): ヘルムホルツ自由エネルギー原理、低温安全弁回路(配布の Tier 2 の設定は $T_{\text{energy}}=0.15$)、ハイブリッド安全弁
 - [runtime.md](architecture/runtime.md): ONNX Runtime の物理コア基準のスレッド数、セッションプール、確率の計算でのバッファの再利用、mimalloc の設定
 
 ### 4. [Benchmarks](benchmarks/index.md)(実機検証 & 性能評価編)
 
 **対象**: モデル評価者、AI パフォーマンスエンジニア
 
-Tier 1 (130M-INT8) と Tier 2 (310M-INT8) のスペック対比、Banking77-ja などでの分類精度、確率の較正(Adaptive ECE 約 28〜33% で、較正は不十分)、CPU 単一／バッチ推論遅延の実測データを、測定の条件とともに公開します。
+Tier 1 (130M-INT8) と Tier 2 (310M-INT8) のスペック対比、Banking77-ja などでの分類精度、確率の較正(Adaptive ECE 約 27〜32% で、較正は不十分)、CPU 単一／バッチ推論遅延の実測データを、測定の条件とともに公開します。
 
 - [index.md](benchmarks/index.md): Tier 1 (130M) vs Tier 2 (310M) のスペック対比表、ハードウェア環境、検証プロトコル
-- [accuracy-calibration.md](benchmarks/accuracy-calibration.md): 判定精度(Banking77-ja の Choice は Tier 2 が約 86%、Tier 1 が約 58%。Noul は MARC-ja で約 96〜97%)、較正の実測(Adaptive ECE 約 28〜33%)、信頼性ダイアグラム
+- [accuracy-calibration.md](benchmarks/accuracy-calibration.md): 判定精度(Banking77-ja の Choice は Tier 2 が約 86%、Tier 1 が約 58%。Noul は MARC-ja で約 96〜97%)、較正の実測(Adaptive ECE 約 27〜32%)
 - [latency-throughput.md](benchmarks/latency-throughput.md): CPU 推論レイテンシ(Choice K=3 の p50 が Tier 1 約 13ms、Tier 2 約 23ms)、サーバー経由の遅延、バッチのスループット、スレッド数の比較
 - [ood-evaluation.md](benchmarks/ood-evaluation.md): 自由エネルギー OOD 検知の評価(手作りの 26 件で、検知率は約 92%。Tier 2 は ID の約 31% も棄却)
 - [quantization-parity.md](benchmarks/quantization-parity.md): FP32 と INT8 の判定一致率(診断用評価で約 93〜100%)、ファイル容量の削減率(Tier 1 約 45%、Tier 2 約 56%)
+- [comparison.md](benchmarks/comparison.md): Laya や Cloudflare の Clef 系など、System One 形式の判定 API を持つ他の実装との、日本語での精度・較正・順序・遅延の比較
 
 ### 5. [Training](training/index.md)(学習・量子化パイプライン編)
 

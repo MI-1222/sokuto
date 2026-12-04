@@ -82,7 +82,7 @@ GitHub Actions やローカルの `cargo build --release` で生成されたク�
 #### 特徴と利点
 
 1. **コンパイル遅延の完全排除**:
-   QEMU エミュレーションによる ARM64 クロスコンパイルには通常数十分を要しますが、`Dockerfile.dist` では事前ビルド済みバイナリをコピーするのみであるため、数秒で完了します。
+   QEMU エミュレーションによる ARM64 クロスコンパイルは、ソースからのビルドを伴うため時間がかかります。`Dockerfile.dist` では、事前ビルド済みバイナリをコピーするだけなので、このビルドを省けます。
 2. **Docker Buildx との親和性**:
    `TARGETARCH` 引数に基づき、`dist/bin/${TARGETARCH}/sokuto` および `dist/lib/${TARGETARCH}/libonnxruntime.so*` を自動選択して配置します。
 3. **自己完結型ヘルスチェック**:
@@ -316,7 +316,7 @@ NVIDIA GPU 環境 (CUDA / TensorRT) を利用する場合向けに、`docker/Doc
 
 - **ビルドベースイメージ**: `nvidia/cuda:12.6.0-devel-ubuntu24.04`
 - **ランタイムベースイメージ**: `nvidia/cuda:12.6.0-runtime-ubuntu24.04` (Ubuntu 24.04: GCC 14 / glibc 2.39)
-- **ハードウェア要件**: NVIDIA ドライバ (Version >= 525) および NVIDIA Container Toolkit
+- **ハードウェア要件**: `nvidia/cuda:12.6.0` に対応する NVIDIA ドライバ、および NVIDIA Container Toolkit (ドライバの版は確かめていません。GPU での動作と性能は測っていません)
 - **用途**: 高並列バッチ処理や極限スループット環境
 - **起動例**:
   ```bash

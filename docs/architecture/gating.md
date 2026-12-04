@@ -75,7 +75,7 @@ sokuto のコア数理モジュール([`crates/sokuto-core/src/math.rs`](../../c
 $$S_{\text{confidence}} = \left( 1 - \tilde{H}(p) \right) \cdot M(p) \in [0.0, 1.0]$$
 
 Choice の応答の `confidence` は、この値です。首位の確率そのものではありません。
-たとえば、3 候補の確率が (0.877, 0.058, 0.065) のとき、首位の確率は 0.877 ですが、$M(p) = 0.812$、$1 - \tilde{H}(p) = 0.584$ なので、$S_{\text{confidence}} = 0.474$ です。
+たとえば、3 候補の確率が (0.877, 0.058, 0.065) のとき、首位の確率は 0.877 ですが、$M(p) = 0.812$、$1 - \tilde{H}(p) = 0.583$ なので、$S_{\text{confidence}} = 0.474$ です。
 Score の `confidence` は正規化分散確信度 $C_{\text{var}}$([プリミティブ数理仕様](./primitives.md))、Noul の実効確信度は $|2P(\text{True}) - 1|$ です。
 
 #### 特徴と挙動
@@ -229,11 +229,11 @@ API レスポンス([`crates/sokuto-core/src/schema.rs`](../../crates/sokuto-cor
 
 | モデル | AutoExecute | ConfirmOrEscalate | Fallback | 全体の正解率 |
 | :----- | ----------: | ----------------: | -------: | -----------: |
-| Tier 1 |      248 件 |             19 件 |   503 件 |       約 58% |
-| Tier 2 |       33 件 |            169 件 |   568 件 |       約 86% |
+| Tier 1 |      250 件 |             19 件 |   501 件 |       約 58% |
+| Tier 2 |       32 件 |            168 件 |   570 件 |       約 86% |
 
-- Tier 2 は、全体の正解率が約 86% でも、約 74% (568/770 件) が `Fallback` になります
-- Tier 1 は、全体の正解率が約 58% でも、約 32% (248/770 件) が `AutoExecute` になります
+- Tier 2 は、全体の正解率が約 86% でも、約 74% (570/770 件) が `Fallback` になります
+- Tier 1 は、全体の正解率が約 58% でも、約 32% (250/770 件) が `AutoExecute` になります
 - `Fallback` には、OOD と判定されたものと、実効確信度が 0.35 未満のものの両方が含まれます。内訳は記録に残っていません
 
 関連する測定として、次のものがあります。
@@ -242,15 +242,3 @@ API レスポンス([`crates/sokuto-core/src/schema.rs`](../../crates/sokuto-cor
 - **OOD の検知**: 手作りの 26 件で測っています ([OOD 検知評価](../benchmarks/ood-evaluation.md))
 
 ゲーティングの計算と、System 2 向けのプロンプトの生成に要する時間は、単独では測っていません。
-
-### 学習時の記録 (配布モデルではない)
-
-Gating の導入時には、Python で再実装したルーティングを、130M の学習ランのチェックポイントに適用した記録があります。
-
-- 対象: JGLUE の validation の 1,024 件。このデータは、学習のモデル選択にも使っています
-- モデル: 配布モデルとは別の、判定ヘッドが SAB を持たないチェックポイント。温度による較正は、かけていません
-- ルーティングの内訳: AutoExecute 1,013 件、ConfirmOrEscalate 8 件、Fallback 3 件 (約 0.29%)
-- AutoExecute に相当する、$S_{\text{confidence}} \ge 0.70$ の 1,013 件のうち、正解は約 97% (約 978 件)
-
-1,013 は AutoExecute の件数で、正解の件数ではありません。
-この値は、配布モデルの性能を示すものではなく、上の Banking77-ja の結果とは条件が異なります。

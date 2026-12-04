@@ -58,10 +58,10 @@ flowchart TB
 学習・モデル最適化フェーズ(Python)と本番推論フェーズ(Rust)を分離する境界設計を採用しています。
 
 機械学習サービスでは Python(FastAPI / Uvicorn + PyTorch / ONNX Runtime)によるサービングが一般的であり、
-先行の Jev 対抗オープンソース実装である **[Laya](https://github.com/NandhaKishorM/laya)** も Python ファースト(pip パッケージ)で構築されています。
+先行の Jev 対抗オープンソース実装である **[Laya](https://github.com/NandhaKishorM/laya)** も、Python のパッケージ(pip)を中心に構築されています(ONNX Runtime で動く Rust 版も、別のパッケージとして提供されています)。
 Laya のようなアプローチは Python エコシステム(Pydantic や LangChain 等)との親和性や迅速なプロトタイピングに優れる一方、
 `sokuto` が目指す「閉域網で動く、ミリ秒級・小リソースの System 1 意思決定エンジン」としては、以下の制約を避けたいと考えました。
-次の項目は設計上の動機であり、Python 実装との性能の比較は、本プロジェクトでは測っていません。
+次の項目は設計上の動機です。Laya との日本語での比較(HTTP 経由の遅延を含む)は [他の判定モデルとの比較](../benchmarks/comparison.md) にありますが、モデルも違うため、ランタイムの違いだけによる性能の差は測っていません。
 
 1. **マルチプロセス時のメモリ多重化と GIL 競合**:
    Python で並行リクエストを処理する場合、マルチプロセス構成ではモデルの重みがプロセス数分複製されてメモリフットプリントが増えます。一方、マルチスレッド構成では GIL(Global Interpreter Lock)によりマルチコア並列性が制限される場合があります。

@@ -91,40 +91,66 @@ This project was established to replicate and advance the architectural principl
 
 ---
 
-## Comparison with Existing OSS (Laya, etc.) & Advantages
+## Comparison with Other Decision Models (Japanese)
 
-Below is a structural comparison between `sokuto` and preceding open-source implementations such as [Laya](https://github.com/NandhaKishorM/laya) or general LLM constraint frameworks:
+We compared `sokuto` with other implementations that offer a System One style decision API, using the same Japanese problems. The measurements were taken on 2026-12-04 and reflect that point in time. The targets are Laya 0.5.12 (`laya-multilingual` and `laya`), run locally, and Cloudflare's Clef family, called through the Workers AI API. How the problems were built, confidence intervals, significance tests and the published specifications are in [Comparison with other decision models](docs/benchmarks/comparison.md) (Japanese).
 
-### 1. Feature & Architecture Comparison
+- The values were measured by the `sokuto` developers, not by the vendors or authors. They are reference measurements under the stated conditions and do not imply endorsement by or partnership with any vendor. Product names are trademarks of their respective owners
+- Jev and Gemini Decision 1 were not measured, because we could not determine from their terms of service whether measurement results may be published
 
-| Metric / Feature                   | Preceding OSS (Laya)                                                                                                                                                   | sokuto (This Project)                                                                                                                                           |
-| :--------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Primary Target Language**        | English / General Multilingual                                                                                                                                         | **Native Japanese Specialized** (`modernbert-ja-130m / 310m`)                                                                                                   |
-| **Japanese Accuracy (Choice)**     | [53.0% (Multilingual 64.0% / ECE 22.8%–46.0%)](https://github.com/NandhaKishorM/laya/blob/main/BENCHMARKS.md#all-51-massive-languages--intent-20-options-random--0050) | **About 86%** (Tier 2, Banking77-ja, K=8, with descriptions. Data and candidate counts differ, so not directly comparable)                                      |
-| **Binary Accuracy (Noul)**         | —                                                                                                                                                                      | **About 97%** (Tier 2, MARC-ja sentiment. Always answering "true" gives about 85%. Whether it reads the question is not measured)                               |
-| **Ordinal Scale (Score) Design**   | Multi-class Softmax reuse (geometric breakdown of ordinality)                                                                                                          | **RPS loss** (training default). However, the Tier 2 Score does not separate the levels (MAE on JSTS is about 1.17; always answering the mean gives about 1.26) |
-| **Positional Bias Resistance**     | [Severe](https://github.com/NandhaKishorM/laya/issues/131) (Position 0 avoidance, order dependent)                                                                     | **Permutation Equivariant Attention (SAB)** in Tier 2. Probabilities still change under reordering (Tier 2: mean about 0.73–4.4%, maximum above 38%)            |
-| **Symbol / Numeric Bias**          | Biased by prefixes such as "1." or "A"                                                                                                                                 | Preprocessing & symbol perturbation training are adopted (effect not yet quantified)                                                                            |
-| **Probability Calibration (ECE)**  | High overconfidence ([Shipping ECE 31.4% – 46.6%](https://github.com/NandhaKishorM/laya#calibration))                                                                  | **Adaptive ECE about 28% (Tier 1) / about 33% (Tier 2)** (Banking77-ja, K=8). Calibration is insufficient, and the ECE definition differs from Laya's           |
-| **OOD (Not Applicable) Detection** | None (relies on Confidence Gating fallbacks or explicit prompt options)                                                                                                | **Helmholtz Free Energy Safety Valve** (detection rate **about 92%** on a hand-made set of 26 examples; Tier 2 rejects about 31% of ID examples)                |
-| **Inference Runtime**              | Python / PyTorch / Transformers (heavy footprint)                                                                                                                      | **Pure Rust (Axum + ONNX Runtime)** (zero-allocation)                                                                                                           |
-| **Hardware Requirements**          | GPU recommended ([32.8ms on T4](https://github.com/NandhaKishorM/laya/blob/main/BENCHMARKS.md#headline), slow on CPU)                                                  | **CPU-only.** p50 for one question on a short input (K=3) is about 13ms (Tier 1) / about 23ms (Tier 2), tokenization + forward pass (Apple Silicon Mac)         |
-| **Memory**                         | [9.3 GiB across 5 models](https://github.com/NandhaKishorM/laya/blob/main/BENCHMARKS.md#server-cpu-amd-epyc-9r14-4-cores-linux)                                        | File size is 278.4 MiB (Tier 1) / 537.5 MiB (Tier 2). Resident memory is about 0.9–1.6GB for Tier 2 (macOS; Tier 1 not measured)                                |
-| **INT8 Quantization Parity**       | FP32 / FP16 only                                                                                                                                                       | **Hybrid Dynamic INT8**                                                                                                                                         |
+### 1. Accuracy, Calibration and Order
 
-### 2. Distinctive Highlights of sokuto
+Values are rounded to two significant figures. Calibration and order are for E2.
+
+| Implementation      | Size and deployment                   | Accuracy E1-ja (MASSIVE ja, 20 options, 300 items) | Accuracy E2 (Banking77-ja, 8 options, 152 items) | smooth ECE (E2) | Share of predictions changed by reordering (E2) |
+| :------------------ | :------------------------------------ | -------------------------------------------------: | -----------------------------------------------: | --------------: | ----------------------------------------------: |
+| sokuto Tier 2       | 310M, local CPU                       |                                                53% |                                              91% |             29% |                                             18% |
+| sokuto Tier 1       | 130M, local CPU                       |                                                37% |                                              63% |             23% |                                             47% |
+| `laya-multilingual` | 322M, local CPU                       |                                                39% |                                              55% |            4.4% |                                             74% |
+| `laya`              | 421M, local CPU                       |                                                18% |                                              49% |             21% |                                             86% |
+| Clef                | 27B, API (Workers AI)                 |                                                90% |                                              99% |            2.7% |                                            1.3% |
+| Clef-flash          | 9B, API (Workers AI)                  |                                                91% |                                              98% |            2.4% |                                            1.1% |
+| Clef-omni           | 30B MoE (3B active), API (Workers AI) |                                                91% |                                              97% |             11% |                                            1.3% |
+
+- Clef-flash sometimes returns different probabilities for the same input, so every set was sent three times and the mean is shown. Its change under reordering cannot be separated from the changes caused by this variation alone
+- Option keys were set to neutral IDs (`o01`, `o02`, ...) for every implementation. Laya answered more items correctly with label-name keys (`laya-multilingual`, first 30 items: 13 to 18 on E1-ja, 13 to 19 on E2), so this condition is unfavorable to Laya. `sokuto`'s results did not change with the key style
+- Laya's published values (MASSIVE ja, 20 options, 100 items, English instructions and labels: `laya-multilingual` 0.64, `laya` 0.53) were reproduced with problems built the same way (E1). Because E1 uses English instructions, it is not shown in the table above
+
+### 2. Latency
+
+The four local implementations were measured on the same machine (Apple M4 Pro, CPU, 4 threads). Values are the p50 for one Choice question, including the HTTP round trip, in ms.
+
+| Implementation      | Short (2 options, 16-char State) | Medium (8 options, 43-char State) | Long (8 options, 2,352-char State) |
+| :------------------ | -------------------------------: | --------------------------------: | :--------------------------------- |
+| sokuto Tier 1       |                               17 |                                30 | 230                                |
+| sokuto Tier 2       |                               33 |                                60 | 480                                |
+| `laya-multilingual` |                               32 |                                68 | 250 (truncated to 1,024 tokens)    |
+| `laya`              |                               90 |                               160 | 310 (truncated to 512 tokens)      |
+
+- The about 13ms / about 23ms in the Dual-Tier Specifications below cover tokenization and the forward pass only. This table includes server preprocessing and the HTTP round trip, with the thread count fixed at 4
+- The Clef family was called through the Workers AI API from the same machine, with p50 of about 160–440ms. These values include the network round trip and queuing on the provider side, so they should not be ranked against the local values
+
+### 3. Reading the Results
+
+- Among the four local implementations, Tier 2 had the highest accuracy on both Japanese sets (McNemar test, p < 0.001 after Holm correction)
+- The Clef family runs models with a nominal size of 9B–30B (`sokuto` has 130M and 310M), served as an API. Its accuracy is far above `sokuto`'s, and its predictions change less under reordering. This is not a comparison of methods at the same scale
+- A small calibration error can come with low accuracy (`laya-multilingual` on E2). `sokuto` Tier 2 was underconfident on every set (on E2, mean confidence about 0.63 against accuracy about 0.91), and Tier 1 was overconfident
+- The E2 utterances and the option descriptions in E1-ja were written in this repository. They may favor `sokuto`, and that effect has not been measured
+
+### 4. Distinctive Highlights of sokuto
 
 1. **A Backbone Optimized for Japanese**
-   - Laya and international models rely on English-centric pretraining; in Japanese, text is fractured into tiny token fragments, diluting attention.
    - `sokuto` uses `sbintuitions/modernbert-ja`, specifically tuned for Japanese. On the Banking77-ja diagnostic evaluation (K=8, with descriptions), Tier 2 reaches about 86% on Choice, and about 97% on Noul (MARC-ja sentiment).
    - Accuracy drops as the number of candidates grows (Tier 2 reaches about 41% at K=30) and when candidates have no descriptions (about 67% at K=8).
+   - In the comparison above, Laya's English checkpoint `laya` scored about 18% on E1-ja, where the instructions and option descriptions are also in Japanese (about 53% on E1, with English instructions and labels).
 2. **Countermeasures for Position and Symbol Bias (SAB & Symbol Perturbation)**
-   - Problems observed in prior work, such as ordinal score disruption, position 0 bias, and over-indexing on numerical digits (e.g. "1: Minor"), are addressed with Set Attention Blocks (SAB) and symbol perturbation training.
-   - The problems are not eliminated. Even on Tier 2, probabilities change under reordering (mean about 0.73–4.4%, maximum above 38%). Tier 1 has no SAB.
+   - Set Attention Blocks (SAB) and symbol perturbation training are adopted against position bias, where the order of the options changes the result, and symbol bias, where numeric expressions such as "1: Minor" sway the result.
+   - The problems are not eliminated. Even on Tier 2, probabilities change under reordering (diagnostic evaluation: mean about 0.73–4.4%, maximum above 38%). On E2 in the comparison above, the prediction changed for about 18% of the items. Tier 1 has no SAB. The effect of symbol perturbation training has not been measured.
 3. **Free Energy OOD Safety Valve Capable of Saying "I Don't Know"**
-   - Traditional classification models and Laya force a choice with high confidence even when inputs are completely out-of-domain.
+   - A discriminative model can pick one of the options with high confidence even when the input is out-of-domain and no option is correct.
    - `sokuto` incorporates a low-temperature Helmholtz free energy circuit ($T_{\text{energy}}=0.15$), enabling rejection or escalation to System 2 LLMs and human experts.
    - On a hand-made set of 26 examples, it detected 12 of 13 OOD examples (detection rate about 92%). Tier 2 also rejected 4 of 13 ID examples (about 31%). With only 26 examples the estimate is unstable: the 95% interval of the detection rate is about 67–99%.
+   - It has not been compared with the abstention mechanisms of other implementations (such as Laya's `min_confidence`).
 4. **Pure Rust Zero-Allocation Infrastructure Running in Milliseconds on CPUs**
    - Eliminates the Python GIL and PyTorch runtime overhead entirely.
    - Using Rust and ONNX Runtime, it handles one question on a short input in about 12–33ms (p50) on CPU alone, with no GPU. Through the server with a realistic input, Tier 2 takes about 50–58ms.

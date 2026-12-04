@@ -41,7 +41,7 @@ flowchart TD
 
   State --> Engine
   Questions --> Engine
-  Engine -->|"Low Latency (about 12–33ms on CPU, p50)"| Decision
+  Engine -->|"Low Latency (about 13–23ms per Choice question on CPU, p50)"| Decision
   Engine -->|"Probability Output"| Distribution
 ```
 
@@ -87,7 +87,7 @@ This project was established to replicate and advance the architectural principl
 - **Pure Rust Zero-Allocation Runtime**
   - **Challenges Faced**: Python/PyTorch runtimes introduced the Global Interpreter Lock (GIL) and multi-gigabyte memory footprints, making stable millisecond latencies difficult on edge or cost-effective CPU servers.
   - **Technical Choice**: Completely eliminated the Python runtime in production, architecting a zero-allocation inference pipeline using Rust + ONNX Runtime.
-  - **Current State**: On CPU only, a single question on a short input takes **about 12–33ms** (p50, Apple Silicon Mac, tokenization + forward pass). Through the server with a realistic input (about 160 tokens, K=8), Tier 2 takes about 50–58ms. The file sizes are 278.4 MiB (Tier 1) and 537.5 MiB (Tier 2). Tier 2's resident memory was measured at about 0.9–1.6GB on macOS, and about 2.9–3.3GB with a long State, so it may not run under a 1GB memory limit (Tier 1 is not measured).
+  - **Current State**: On CPU only, a single Choice (K=3) question on a short input takes **about 13ms** on Tier 1 and **about 23ms** on Tier 2 (p50, Apple Silicon Mac, tokenization + forward pass). A Score (K=5) question takes about 18ms and about 33ms. Through the server with a realistic input (about 160 tokens, K=8), Tier 2 takes about 50–58ms. The file sizes are 278.4 MiB (Tier 1) and 537.5 MiB (Tier 2). Tier 2's resident memory was measured at about 0.9–1.6GB on macOS, and about 2.9–3.3GB with a long State, so it may not run under a 1GB memory limit (Tier 1 is not measured).
 
 ---
 
@@ -153,23 +153,23 @@ The four local implementations were measured on the same machine (Apple M4 Pro, 
    - It has not been compared with the abstention mechanisms of other implementations (such as Laya's `min_confidence`).
 4. **Pure Rust Zero-Allocation Infrastructure Running in Milliseconds on CPUs**
    - Eliminates the Python GIL and PyTorch runtime overhead entirely.
-   - Using Rust and ONNX Runtime, it handles one question on a short input in about 12–33ms (p50) on CPU alone, with no GPU. Through the server with a realistic input, Tier 2 takes about 50–58ms.
+   - Using Rust and ONNX Runtime, it handles one Choice (K=3) question on a short input in about 13ms (Tier 1) or about 23ms (Tier 2) (p50) on CPU alone, with no GPU. Through the server with a realistic input, Tier 2 takes about 50–58ms.
    - File sizes are 278.4 MiB (Tier 1) and 537.5 MiB (Tier 2). Tier 2's resident memory is about 0.9–1.6GB on macOS, and about 2.9–3.3GB with a long State. It may not run under a 1GB memory limit.
 
 ---
 
 ## Comparison with Autoregressive LLMs
 
-| Evaluation Metric           | Autoregressive LLMs (GPT-4o, Claude, Llama-3, etc.) | `sokuto`                                                                                    |
-| :-------------------------- | :-------------------------------------------------- | :------------------------------------------------------------------------------------------ |
-| **Inference Paradigm**      | Autoregressive sequential token generation          | **Non-autoregressive single forward pass**                                                  |
-| **Inference Latency**       | Seconds to tens of seconds (length-dependent)       | **About 12–33ms for one question on a short input (p50). Independent of generation length** |
-| **Generated Tokens**        | Tens to hundreds of tokens (`output_tokens > 0`)    | **0 tokens (`output_tokens = 0`)**                                                          |
-| **Schema & Type Guarantee** | Probabilistic (occasional failures in JSON Mode)    | **100% Guaranteed by structural constraint heads**                                          |
-| **Probability Calibration** | Often uncalibrated (prone to overconfidence)        | **Calibration is insufficient (Adaptive ECE about 28–33%, Choice)**                         |
-| **Hardware Requirements**   | Expensive high-end GPUs (A100 / H100, etc.)         | **No GPU needed (runs on CPU; measured only on an Apple Silicon Mac)**                      |
-| **Memory Footprint**        | 8GB – 80GB+                                         | **278–538 MiB file size; about 0.9–1.6GB resident for Tier 2**                              |
-| **Offline / Airgap Ready**  | External API dependency or massive infrastructure   | **Fully self-contained, air-gap ready**                                                     |
+| Evaluation Metric           | Autoregressive LLMs (GPT-4o, Claude, Llama-3, etc.) | `sokuto`                                                                                                |
+| :-------------------------- | :-------------------------------------------------- | :------------------------------------------------------------------------------------------------------ |
+| **Inference Paradigm**      | Autoregressive sequential token generation          | **Non-autoregressive single forward pass**                                                              |
+| **Inference Latency**       | Seconds to tens of seconds (length-dependent)       | **About 13–23ms per Choice question (short input, Tier 1 to 2, p50). Independent of generation length** |
+| **Generated Tokens**        | Tens to hundreds of tokens (`output_tokens > 0`)    | **0 tokens (`output_tokens = 0`)**                                                                      |
+| **Schema & Type Guarantee** | Probabilistic (occasional failures in JSON Mode)    | **100% Guaranteed by structural constraint heads**                                                      |
+| **Probability Calibration** | Often uncalibrated (prone to overconfidence)        | **Calibration is insufficient (Adaptive ECE about 28–33%, Choice)**                                     |
+| **Hardware Requirements**   | Expensive high-end GPUs (A100 / H100, etc.)         | **No GPU needed (runs on CPU; measured only on an Apple Silicon Mac)**                                  |
+| **Memory Footprint**        | 8GB – 80GB+                                         | **278–538 MiB file size; about 0.9–1.6GB resident for Tier 2**                                          |
+| **Offline / Airgap Ready**  | External API dependency or massive infrastructure   | **Fully self-contained, air-gap ready**                                                                 |
 
 ---
 

@@ -5,7 +5,7 @@
 本番推論設定 `calibration.json` を生成する手順を解説します。
 
 > [!NOTE]
-> 配布中の Tier 1 / Tier 2 の確率は、較正が不十分です (診断用評価の Choice で、Adaptive ECE は 27.8〜32.5%)。
+> 配布中の Tier 1 / Tier 2 の確率は、較正が不十分です (診断用評価の Choice で、Adaptive ECE は 27.2〜32.1%)。
 > 配布モデルの温度は、Tier 2 が 0.989〜1.113 でほぼ 1 で、Tier 1 は候補数 3〜5 の Choice で 3.31 です。
 > 温度を求めたときのデータと手順の記録は残っていません。
 > 測定値は [ベンチマーク: 精度と較正 (docs/benchmarks/accuracy-calibration.md)](../benchmarks/accuracy-calibration.md) を参照してください。

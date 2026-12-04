@@ -6,8 +6,8 @@
 > [!NOTE]
 > この文書は、学習コードの現行の既定値と構成を説明します。
 > 現行のコードに CORAL と NLI の専用ヘッドは無く、損失の既定は Choice が CE、Score が RPS、Noul が BCE です。
-> 配布中の Tier 1 / Tier 2 は、旧構成 (学習で Score に CORAL、Noul に ASL を使った版) から作っています。
-> ただし、配布の ONNX にこれらの専用ヘッドは含まれません。
+> 配布中の Tier 1 / Tier 2 の学習時の損失とヘッドの構成について、確認できる記録は残っていません。
+> 配布の ONNX に CORAL や NLI の専用ヘッドは含まれません。
 > Tier 1 は全プリミティブ共通の MLP だけ、Tier 2 は SAB と Choice のヘッドだけで、Score と Noul も Choice のヘッドで計算します。
 
 ---
@@ -107,7 +107,7 @@ $$\mathcal{L}_{\text{EMD}} = \sum_{k=0}^{K-2} |P_k - Q_k|^{r}$$
 > [!NOTE]
 > CORAL (順序回帰の累積リンク) の専用ヘッドは、現行のコードにありません。
 > `score_loss_type` に `"coral"` を指定すると `ValueError` になります。
-> 配布中のモデルは、旧構成の学習で CORAL を使いましたが、配布の ONNX に CORAL のヘッドは含まれません。
+> 配布中のモデルの学習時の損失について、確認できる記録は残っておらず、配布の ONNX に CORAL のヘッドは含まれません。
 
 ### 3.3 Noul 型: 非対称重み付き BCE & ASL (Asymmetric BCE / ASL)
 
@@ -135,7 +135,7 @@ State の文脈埋め込み $h_{\text{state}}$ と、
    当初検証した英語向けの ModernBERT では、日本語の入力で確率が一様分布に縮退しました。形態素解析器が不要な `sbintuitions/modernbert-ja` へ移行しました。
 2. **位置バイアスへの対策 (PR [#3](https://github.com/MI-1222/sokuto/pull/3), [#5](https://github.com/MI-1222/sokuto/pull/5))**:
    初期の線形射影ヘッドでは、選択肢の提示順序によって確率が大きく変わりました。動的シャッフル学習に加え、位置埋め込みを持たない **Set Attention Block (SAB)** をヘッドに挿入しました。
-   ただし、SAB があるのは配布モデルでは Tier 2 だけで、Tier 1 にはありません。Tier 2 でも順序の入れ替えで確率は変わります。診断用評価では、変動の平均が 0.73〜4.38%、最大が 38% 超でした ([ベンチマーク](../benchmarks/index.md))。
+   ただし、SAB があるのは配布モデルでは Tier 2 だけで、Tier 1 にはありません。Tier 2 でも順序の入れ替えで確率は変わります。診断用評価では、変動の平均が 0.73〜4.07%、最大が 36% 超でした ([ベンチマーク](../benchmarks/index.md))。
 
 ---
 

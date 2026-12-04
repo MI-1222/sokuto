@@ -101,7 +101,7 @@ flowchart LR
 
 1. **一意性(Unambiguity)**: 正解候補がただ 1 つに定まり、他の候補が明確に棄却可能か。
 2. **根拠十分性(Sufficient Grounding)**: `state` のテキスト情報のみから結論が論理的に導出できるか。
-3. **契約整合性(Contract Validity)**: Choice / Score / Noul の制約(候補数 2〜255、Score の段階順序など)を満たしているか。
+3. **契約整合性(Contract Validity)**: `UnifiedSample` の検証を通るか。Choice は正解が候補に含まれること、Noul は正解が `true` / `false` であること、Score は段階数が 2〜10 で、段階のキーが 0 から始まる昇順連番であることを確かめます。Choice の候補数(契約では 1〜255)は、この検証では検査しません。
 4. **意味的重複排除(Semantic Deduplication)**: 既存サンプルと高類似度(Jaccard / 埋め込みコサイン距離)のサンプルを自動破棄。
 
 ### 3.3 合成データの生成コマンド
@@ -139,7 +139,7 @@ uv run python -m data.synthetic.run_synthetic \
 > **改善の経緯と現状 ([PR #3](https://github.com/MI-1222/sokuto/pull/3), [PR #5](https://github.com/MI-1222/sokuto/pull/5))**
 > 動的シャッフル学習(PR #3)と、置換同変アテンション(SAB、PR #5)を導入しました。
 > ただし、配布モデルで SAB があるのは Tier 2 だけで、Tier 1 にはありません。
-> Tier 2 でも、選択肢の順序を入れ替えると確率は変わります。診断用評価では、変動の平均が 0.73〜4.38%、最大が 38% 超でした ([ベンチマーク](../benchmarks/index.md))。
+> Tier 2 でも、選択肢の順序を入れ替えると確率は変わります。診断用評価では、変動の平均が 0.73〜4.07%、最大が 36% 超でした ([ベンチマーク](../benchmarks/index.md))。
 
 ### 4.2 該当なし(None of the above)ネガティブ混入 (15%)
 

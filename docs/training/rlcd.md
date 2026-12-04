@@ -31,7 +31,8 @@ flowchart TD
 
   subgraph RewardEngine ["2. 厳密適格スコア報酬計算 （ProperScoringEngine）"]
     Probs --> Scoring["タスク別動的ディスパッチ"]
-    Scoring --> R_Choice["Choice / Noul: 有界対数 + 球面の混合報酬 （brier_weight > 0 のとき Brier を加える）"]
+    Scoring --> R_Choice["Choice: 有界対数 + 球面の混合報酬 （brier_weight > 0 のとき Brier を加える）"]
+    Scoring --> R_Noul["Noul: 有界対数 + 球面の混合報酬 （brier_weight > 0 のときは、Brier + 球面の混合報酬）"]
     Scoring --> R_Score["Score: RPS 順序報酬と有界対数の混合"]
     Scoring --> Adv["グループ内平均正規化アドバンテージ A_g"]
   end

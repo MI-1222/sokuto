@@ -264,7 +264,7 @@ These are tendencies observed on 2026-12-05 by sending Japanese problems written
 Choose from:
 **Method A: Standalone Binary (Recommended, fastest, no Docker or git clone required)**,
 **Method B: Pre-built Docker Image via GHCR (No git clone required)**, or
-**Method C: Clone Repository & Run with Docker Compose (Recommended for development & testing)**.
+**Method C: Clone Repository & Run with Docker Compose (for development & testing)**.
 
 ---
 
@@ -350,10 +350,10 @@ docker compose up -d sokuto-cpu
 >
 > ```bash
 > curl -s http://localhost:3000/ready
-> # {"status":"ready","model":"modernbert-310m-int8"}
+> # {"status":"ready"}
 > ```
 >
-> To deploy the ultra-low-latency Tier 1 (130M-INT8) via Docker Compose, execute `./scripts/download_models.sh tier1` and launch with `docker compose --profile tier1 up -d sokuto-tier1` (port 3001).
+> To deploy Tier 1 (130M-INT8), which has lower latency than Tier 2, via Docker Compose, execute `./scripts/download_models.sh tier1` and launch with `docker compose --profile tier1 up -d sokuto-tier1` (port 3001). Its accuracy is far below Tier 2 (see [Limitations of the Released Models](#limitations-of-the-released-models)).
 
 ---
 

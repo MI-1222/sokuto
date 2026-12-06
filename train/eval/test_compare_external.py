@@ -19,6 +19,8 @@ from eval.compare_external import (
     build_request,
     compare_with_reference,
     latency_command,
+    load_command,
+    load_summary_command,
     main,
     make_query_fn,
     measure_latency,
@@ -1288,3 +1290,318 @@ class TestMain:
         )
         (comparison,) = summary["comparisons"]["e2:neutral"]
         assert (comparison["num_pairs"], comparison["only_reference_correct"]) == (3, 3)
+
+
+class TestLoadCommands:
+    """負荷の測定の CLI (`load`、`load-summary`)。測定の本体 (`run_load`) は差し替える。"""
+
+    @staticmethod
+    def _write_sets(tmp_path: Path) -> tuple[Path, Path, Path]:
+        """主な項目の 2 ファイルと、長い入力のファイルを書く。"""
+        first = tmp_path / "e2.jsonl"
+        second = tmp_path / "e1ja.jsonl"
+        long_items = tmp_path / "latency.jsonl"
+        write_items(
+            [
+                make_problem("p0", ["a", "b"], "a").to_eval_item(),
+                make_problem("p1", ["c", "d"], "c").to_eval_item(),
+            ],
+            first,
+        )
+        write_items([make_problem("p2", ["e", "f", "g"], "e").to_eval_item()], second)
+        write_items(
+            [
+                make_problem("lat-short", ["a", "b"], "a").to_eval_item(),
+                make_problem("lat-long", ["x", "y"], "x").to_eval_item(),
+            ],
+            long_items,
+        )
+        return first, second, long_items
+
+    @staticmethod
+    def _argv(
+        tmp_path: Path,
+        first: Path,
+        second: Path,
+        long_items: Path | None,
+        *,
+        endpoint: list[str],
+        extra: list[str] | None = None,
+        command: list[str] | None = None,
+    ) -> list[str]:
+        """`load` の引数を組み立てる。"""
+        argv = ["load", "--items", str(first), str(second), *endpoint]
+        if long_items is not None:
+            argv += ["--long-items", str(long_items), "--long-item-id", "lat-long"]
+        argv += ["--label", "t2", "--output-dir", str(tmp_path / "out"), *(extra or [])]
+        return [*argv, "--", *(command or ["server", "--port", "1"])]
+
+    def test_load_command_builds_plan_and_writes_result(self, tmp_path: Path) -> None:
+        """項目をつなぎ、段階の指定と起動の指定を測定の関数に渡し、結果を書くことを確かめる。"""
+        first, second, long_items = self._write_sets(tmp_path)
+        captured: dict[str, Any] = {}
+
+        def runner(**kwargs: Any) -> dict[str, Any]:
+            captured.update(kwargs)
+            return {"label": kwargs["label"], "phases": {}}
+
+        argv = self._argv(
+            tmp_path,
+            first,
+            second,
+            long_items,
+            endpoint=["--endpoint", "sokuto", "--base-url", "http://127.0.0.1:9"],
+            extra=["--long-repeats", "3", "--warmup", "1", "--concurrency", "2", "1"],
+        )
+        result = load_command(parse_args(argv), runner=runner)
+        plan = captured["plan"]
+        assert [name for name, _ in plan.main_groups] == ["e2", "e1ja"]
+        assert [
+            [p["questions"]["q"]["criteria"] for p in payloads]
+            for _, payloads in plan.main_groups
+        ] == [
+            [{"o01": "A", "o02": "B"}, {"o01": "C", "o02": "D"}],
+            [{"o01": "E", "o02": "F", "o03": "G"}],
+        ]
+        assert "model" not in plan.main_groups[0][1][0]
+        assert len(plan.long_payloads) == 3
+        assert plan.long_payloads[0]["questions"]["q"]["criteria"] == {
+            "o01": "X",
+            "o02": "Y",
+        }
+        assert (plan.warmup, plan.concurrency) == (1, (2, 1))
+        assert captured["servers"] == [
+            (["server", "--port", "1"], "http://127.0.0.1:9")
+        ]
+        assert captured["ready_path"] == "/ready"
+        assert captured["log_dir"] == tmp_path / "out"
+        payload = plan.main_groups[0][1][0]
+        assert captured["is_success"](
+            200, answer_body({"o01": 0.6, "o02": 0.4}), payload
+        )
+        assert not captured["is_success"](200, answer_body({"o01": 1.0}), payload)
+        assert not captured["is_success"](500, None, payload)
+        assert result["endpoint"] == "sokuto"
+        assert result["items"] == [str(first), str(second)]
+        assert result["long_item_id"] == "lat-long"
+        written = json.loads(
+            (tmp_path / "out" / "result.json").read_text(encoding="utf-8")
+        )
+        assert written == result
+        with pytest.raises(FileExistsError):
+            load_command(parse_args(argv), runner=runner)
+
+    def test_load_command_laya_defaults(self, tmp_path: Path) -> None:
+        """Laya では `/health` を準備の確認に使い、本文に `model` を入れ、長い入力を省けることを確かめる。"""
+        first, second, _ = self._write_sets(tmp_path)
+        captured: dict[str, Any] = {}
+
+        def runner(**kwargs: Any) -> dict[str, Any]:
+            captured.update(kwargs)
+            return {"label": kwargs["label"], "phases": {}}
+
+        argv = self._argv(
+            tmp_path,
+            first,
+            second,
+            None,
+            endpoint=[
+                "--endpoint",
+                "laya",
+                "--model",
+                "multilingual",
+                "--base-url",
+                "http://127.0.0.1:9",
+            ],
+            command=["env", "LAYA_THREADS=4", "laya-serve"],
+        )
+        load_command(parse_args(argv), runner=runner)
+        assert captured["ready_path"] == "/health"
+        assert captured["plan"].main_groups[0][1][0]["model"] == "multilingual"
+        assert captured["plan"].long_payloads == []
+        assert captured["servers"] == [
+            (["env", "LAYA_THREADS=4", "laya-serve"], "http://127.0.0.1:9")
+        ]
+
+    def test_load_command_passes_settings_and_query_factory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """準備の確認のパス、待ち時間、起動の待ちの上限、記録の間隔を渡し、
+        問い合わせの関数を、渡されたベース URL の接続先から作ることを確かめる。"""
+        first, second, _ = self._write_sets(tmp_path)
+        captured: dict[str, Any] = {}
+        specs: list[tuple[EndpointSpec, float]] = []
+
+        def fake_make_query_fn(
+            spec: EndpointSpec, *, timeout_sec: float, **_kwargs: Any
+        ) -> Any:
+            specs.append((spec, timeout_sec))
+            return lambda payload: (200, None)
+
+        monkeypatch.setattr("eval.compare_external.make_query_fn", fake_make_query_fn)
+
+        def runner(**kwargs: Any) -> dict[str, Any]:
+            captured.update(kwargs)
+            return {"label": kwargs["label"], "phases": {}}
+
+        argv = self._argv(
+            tmp_path,
+            first,
+            second,
+            None,
+            endpoint=[
+                "--endpoint",
+                "laya",
+                "--model",
+                "multilingual",
+                "--base-url",
+                "http://127.0.0.1:9",
+                "--timeout",
+                "7.5",
+            ],
+            extra=[
+                "--ready-path",
+                "/ready-x",
+                "--idle-wait",
+                "0.25",
+                "--after-wait",
+                "0.5",
+                "--startup-timeout",
+                "12",
+                "--sample-interval",
+                "0.125",
+            ],
+        )
+        load_command(parse_args(argv), runner=runner)
+        assert captured["ready_path"] == "/ready-x"
+        assert (captured["plan"].idle_wait_sec, captured["plan"].after_wait_sec) == (
+            0.25,
+            0.5,
+        )
+        assert (captured["startup_timeout_sec"], captured["sample_interval_sec"]) == (
+            12.0,
+            0.125,
+        )
+        query = captured["query_fn_factory"]("http://127.0.0.1:18092")
+        assert query({"x": 1}) == (200, None)
+        ((spec, timeout_sec),) = specs
+        assert (spec.kind, spec.model, spec.base_url) == (
+            "laya",
+            "multilingual",
+            "http://127.0.0.1:18092",
+        )
+        assert timeout_sec == 7.5
+
+    def test_load_command_expands_ports(self, tmp_path: Path) -> None:
+        """`--ports` で、起動のコマンドとベース URL の `{port}` をポートごとに置き換えることを確かめる。"""
+        first, second, _ = self._write_sets(tmp_path)
+        captured: dict[str, Any] = {}
+
+        def runner(**kwargs: Any) -> dict[str, Any]:
+            captured.update(kwargs)
+            return {"label": kwargs["label"], "phases": {}}
+
+        argv = self._argv(
+            tmp_path,
+            first,
+            second,
+            None,
+            endpoint=[
+                "--endpoint",
+                "laya",
+                "--model",
+                "multilingual",
+                "--base-url",
+                "http://127.0.0.1:{port}",
+                "--ports",
+                "18091",
+                "18092",
+            ],
+            command=["env", "LAYA_PORT={port}", "laya-serve"],
+        )
+        result = load_command(parse_args(argv), runner=runner)
+        assert captured["servers"] == [
+            (["env", "LAYA_PORT=18091", "laya-serve"], "http://127.0.0.1:18091"),
+            (["env", "LAYA_PORT=18092", "laya-serve"], "http://127.0.0.1:18092"),
+        ]
+        assert result["ports"] == [18091, 18092]
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "workers-ai",
+            "no-command",
+            "unknown-long-id",
+            "long-id-without-file",
+            "file-without-long-id",
+            "duplicate-set-names",
+            "placeholder-without-ports",
+            "zero-long-repeats",
+            "negative-long-repeats",
+        ],
+    )
+    def test_load_command_rejects_invalid(self, tmp_path: Path, case: str) -> None:
+        """手元でない接続先、起動のコマンドの欠落、長い入力の指定の誤りを ValueError にすることを確かめる。"""
+        first, second, long_items = self._write_sets(tmp_path)
+        endpoint = ["--endpoint", "sokuto", "--base-url", "http://127.0.0.1:9"]
+        argv = self._argv(tmp_path, first, second, long_items, endpoint=endpoint)
+        if case == "workers-ai":
+            argv = self._argv(
+                tmp_path,
+                first,
+                second,
+                long_items,
+                endpoint=["--endpoint", "workers-ai", "--model", "clef"],
+            )
+        elif case == "no-command":
+            argv = argv[: argv.index("--")]
+        elif case == "unknown-long-id":
+            argv[argv.index("lat-long")] = "missing"
+        elif case == "duplicate-set-names":
+            argv[argv.index(str(second))] = str(first)
+        elif case == "placeholder-without-ports":
+            argv[argv.index("http://127.0.0.1:9")] = "http://127.0.0.1:{port}"
+        elif case == "zero-long-repeats":
+            argv[argv.index("--label") : argv.index("--label")] = [
+                "--long-repeats",
+                "0",
+            ]
+        elif case == "negative-long-repeats":
+            argv[argv.index("--label") : argv.index("--label")] = [
+                "--long-repeats",
+                "-1",
+            ]
+        elif case == "long-id-without-file":
+            index = argv.index("--long-items")
+            del argv[index : index + 2]
+        else:
+            index = argv.index("--long-item-id")
+            del argv[index : index + 2]
+
+        def runner(**_kwargs: Any) -> dict[str, Any]:
+            raise AssertionError("呼ばれないはずです。")
+
+        with pytest.raises(ValueError):
+            load_command(parse_args(argv), runner=runner)
+        assert not (tmp_path / "out").exists()
+
+    def test_load_summary_command(self, tmp_path: Path) -> None:
+        """結果のファイルを読み、構成ごとにまとめて書くことを確かめる。"""
+        paths = []
+        for index, (label, startup) in enumerate([("a", 1.0), ("a", 3.0), ("b", 2.0)]):
+            path = tmp_path / f"r{index}.json"
+            path.write_text(
+                json.dumps({"label": label, "startup_s": startup}), encoding="utf-8"
+            )
+            paths.append(str(path))
+        output = tmp_path / "summary.json"
+        main(["load-summary", "--results", *paths, "--output", str(output)])
+        summary = json.loads(output.read_text(encoding="utf-8"))
+        assert summary["a"]["metrics"]["startup_s"]["median"] == 2.0
+        assert summary["b"]["runs"] == 1
+        with pytest.raises(FileExistsError):
+            load_summary_command(
+                parse_args(
+                    ["load-summary", "--results", *paths, "--output", str(output)]
+                )
+            )

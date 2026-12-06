@@ -40,6 +40,17 @@ API トークンは、記録にも出力にも残さない。Workers AI の URL 
     # 遅延を測る。
     uv run python -m eval.compare_external latency --items runs/eval/compare/e2.jsonl --item-id e2-000 \\
         --endpoint sokuto --base-url http://127.0.0.1:18080 --output runs/eval/compare/latency_sokuto.json
+    # 手元のサーバーを起動して負荷をかけ、メモリ・CPU 時間・スループットを測る (`eval.external_load`)。
+    # 起動のコマンドは `--` の後に書く。ほかのサーバーは止めておく。
+    uv run python -m eval.compare_external load --items runs/eval/compare/e2.jsonl runs/eval/compare/e1ja.jsonl \\
+        --long-items runs/eval/compare/latency.jsonl --long-item-id lat-long \\
+        --endpoint sokuto --base-url http://127.0.0.1:18090 --label sokuto-t2-p1t4 \\
+        --output-dir runs/eval/compare/load/sokuto-t2-p1t4-r1 -- \\
+        ../target/release/sokuto serve --port 18090 --model-dir ../models/modernbert-310m-int8 \\
+        --pool-size 1 --intra-threads 4 --allow-contract-v1
+    # 複数回の結果を、構成ごとに中央値・最小・最大にまとめる。
+    uv run python -m eval.compare_external load-summary \\
+        --results runs/eval/compare/load/*/result.json --output runs/eval/compare/load_summary.json
     ```
 """
 
@@ -63,6 +74,19 @@ import numpy as np
 
 from eval.bench_adversarial import QueryFn
 from eval.collect_model_outputs import EvalItem, load_items
+from eval.external_load import (
+    DEFAULT_AFTER_WAIT_SEC,
+    DEFAULT_IDLE_WAIT_SEC,
+    DEFAULT_LOAD_CONCURRENCY,
+    DEFAULT_LOAD_WARMUP,
+    DEFAULT_LONG_REPEATS,
+    DEFAULT_SAMPLE_INTERVAL_SEC,
+    DEFAULT_STARTUP_TIMEOUT_SEC,
+    LoadPlan,
+    aggregate_load_results,
+    build_replica_targets,
+    run_load,
+)
 from eval.external_metrics import (
     REFERENCE_SMOOTH_ECE_BANDWIDTH,
     equal_width_ece,
@@ -93,6 +117,12 @@ from eval.significance import bootstrap_interval, mcnemar_test
 
 ENDPOINT_KINDS: tuple[str, ...] = ("sokuto", "laya", "workers-ai")
 """接続先の種類の一覧。"""
+
+LOCAL_ENDPOINT_KINDS: tuple[str, ...] = ("sokuto", "laya")
+"""手元で起動して負荷の測定 (`load`) ができる接続先の種類。"""
+
+LOCAL_READY_PATHS: dict[str, str] = {"sokuto": "/ready", "laya": "/health"}
+"""接続先の種類ごとの、準備の確認の既定のパス。Laya はモデルを読み込んでから待ち受けを始める。"""
 
 WORKERS_AI_MODELS: tuple[str, ...] = ("clef", "clef-flash", "clef-omni")
 """Workers AI で呼べる Clef 系のモデル名。リクエストの `model` と URL の末尾に使う。"""
@@ -1289,6 +1319,77 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     latency.add_argument("--warmup", type=int, default=DEFAULT_LATENCY_WARMUP)
     latency.add_argument("--repeats", type=int, default=DEFAULT_LATENCY_REPEATS)
     latency.add_argument("--output", type=Path, required=True)
+
+    load = commands.add_parser(
+        "load",
+        help="手元のサーバーを起動して負荷をかけ、起動時間・メモリ・CPU 時間・スループット・遅延を測る。",
+        description=(
+            "起動のコマンドは `--` の後に書く。例: `load --items e2.jsonl e1ja.jsonl --endpoint sokuto "
+            "--base-url http://127.0.0.1:18090 --label sokuto-t2 --output-dir out -- "
+            "../target/release/sokuto serve --port 18090 ...`。"
+        ),
+    )
+    load.add_argument(
+        "--items",
+        type=Path,
+        nargs="+",
+        required=True,
+        help="主な項目のファイル。この順につなぐ。",
+    )
+    load.add_argument(
+        "--long-items", type=Path, default=None, help="長い入力の項目のファイル。"
+    )
+    load.add_argument(
+        "--long-item-id", default=None, help="長い入力に使う項目の識別子。"
+    )
+    load.add_argument("--long-repeats", type=int, default=DEFAULT_LONG_REPEATS)
+    _add_endpoint_arguments(load)
+    load.add_argument(
+        "--ports",
+        type=int,
+        nargs="+",
+        default=None,
+        help="起動するサーバーごとのポート。起動のコマンドと --base-url の {port} を置き換え、ポートの数だけ起動する。",
+    )
+    load.add_argument(
+        "--label",
+        required=True,
+        help="測定の構成の名前 (sokuto-t2-p1t4 など)。集計の単位になる。",
+    )
+    load.add_argument(
+        "--ready-path",
+        default=None,
+        help="準備の確認のパス。sokuto は /ready、laya は /health が既定。",
+    )
+    load.add_argument("--warmup", type=int, default=DEFAULT_LOAD_WARMUP)
+    load.add_argument(
+        "--concurrency",
+        type=int,
+        nargs="+",
+        default=list(DEFAULT_LOAD_CONCURRENCY),
+        help="主な項目を送る同時接続数。この順に送る。",
+    )
+    load.add_argument("--idle-wait", type=float, default=DEFAULT_IDLE_WAIT_SEC)
+    load.add_argument("--after-wait", type=float, default=DEFAULT_AFTER_WAIT_SEC)
+    load.add_argument(
+        "--sample-interval", type=float, default=DEFAULT_SAMPLE_INTERVAL_SEC
+    )
+    load.add_argument(
+        "--startup-timeout", type=float, default=DEFAULT_STARTUP_TIMEOUT_SEC
+    )
+    load.add_argument("--output-dir", type=Path, required=True)
+    load.add_argument(
+        "server_command",
+        nargs=argparse.REMAINDER,
+        help="`--` の後に書く、サーバーの起動のコマンド。",
+    )
+
+    load_summary = commands.add_parser(
+        "load-summary",
+        help="複数回の load の結果を、構成ごとに中央値・最小・最大にまとめる。",
+    )
+    load_summary.add_argument("--results", type=Path, nargs="+", required=True)
+    load_summary.add_argument("--output", type=Path, required=True)
     return parser.parse_args(argv)
 
 
@@ -1397,6 +1498,131 @@ def latency_command(
     return result
 
 
+def load_command(
+    args: argparse.Namespace, *, runner: Callable[..., dict[str, Any]] = run_load
+) -> dict[str, Any]:
+    """`load` サブコマンドを実行し、`result.json` とサーバーの出力 (`server.log` など) を書く。
+
+    手元のサーバー (`sokuto` と `laya`) だけを対象とする。`--items` のファイルごとに問題セットを作り、
+    セットの名前はファイル名の拡張子を除いた部分とする (`e2.jsonl` なら `e2`)。セットはこの順に送る。
+    `--ports` を指定すると、起動のコマンドと `--base-url` の `{port}` をポートごとに置き換えて、
+    ポートの数だけサーバーを起動する (`build_replica_targets`)。
+    成功は、`parse_choice_response` が確率を読めた応答とする (`run` と `latency` と同じ)。
+
+    Args:
+        args (argparse.Namespace): `parse_args` の結果。
+        runner (Callable[..., dict[str, Any]]): 測定の関数 (テスト用の差し替え)。`run_load` と同じ引数を受け取る。
+
+    Returns:
+        dict[str, Any]: `result.json` に書いた内容。
+
+    Raises:
+        ValueError: 接続先が手元のサーバーでない、起動のコマンドが無い、`--long-item-id` の項目が無い、
+            `--long-items` と `--long-item-id` の片方だけを指定した、長い入力の `--long-repeats` が 1 未満、
+            問題セットの名前が重複する、
+            または `{port}` と `--ports` の指定が食い違う場合。
+        FileExistsError: 出力先のディレクトリが既にある場合。
+    """
+    spec = _endpoint_from_args(args)
+    if spec.kind not in LOCAL_ENDPOINT_KINDS:
+        raise ValueError(
+            f"load は手元のサーバー {list(LOCAL_ENDPOINT_KINDS)} だけを測れます: {spec.kind}。"
+        )
+    server_command = list(args.server_command)
+    if server_command and server_command[0] == "--":
+        server_command = server_command[1:]
+    if not server_command:
+        raise ValueError("サーバーの起動のコマンドを `--` の後に書いてください。")
+    if (args.long_items is None) != (args.long_item_id is None):
+        raise ValueError("--long-items と --long-item-id は、両方を指定してください。")
+    if args.long_items is not None and args.long_repeats < 1:
+        raise ValueError(
+            f"--long-repeats は 1 以上にする必要があります: {args.long_repeats}。"
+        )
+    servers = build_replica_targets(
+        server_command, str(spec.base_url), args.ports or []
+    )
+    long_payloads: list[dict[str, Any]] = []
+    if args.long_items is not None:
+        by_id = {item.item_id: item for item in load_items(args.long_items)}
+        if args.long_item_id not in by_id:
+            raise ValueError(f"長い入力の項目に無い識別子です: {args.long_item_id}。")
+        long_payloads = [
+            build_request(spec, by_id[args.long_item_id])
+        ] * args.long_repeats
+    plan = LoadPlan(
+        main_groups=[
+            (path.stem, [build_request(spec, item) for item in load_items(path)])
+            for path in args.items
+        ],
+        long_payloads=long_payloads,
+        warmup=args.warmup,
+        concurrency=tuple(args.concurrency),
+        idle_wait_sec=args.idle_wait,
+        after_wait_sec=args.after_wait,
+    )
+    plan.validate()
+    ready_path = args.ready_path or LOCAL_READY_PATHS[spec.kind]
+    args.output_dir.mkdir(parents=True, exist_ok=False)
+
+    def query_fn_factory(base_url: str) -> QueryFn:
+        target = EndpointSpec(kind=spec.kind, model=spec.model, base_url=base_url)
+        return make_query_fn(target, timeout_sec=args.timeout)
+
+    def is_success(status_code: int, body: Any, payload: dict[str, Any]) -> bool:
+        option_keys = list(payload["questions"][QUESTION_ID]["criteria"])
+        return (
+            parse_choice_response(status_code, body, option_keys).probabilities
+            is not None
+        )
+
+    measured_at = _utc_now()
+    measurement = runner(
+        label=args.label,
+        servers=servers,
+        ready_path=ready_path,
+        query_fn_factory=query_fn_factory,
+        is_success=is_success,
+        plan=plan,
+        log_dir=args.output_dir,
+        startup_timeout_sec=args.startup_timeout,
+        sample_interval_sec=args.sample_interval,
+    )
+    result = {
+        **measurement,
+        "endpoint": spec.name,
+        "ports": list(args.ports or []),
+        "items": [str(path) for path in args.items],
+        "long_items": None if args.long_items is None else str(args.long_items),
+        "long_item_id": args.long_item_id,
+        "measured_at": measured_at,
+        "finished_at": _utc_now(),
+    }
+    _write_json(args.output_dir / "result.json", result)
+    return result
+
+
+def load_summary_command(args: argparse.Namespace) -> dict[str, Any]:
+    """`load-summary` サブコマンドを実行し、複数回の `load` の結果を構成 (`label`) ごとにまとめて書く。
+
+    Args:
+        args (argparse.Namespace): `parse_args` の結果。
+
+    Returns:
+        dict[str, Any]: 書いた内容 (`aggregate_load_results` の値)。
+
+    Raises:
+        ValueError: 結果が不正な場合 (`aggregate_load_results` を参照)。
+        FileExistsError: 出力先が既にある場合。
+    """
+    if args.output.exists():
+        raise FileExistsError(f"出力先が既にあります: {args.output}。")
+    results = [json.loads(path.read_text(encoding="utf-8")) for path in args.results]
+    aggregated = aggregate_load_results(results)
+    _write_json(args.output, aggregated)
+    return aggregated
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """コマンドラインの入口。"""
     args = parse_args(argv)
@@ -1424,9 +1650,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         summary = summarize_records(records, reference=args.reference)
         _write_json(args.output, summary)
         print(json.dumps(summary, ensure_ascii=False, indent=2))
-    else:
+    elif args.command == "latency":
         result = latency_command(args)
         print(json.dumps(result["summary"], ensure_ascii=False, indent=2))
+    elif args.command == "load":
+        result = load_command(args)
+        print(json.dumps(result["phases"], ensure_ascii=False, indent=2))
+    else:
+        aggregated = load_summary_command(args)
+        print(json.dumps(aggregated, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

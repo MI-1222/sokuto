@@ -335,8 +335,9 @@ jobs:
 
           ### 🤗 Hugging Face Hub モデル成果物
           推論実行に必要な最適化済み ONNX モデル・較正設定は Hugging Face Hub で管理されています:
-          - **Tier 2 (310M-INT8 / 推奨標準)**: [MI-1222/sokuto-ja-310m-int8](https://huggingface.co/MI-1222/sokuto-ja-310m-int8) (23ms, Choice 90.1%)
-          - **Tier 1 (130M-INT8 / 低遅延)**: [MI-1222/sokuto-ja-130m-int8](https://huggingface.co/MI-1222/sokuto-ja-130m-int8) (12ms, Choice 87.8%)
+          - **Tier 2 (310M-INT8 / 推奨標準)**: [MI-1222/sokuto-ja-310m-int8](https://huggingface.co/MI-1222/sokuto-ja-310m-int8)
+          - **Tier 1 (130M-INT8 / 低遅延)**: [MI-1222/sokuto-ja-130m-int8](https://huggingface.co/MI-1222/sokuto-ja-130m-int8) (Tier 2 より遅延は小さいが、正解率は大きく低い)
+          - 遅延と正解率は、入力の長さ、候補数、機械で変わります。測定の条件と値は [ベンチマーク](https://github.com/${{ github.repository }}/blob/main/docs/benchmarks/index.md) を参照してください。
           EOF
 
       - name: GitHub Release への成果物添付と公開

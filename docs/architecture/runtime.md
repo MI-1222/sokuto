@@ -6,6 +6,7 @@
 
 配布モデルの実測は、短い入力の Choice(K=3)1 問で Tier 1 が約 13ms、Tier 2 が約 23ms(p50、トークナイズ + forward、Apple Silicon の Mac)です。
 サーバー経由の Choice 1 問(K=8、約 160 トークン)の中央値は、Tier 1 で約 25〜30ms、Tier 2 で約 50〜60ms です(HTTP と JSON を含む)。
+Python で動く `laya-multilingual` との処理量の比較では、Tier 2 は 1 件あたりの CPU 時間が約 1.6 倍で、メモリのピークは同程度でした([他の判定モデルとの比較](../benchmarks/comparison.md))。
 メモリは、モデルのファイル容量が 278.4 MiB(Tier 1)と 537.5 MiB(Tier 2)で、Tier 2 の常駐メモリは macOS で約 0.9〜1.6GB です。
 測定の条件は [ベンチマーク](../benchmarks/index.md) を参照してください。
 

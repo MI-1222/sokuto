@@ -16,7 +16,7 @@ flowchart TD
   subgraph ExportPhase ["Phase 1: ONNX 動的軸エクスポート （exporter.py）"]
     PyTorch["PyTorch チェックポイント （best_checkpoint）"] --> TorchONNX["torch.onnx.export （Opset 17）"]
     TorchONNX --> FP32_ONNX["FP32 ONNX モデル （model.onnx）<br/>入力: input_ids, attention_mask, op_indices, question_type<br/>動的軸: batch_size, sequence_length, num_options"]
-    FP32_ONNX --> Parity1["PyTorch ↔ ONNX 出力検証 （atol 1e-5, rtol 1e-4）"]
+    FP32_ONNX --> Parity1["PyTorch ↔ ONNX 検証 （形状の検証 atol 1e-5, rtol 1e-4 と、4 つのゲート）"]
   end
 
   subgraph QuantPhase ["Phase 2: ハイブリッド動的 INT8 量子化 （quantize.py）"]
@@ -134,6 +134,25 @@ uv run python -m export.run_export \
   --calibration runs/calibration/calib_<日時>/calibration.json \
   --output-dir ../models/modernbert-130m-fp32
 ```
+
+#### エクスポートの検証
+
+`export.run_export` は、ONNX を書き出した後に、バンドルを作る前に、次の 2 種類の検証を実行します。
+
+1. **形状の検証**: 5 通りの形状で、PyTorch と ONNX Runtime のロジットを比べます。形状は、(バッチ、系列長、候補数) = (1, 64, 2)、(4, 256, 5)、(3, 128, 16)、(2, 512, 32)、(1, 1024, 4) です。判定は `|差| <= atol + rtol * |ORT の値|` で、既定は atol 1e-5、rtol 1e-4 です。`--tolerance` と `--rtol` で変えられます。
+2. **検証ゲート**: 学習データとサーバーを要しない 4 つの確認です。1 つが不合格でも、残りは実行します。誤差の上限は既定で 1e-4 で、`--tolerance` と `--rtol` では変わりません。
+
+| ゲート              | 確かめること                                                                                           |
+| :------------------ | :----------------------------------------------------------------------------------------------------- |
+| `graph_audit`       | グラフに、型の入力と契約の版があり、決定ヘッドの重みを使うこと                                         |
+| `torch_onnx_parity` | 型と系列長と候補数が混ざったバッチで、PyTorch と ONNX Runtime の、有効な候補のロジットが一致すること   |
+| `permutation`       | Choice の候補の読み取り順 (`op_indices`) を入れ替えると、ロジットも同じ順に入れ替わること (置換同変性) |
+| `padding`           | 系列長と候補数のパディングを変えても、有効な候補のロジットが変わらないこと (パディングの不変性)        |
+
+- どちらかに 1 つでも不合格があると、終了コード 1 で終了し、成果物のバンドル (トークナイザー、較正設定、メタデータ) は作りません。このとき、書き出した FP32 の `model.onnx` は、出力先に残ります
+- 出力の差が小さく、欠陥を見分けられない行があると、ゲートは不合格になります
+- 結果は `export_metadata.json` の `validation_summary` に、形状ごとの誤差とゲートごとの合否で残ります
+- `--skip-validation` を付けると、形状の検証とゲートの両方を実行しません。このとき `validation_summary` は `null` になります。量子化の後のグラフの監査 (5.2) は、この指定と関係なく実行します
 
 ### 5.2 ステップ 2: ハイブリッド動的 INT8 量子化
 

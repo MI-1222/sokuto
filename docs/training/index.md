@@ -92,7 +92,7 @@ train/
 └── export/                     # ONNX 出力・量子化
     ├── exporter.py             # ONNX 動的軸エクスポート
     ├── quantize.py             # Head FP32 保護ハイブリッド動的 INT8 量子化
-    ├── validator.py            # PyTorch ↔ ONNX パリティ検証
+    ├── validator.py            # PyTorch ↔ ONNX の形状の検証と、検証ゲート
     ├── bundle.py               # Rust 配布バンドルパッケージャ
     └── run_export.py           # FP32 の ONNX エクスポートとバンドル生成 CLI (量子化は export.quantize)
 ```
@@ -171,4 +171,4 @@ uv run pytest -v -m "not slow"
 4. **[事後温度較正ガイド (calibration.md)](calibration.md)**:
    候補数バケット別 Bounded Brent 法による温度最適化と `calibration.json` 生成、信頼性ダイアグラム評価。
 5. **[ONNX エクスポート ＆ INT8 量子化ガイド (quantization.md)](quantization.md)**:
-   動的軸 ONNX エクスポート、Head FP32 保護ハイブリッド動的 INT8 量子化、パリティ検証、および Rust 向けバンドル生成。
+   動的軸 ONNX エクスポート、エクスポートの検証ゲート、Head FP32 保護ハイブリッド動的 INT8 量子化、パリティ検証、および Rust 向けバンドル生成。

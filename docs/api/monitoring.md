@@ -131,6 +131,7 @@ sokuto healthcheck -u http://10.0.0.5:8080/ready -t 5
 
 形式を示す例です。数値は、実測ではなく、メトリクスどうしの関係が成り立つように作っています(`sokuto_question_type_total` の合計が `sokuto_batch_size_sum` と `sokuto_confidence_score_count` に等しい、など)。
 推論時間(`sokuto_inference_duration_seconds` の p50 の 0.018420 秒など)も作った値で、配布モデルの実測ではありません。配布の Tier 2 の遅延は、[レイテンシ・スループット](../benchmarks/latency-throughput.md) を参照してください。
+`sokuto_gating_routes_total` の比率(choice の約 95% が `auto_execute`)も作った値です。配布の Tier 2 の診断用評価(Banking77-ja、K=8、770 問)では、`auto_execute` は 32 件(約 4.2%)でした([Gating](../architecture/gating.md) の「実測の状況」)。ルートの比率は正解率ではなく、`auto_execute` の正解率は測っていません。
 
 ```text
 # TYPE sokuto_question_type_total counter

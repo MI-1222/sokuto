@@ -1,5 +1,5 @@
 {
-  "source": "CLINC150 (clinc/oos-eval, plus) の test の範囲外 (oos) の発話を、日本語に訳したもの。原典は CC BY 3.0。MASSIVE の意図と話題が重なる発話 (ニュース、映画、交通、SNS 投稿、計算、音楽の検索、近隣の店舗や施設の検索) は除いた。",
+  "source": "CLINC150 (clinc/oos-eval, plus) の test の範囲外 (oos) の発話を、日本語に訳したもの。原典は Larson et al., 2019 (https://github.com/clinc/oos-eval) で、CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/)。原典から選んで日本語に訳した翻案で、訳は本プロジェクトによる。MASSIVE の意図と話題が重なる発話 (ニュース、映画、交通、SNS 投稿、計算、音楽の検索、近隣の店舗や施設の検索) は除いた。帰属表示は、同じディレクトリの NOTICE.md にもある。",
   "items": [
     {
       "id": "clinc150_oos_test_4515",

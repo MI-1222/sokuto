@@ -138,7 +138,7 @@ OOD の弁別に適した温度は、これとは別に決める必要があり�
 
 ```mermaid
 flowchart LR
-  L["生ロジット列 z"] --> SOFT["較正温度 tau*（K）<br/>Softmax確率算出用<br/>（Tier 2 の配布値は 1.0〜1.11）"]
+  L["生ロジット列 z"] --> SOFT["較正温度 tau*（K）<br/>Softmax確率算出用<br/>（Tier 2 の配布値は 0.989〜1.113）"]
   L --> LOW_TEMP["低温温度 T_energy = 0.15<br/>OOD自由エネルギー算出用（Tier 2）"]
 
   SOFT --> P["較正確率分布 p"]

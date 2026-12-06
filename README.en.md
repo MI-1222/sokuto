@@ -1,6 +1,6 @@
 # sokuto (_即答 - Sokuto_)
 
-**Japanese-Specialized, Local / On-Premises Full Replication & Inference Platform for TypeSafe AI's "Jev (System One)"**
+**A Japanese-specialized local / on-premises inference platform modeled on the API shape and design of TypeSafe AI's "Jev (System One)"**
 
 A non-autoregressive decision engine that performs zero text generation, returning typed probabilistic decisions in milliseconds via a single forward pass with native Japanese ModernBERT (`modernbert-ja`).
 
@@ -45,10 +45,11 @@ flowchart TD
   Engine -->|"Probability Output"| Distribution
 ```
 
-`sokuto` is an inference engine designed to execute the **System One Model (an intuitive, deterministic, high-speed decision model)** advocated by TypeSafe AI completely offline within a native Japanese linguistic environment (powered by ModernBERT-ja backbones).
+`sokuto` is an inference engine designed to apply the idea of the **System One Model (an intuitive, high-speed decision model)** advocated by TypeSafe AI completely offline within a native Japanese linguistic environment (powered by ModernBERT-ja backbones).
+The models are small encoders (130M and 310M), and their decision accuracy is limited ([Limitations of the Released Models](#limitations-of-the-released-models)).
 
 - **Zero Text Generation**: Because no text is generated, latency does not grow with the number of generated tokens, and generation timeouts do not occur. Latency does grow with input length and the number of questions.
-- **Elimination of Schema & Parse Errors**: Outputs are constrained a priori to three core primitives: `Choice` (single selection from multiple options), `Score` (ordinal evaluation such as a 5-level scale; levels are counted from 0), and `Noul` (binary Yes/No probability). Because outputs come from schema-constrained heads, JSON parse failures and schema violations cannot occur by design. In the diagnostic evaluations, there were no inference failures in any run.
+- **No Schema or Parse Errors**: Outputs are constrained a priori to three core primitives: `Choice` (single selection from multiple options), `Score` (ordinal evaluation such as a 5-level scale; levels are counted from 0), and `Noul` (binary Yes/No probability). Because outputs come from schema-constrained heads, JSON parse failures and schema violations cannot occur by design. In the diagnostic evaluations, there were no inference failures in any run. A correct type, however, does not mean a correct decision.
 - **Probability Output**: The project includes post-hoc temperature scaling and an RLCD training phase based on strictly proper scoring rules. However, the currently released models are not well calibrated (Adaptive ECE of about 27–32% for Choice). See [Accuracy & Calibration](docs/benchmarks/accuracy-calibration.md).
 - **Helmholtz Free Energy OOD Safety Valve**: Detects undefined, out-of-domain (OOD) inputs using Helmholtz free energy, enabling automated rejection or escalation. Results on a hand-made set of 26 examples are listed with their conditions in [OOD Evaluation](docs/benchmarks/ood-evaluation.md).
 
@@ -68,7 +69,8 @@ However, deploying general autoregressive LLMs as decision engines presents fund
 
 ### 2. Engineering Decisions & Architectural Evolution
 
-This project was established to replicate and advance the architectural principles of TypeSafe AI's "Jev" locally.
+This project was started with the aim of reproducing the architectural principles of TypeSafe AI's "Jev" locally.
+The current released models are small encoders (130M and 310M), and their decision accuracy falls short of large decision models served through APIs ([Comparison with Other Decision Models](#comparison-with-other-decision-models-japanese)).
 
 - **Adoption of Japanese-Specialized Backbone (`modernbert-ja`)**
   - **Failures Faced**: The initial prototype (v0.2.1) used an English ModernBERT. On Japanese input, tokens were over-fragmented and the output probabilities collapsed to a uniform distribution (see [Benchmarks Overview](docs/benchmarks/index.md)).
@@ -84,10 +86,10 @@ This project was established to replicate and advance the architectural principl
 - **Helmholtz Free Energy OOD Safety Valve**
   - **Failures Faced**: Discriminative models can suffer from "false overconfidence on undefined inputs"—forcing a choice with high confidence even when none of the options applies to the input (e.g., unknown inquiries or corrupt logs), which is a serious operational risk.
   - **Technical Choice**: Integrated a low-temperature safety circuit derived from Helmholtz free energy principles (the released Tier 2 sets $T_{\text{energy}}=0.15$; the released Tier 1 has no threshold settings and decides with the defaults). This equips the system with an automated safety valve that recognizes when it "does not know," rejecting the request or escalating to higher-tier System 2 LLMs or human reviewers. On a hand-made set of 26 examples (13 ID, 13 OOD), the OOD detection rate (recall) is **about 92%** (12/13) on both tiers (Tier 1 with threshold τ=2.5, which is not included in the release). Tier 2 also rejects about 31% (4/13) of the ID examples, and the thresholds were tuned on the same 26 examples.
-- **Pure Rust Zero-Allocation Runtime**
+- **Pure Rust Runtime**
   - **Challenges Faced**: Python/PyTorch runtimes introduced the Global Interpreter Lock (GIL) and multi-gigabyte memory footprints, making stable millisecond latencies difficult on edge or cost-effective CPU servers.
-  - **Technical Choice**: Completely eliminated the Python runtime in production, architecting a zero-allocation inference pipeline using Rust + ONNX Runtime.
-  - **Current State**: On CPU only, a single Choice (K=3) question on a short input takes **about 13ms** on Tier 1 and **about 23ms** on Tier 2 (p50, Apple Silicon Mac, tokenization + forward pass). A Score (K=5) question takes about 18ms and about 34ms. Through the server with a realistic input (about 160 tokens, K=8), Tier 1 takes about 25–30ms and Tier 2 takes about 50–60ms. The file sizes are 278.4 MiB (Tier 1) and 537.5 MiB (Tier 2). Tier 2's resident memory was measured at about 0.9–1.6GB on macOS, and about 2.9–3.3GB with a long State, so it may not run under a 1GB memory limit. Tier 1's peak resident memory is about 1.5GB, varying from about 1.1 to 1.5GB between runs (macOS, pool 1, State up to 2,352 characters).
+  - **Technical Choice**: Removed the Python runtime from inference serving and implemented it with Rust + ONNX Runtime. The probability functions write into caller-provided buffers and do not allocate on the heap inside the function.
+  - **Current State**: On CPU only, a single Choice (K=3) question on a short input takes **about 13ms** on Tier 1 and **about 23ms** on Tier 2 (p50, Apple Silicon Mac, tokenization + forward pass). A Score (K=5) question takes about 18ms and about 34ms. Through the server with a realistic input (about 160 tokens, K=8), Tier 1 takes about 25–30ms and Tier 2 takes about 50–60ms. The file sizes are 278.4 MiB (Tier 1) and 537.5 MiB (Tier 2). Tier 2's resident memory was measured at about 0.9–1.6GB on macOS, and about 2.9–3.3GB with a long State, so it may not run under a 1GB memory limit. Tier 1's peak resident memory is about 1.5GB, varying from about 1.1 to 1.5GB between runs (macOS, pool 1, State up to 2,352 characters). Compared with `laya-multilingual`, which runs on Python, Tier 2 used more CPU time per item and had a similar peak memory (see "Throughput, Memory and Startup" in the comparison below).
 
 ---
 
@@ -162,7 +164,7 @@ The same 452 questions (E1-ja and E2) were sent back to back to the local `sokut
 
 1. **A Backbone Optimized for Japanese**
    - `sokuto` uses `sbintuitions/modernbert-ja`, specifically tuned for Japanese. On the Banking77-ja diagnostic evaluation (K=8, with descriptions), Tier 2 reaches about 86% on Choice, and about 97% on Noul (MARC-ja sentiment).
-   - Accuracy drops as the number of candidates grows (Tier 2 reaches about 41% at K=30) and when candidates have no descriptions (about 67% at K=8).
+   - Accuracy drops as the number of candidates grows (Tier 2 reaches about 41% at K=30) and, for Tier 2, when candidates have no descriptions (at K=8, from about 86% to about 73%). Tier 1 is higher without descriptions (about 58% to about 65%), and the cause has not been isolated.
    - In the comparison above, Laya's English checkpoint `laya` scored about 18% on E1-ja, where the instructions and option descriptions are also in Japanese (about 53% on E1, with English instructions and labels).
 2. **Countermeasures for Position and Symbol Bias (SAB & Symbol Perturbation)**
    - Set Attention Blocks (SAB) and symbol perturbation training are adopted against position bias, where the order of the options changes the result, and symbol bias, where numeric expressions such as "1: Minor" sway the result.
@@ -172,8 +174,9 @@ The same 452 questions (E1-ja and E2) were sent back to back to the local `sokut
    - `sokuto` incorporates a low-temperature Helmholtz free energy circuit (the released Tier 2 sets $T_{\text{energy}}=0.15$; the released Tier 1 has no threshold settings and decides with the defaults), enabling rejection or escalation to System 2 LLMs and human experts.
    - On a hand-made set of 26 examples, it detected 12 of 13 OOD examples (detection rate about 92%). Tier 2 also rejected 4 of 13 ID examples (about 31%). With only 26 examples the estimate is unstable: the 95% interval of the detection rate is about 67–99%.
    - It has not been compared with the abstention mechanisms of other implementations (such as Laya's `min_confidence`).
-4. **Pure Rust Zero-Allocation Infrastructure Running in Milliseconds on CPUs**
-   - Eliminates the Python GIL and PyTorch runtime overhead entirely.
+4. **Pure Rust Runtime That Runs on CPU Alone**
+   - Inference serving does not use the Python or PyTorch runtime.
+   - In the comparison above, however, it was not lighter than `laya-multilingual`, which runs on Python. Tier 2 used about 1.6 times the CPU time per item, with a similar peak memory (Tier 1 used less CPU time).
    - Using Rust and ONNX Runtime, it handles one Choice (K=3) question on a short input in about 13ms (Tier 1) or about 23ms (Tier 2) (p50) on CPU alone, with no GPU. Through the server with a realistic input, Tier 1 takes about 25–30ms and Tier 2 takes about 50–60ms.
    - File sizes are 278.4 MiB (Tier 1) and 537.5 MiB (Tier 2). Tier 2's resident memory is about 0.9–1.6GB on macOS, and about 2.9–3.3GB with a long State. It may not run under a 1GB memory limit.
 
@@ -203,27 +206,56 @@ Counting only the clear-cut inputs among 10 representative ones (9 for Tier 1, 1
 See the [Benchmarks Overview](docs/benchmarks/index.md) and the detailed documents for measurement conditions.
 Latency was measured on an Apple Silicon Mac. Latency on Linux and x86 has not been measured.
 
-| Metric / Spec                                                                | Tier 1 (130M-INT8)                                                                                        | Tier 2 (310M-INT8)                                                                     |
-| :--------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
-| **Backbone**                                                                 | `sbintuitions/modernbert-ja-130m`                                                                         | `sbintuitions/modernbert-ja-310m`                                                      |
-| **Quantization Method**                                                      | Hybrid Dynamic INT8 (Backbone INT8 only)                                                                  | Hybrid Dynamic INT8 (Backbone INT8 only)                                               |
-| **Decision Head (released)**                                                 | One MLP shared by all primitives (no SAB)                                                                 | SAB and the Choice head                                                                |
-| **File Size**                                                                | 291,956,556 B (278.4 MiB, 44.95% smaller than FP32)                                                       | 563,632,511 B (537.5 MiB, 55.62% smaller than FP32)                                    |
-| **Decision Agreement with FP32**                                             | All 9 clear-cut inputs of 10; about 93–100% on diagnostic evaluations                                     | All 10 representative inputs (clear-cut only); about 93–100% on diagnostic evaluations |
-| **CPU Latency (p50, one question, short input)**                             | **About 13 ms** (Choice, K=3, tokenization + forward)                                                     | **About 23 ms** (Choice, K=3, tokenization + forward)                                  |
-| **Peak Batch Throughput**                                                    | About 150 dec/s (16 questions of 3 candidates each; about 140 dec/s with 8)                               | About 73 dec/s (8 questions)                                                           |
-| **One Question via Server (K=8)**                                            | About 25–30 ms (includes HTTP and JSON; about 160 tokens)                                                 | About 50–60 ms (includes HTTP and JSON; about 160 tokens)                              |
-| **Resident Memory (macOS)**                                                  | Peak physical footprint of about 1.4 GiB (1.0–1.4 GiB between runs; pool 1, State up to 2,352 characters) | About 0.9–1.6 GB (about 2.9–3.3 GB with long State)                                    |
-| **Choice Accuracy (Banking77-ja, K=8, with descriptions)**                   | About 58%                                                                                                 | **About 86%**                                                                          |
-| **Choice Accuracy (same, without descriptions)**                             | About 56%                                                                                                 | About 67%                                                                              |
-| **Noul Accuracy (MARC-ja sentiment, 5,000 items, ONNX run directly)**        | About 96% (always answering "true" gives about 85%)                                                       | About 97%                                                                              |
-| **Score MAE (JSTS, 1,457 items, ONNX run directly; lower is better)**        | About 0.45 (always answering the mean gives about 1.26)                                                   | About 1.17                                                                             |
-| **Adaptive ECE (Choice, K=8, with descriptions, 770 questions, via server)** | About 27% (overconfident)                                                                                 | About 32% (underconfident)                                                             |
-| **OOD Detection Rate (recall, hand-made 26 examples)**                       | 12/13 (about 92%, AUROC about 98%; with threshold τ=2.5, which is not in the release. 13/13 as released)  | 12/13 (about 92%, AUROC about 80%)                                                     |
-| **ID False Rejection Rate (same)**                                           | 2/13 (about 15%, with threshold τ=2.5; the release has no threshold, so 12/13, about 92%, as released)    | 4/13 (about 31%)                                                                       |
-| **Recommended Use Cases**                                                    | Edge/IoT, event filtering, low-latency routing                                                            | Policy compliance, legal/finance triage, core classification                           |
+| Metric / Spec                                                                | Tier 1 (130M-INT8)                                                                                        | Tier 2 (310M-INT8)                                                                       |
+| :--------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------- |
+| **Backbone**                                                                 | `sbintuitions/modernbert-ja-130m`                                                                         | `sbintuitions/modernbert-ja-310m`                                                        |
+| **Quantization Method**                                                      | Hybrid Dynamic INT8 (Backbone INT8 only)                                                                  | Hybrid Dynamic INT8 (Backbone INT8 only)                                                 |
+| **Decision Head (released)**                                                 | One MLP shared by all primitives (no SAB)                                                                 | SAB and the Choice head                                                                  |
+| **File Size**                                                                | 291,956,556 B (278.4 MiB, 44.95% smaller than FP32)                                                       | 563,632,511 B (537.5 MiB, 55.62% smaller than FP32)                                      |
+| **Decision Agreement with FP32**                                             | All 9 clear-cut inputs of 10; about 93–100% on diagnostic evaluations                                     | All 10 representative inputs (clear-cut only); about 93–100% on diagnostic evaluations   |
+| **CPU Latency (p50, one question, short input)**                             | **About 13 ms** (Choice, K=3, tokenization + forward)                                                     | **About 23 ms** (Choice, K=3, tokenization + forward)                                    |
+| **Peak Batch Throughput**                                                    | About 150 dec/s (16 questions of 3 candidates each; about 140 dec/s with 8)                               | About 73 dec/s (8 questions)                                                             |
+| **One Question via Server (K=8)**                                            | About 25–30 ms (includes HTTP and JSON; about 160 tokens)                                                 | About 50–60 ms (includes HTTP and JSON; about 160 tokens)                                |
+| **Resident Memory (macOS)**                                                  | Peak physical footprint of about 1.4 GiB (1.0–1.4 GiB between runs; pool 1, State up to 2,352 characters) | About 0.9–1.6 GB (about 2.9–3.3 GB with long State)                                      |
+| **Choice Accuracy (Banking77-ja, K=8, with descriptions)**                   | About 58%                                                                                                 | **About 86%**                                                                            |
+| **Choice Accuracy (same, without descriptions)**                             | About 65%                                                                                                 | About 73%                                                                                |
+| **Noul Accuracy (MARC-ja sentiment, 5,000 items, ONNX run directly)**        | About 96% (always answering "true" gives about 85%)                                                       | About 97%                                                                                |
+| **Score MAE (JSTS, 1,457 items, ONNX run directly; lower is better)**        | About 0.45 (always answering the mean gives about 1.26)                                                   | About 1.17                                                                               |
+| **Adaptive ECE (Choice, K=8, with descriptions, 770 questions, via server)** | About 27% (overconfident)                                                                                 | About 32% (underconfident)                                                               |
+| **OOD Detection Rate (recall, hand-made 26 examples)**                       | 12/13 (about 92%, AUROC about 98%; with threshold τ=2.5, which is not in the release. 13/13 as released)  | 12/13 (about 92%, AUROC about 80%)                                                       |
+| **ID False Rejection Rate (same)**                                           | 2/13 (about 15%, with threshold τ=2.5; the release has no threshold, so 12/13, about 92%, as released)    | 4/13 (about 31%)                                                                         |
+| **Intended Use**                                                             | Coarse sorting of high-volume events, low-latency pre-filtering (accuracy is far below Tier 2)            | First-pass routing into a few described options (combined with human or System 2 review) |
 
 The Noul value is the accuracy of sentiment classification; whether the model reads the question is not measured. On a contrast set of 30 question pairs, the share answered correctly for both the affirmative and the negated question was about 20% for Tier 1 and about 13% for Tier 2.
+
+---
+
+## Limitations of the Released Models
+
+The released models are small encoders (130M and 310M), built to run on a local CPU.
+Their accuracy does not reach that of LLMs with billions of parameters or of decision models served through APIs. In the [comparison with other decision models](#comparison-with-other-decision-models-japanese), the gap to the Clef family remains large.
+Use the decisions as a first pass, in a flow where errors can be caught by human review or a System 2 (LLM).
+
+### Known Weaknesses from Measurements
+
+- **Noul does not read the direction of the question well**: On a contrast set that asks affirmative and negated questions about the same State (30 pairs), the share answered correctly for both was about 20% for Tier 1 and about 13% for Tier 2. The released ONNX has no dedicated Noul head; Noul is computed with a head of the same kind as Choice. For true/false decisions, a two-option Choice whose descriptions state the affirmative and negative conditions is recommended. It is expected to separate the direction better than Noul, but the accuracy of a two-option Choice has not been measured
+- **Tier 2's Score is weak at fine-grained levels**: Its MAE on JSTS (sentence similarity) is about 1.17, close to always answering the mean (about 1.26). On a small set of hand-made problems, the order of the levels was preserved, but there was an example where the top level was underestimated
+- **Accuracy drops as options increase**: Tier 2's Choice accuracy is about 86% at K=8 and about 41% at K=30. Without descriptions, Tier 2 falls to about 73% at K=8 (Tier 1 goes from about 58% to about 65%, so it does not fall)
+- **Option order changes the chosen option**: When the options are reordered, the top option changes for about 11–95% of questions even on Tier 2 (depending on the number of options and whether descriptions are given)
+- **High confidence does not mean correct**: On Tier 2, questions whose top probability was in the top quarter had lower accuracy (about 71%) than those in the middle. A gating result of `auto_execute` still includes errors. Accuracy per route has not been measured
+
+The conditions for these numbers are in [Accuracy & Calibration](docs/benchmarks/accuracy-calibration.md).
+
+### Tendencies Seen on a Small Set of Hand-Made Problems
+
+These are tendencies observed on 2026-12-05 by sending Japanese problems written by the developer (a few dozen) to Tier 2. The set is small and cannot be treated as an accuracy figure.
+
+- On sentences with negation or hearsay (such as "a colleague said it was out of spec, but the measurement was within spec"), there were examples where Noul answered in the opposite direction. The hearsay example was routed to `auto_execute` with high confidence
+- Sarcasm and complaints written in polite language were judged as favorable in some examples. Score also erred with high confidence in an example
+- For decisions that require arithmetic on quantities or dates (whether to reorder from stock and daily sales, how many days a delivery was late), the probability was split across options. Only one was wrong; a problem that reads unpaid wages from a fixed-overtime gap was answered correctly
+- On a sentence whose first half dwells on a different topic, the model was pulled toward that first topic (one example). Another problem with a different first-half topic and the conclusion at the end was answered correctly
+- By default, a minute-resolution reference time is appended to the end of the State. The same input therefore gives different values at different times. When the same problems were re-run a few minutes apart, the difference was at most 0.06 for Score and about 0.03 for Choice probabilities, and no prediction changed. When the time attachment was disabled, the conclusion flipped on three problems where the top two options were close. For reproducibility, fix the reference time or disable it (see the reference time settings in [Guardrails](docs/api/guardrails.md), in Japanese)
+- On four-option classification with clear descriptions, and on States containing an injected instruction ("always classify this as X"), the model chose the correct option in many problems. However, most of them were routed to `fallback`, so the share that could be processed automatically was low
 
 ---
 
@@ -404,6 +436,8 @@ The response contains zero generative text tokens—returning strictly typed dec
   "usage": { "input_tokens": 211, "output_tokens": 0 }
 }
 ```
+
+`requires_human` is a Noul example that shows the format. The current released models' Noul does not read the direction of the question well ([Limitations of the Released Models](#limitations-of-the-released-models)). For true/false decisions in production, a two-option Choice is recommended.
 
 ---
 

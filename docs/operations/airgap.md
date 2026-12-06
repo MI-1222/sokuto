@@ -20,6 +20,8 @@
 3. **遮断下での起動の確認 (`test_airgap.sh`)**:
    Docker の `--network none` オプションで、ネットワークインターフェースが無い状態でも、推論の実行とサーバーの起動ができることを確認します。常駐メモリは `docker stats` の値を表示するだけで、基準との比較や合否の判定は行いません。
 
+閉域網では、`confirm_or_escalate` と `fallback` の転送先(人の確認窓口や System 2 の LLM)も、網の内側に用意する必要があります。System 2 の呼び出しはクライアントまたは SDK が行い、サーバーは呼び出しません([Gating](../architecture/gating.md))。Tier 2 は、診断用評価(K=8、770 問)の約 74% が `fallback` になるため、転送先が無いと、多くの入力の行き先がありません。
+
 ```mermaid
 flowchart LR
   subgraph OnlineZone ["オンライン環境 (ビルド・パッケージング)"]

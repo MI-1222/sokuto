@@ -16,6 +16,13 @@ TIER_CONFIG = {
         "backbone": "sbintuitions/modernbert-ja-130m",
         "adaptive_ece": "27.8%",
         "calibration_bias": "確信度が高く出る (過信) 傾向がある",
+        "platform_difference": (
+            "このモデルは、判定の約 14〜15% が macOS と違いました。指標の差は Tier 2 より小さく、"
+            "JSTS の Score の MAE は約 0.56 から約 0.64 に変わりました。"
+        ),
+        "memory_usage": (
+            "短い入力で約 1.1 GiB、3,200 文字の State に 8 問で約 3.1〜3.8 GiB でした。"
+        ),
         "gating_note": (
             "`calibration.json` に `gating_thresholds` が無く、OOD 判定と自動実行の閾値は"
             "サーバーの既定値で動きます。どのモデルにも調整されていません。\n"
@@ -30,6 +37,14 @@ TIER_CONFIG = {
         "backbone": "sbintuitions/modernbert-ja-310m",
         "adaptive_ece": "32.5%",
         "calibration_bias": "確信度が低く出る (自信不足) 傾向がある",
+        "platform_difference": (
+            "このモデルは、Score の順位の相関 (JSTS の Spearman) が約 0.52 から約 0.14 に下がり、"
+            "説明文の無い Choice (K=8) の正解率が約 73% から約 69% に下がりました。"
+        ),
+        "memory_usage": (
+            "短い入力で約 2.0 GiB、3,200 文字の State に 8 問を 1 件ずつ送って"
+            "約 5.0〜5.1 GiB でした。"
+        ),
         "gating_note": "",
     },
 }
@@ -40,6 +55,7 @@ def generate_model_card(tier: str) -> str:
 
     確率の較正は不十分であり、測定の記録が無い値は載せない。
     載せる ECE は、配布モデルをサーバー経由で測った値に限る。
+    動かす環境と入力の長さによる制限の値は、`docs/` の実測と合わせる。
     """
     conf = TIER_CONFIG[tier]
     gating_section = ""
@@ -82,6 +98,19 @@ pipeline_tag: text-classification
 
 測定の条件と詳細は、[ベンチマークの文書](https://github.com/MI-1222/sokuto/blob/main/docs/benchmarks/accuracy-calibration.md)にあります。
 {gating_section}
+## 動かす環境と入力の長さによる制限
+
+### CPU の環境による判定の違い
+公開している精度と ECE は、Apple M4 Pro の macOS で測った値です。同じ機械の Linux (aarch64) コンテナでは、INT8 の計算結果が変わりました。
+{conf["platform_difference"]}
+
+原因は CPU の機能 (SME) の有無と推測していますが、確かめていません (原因の切り分けは Tier 2 のモデルで行いました)。実機の Linux と x86_64 は測っていません。配備先で、自分のデータの判定を確かめてから使ってください ([詳細](https://github.com/MI-1222/sokuto/blob/main/docs/benchmarks/quantization-parity.md#4-cpu-の環境による-int8-の結果の差))。
+
+### メモリと長い入力
+`sokuto` のサーバーを Linux のコンテナ (Apple Silicon の Docker、セッションのプールは 2) で動かした場合のメモリのピークは、{conf["memory_usage"]}
+
+サーバーが受け付ける範囲の入力でも、長い State、多くの質問、同時の要求が重なると、メモリ不足で強制終了されます。8,000 文字の State に 3 問を付けた要求を 2 件同時に送ると、上限を 7 GiB にしても終了しました。呼び出し側で、State の長さ、質問数、同時に送る数を抑えてください ([段階ごとの実測](https://github.com/MI-1222/sokuto/blob/main/docs/operations/optimization.md#32-linux-コンテナの実測と長い入力の限界))。
+
 ## 学習データ
 JGLUE の 4 種 (JNLI、JCommonsenseQA、JSTS、MARC-ja) だけで指示学習 (SFT) しました。MASSIVE と Banking77-ja は、評価にだけ使っています。
 

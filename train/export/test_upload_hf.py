@@ -102,6 +102,45 @@ def test_tier2_does_not_claim_gating_thresholds_are_missing() -> None:
     )
 
 
+@pytest.mark.parametrize("tier", ALL_TIERS)
+def test_runtime_limitations_are_stated(tier: str) -> None:
+    """測定した環境、環境による判定の違い、長い入力での強制終了を書く。"""
+    card = generate_model_card(tier)
+
+    for phrase in [
+        "Apple M4 Pro",
+        "SME",
+        "確かめていません",
+        "実機の Linux と x86_64 は測っていません",
+        "強制終了",
+        "呼び出し側",
+    ]:
+        assert phrase in card, f"{tier} のカードに、{phrase} の記述がありません。"
+    for link in [
+        "blob/main/docs/benchmarks/quantization-parity.md#4-cpu-の環境による-int8-の結果の差",
+        "blob/main/docs/operations/optimization.md#32-linux-コンテナの実測と長い入力の限界",
+    ]:
+        assert link in card, f"{tier} のカードに、詳細へのリンク {link} がありません。"
+
+
+@pytest.mark.parametrize(
+    ("tier", "expected", "unexpected"),
+    [
+        ("tier1", ["約 14〜15%", "約 1.1 GiB", "約 3.1〜3.8 GiB"], "約 5.0〜5.1 GiB"),
+        ("tier2", ["約 0.14", "約 2.0 GiB", "約 5.0〜5.1 GiB"], "約 3.1〜3.8 GiB"),
+    ],
+)
+def test_runtime_limitation_values_match_tier(
+    tier: str, expected: list[str], unexpected: str
+) -> None:
+    """環境による差とメモリの実測は、その Tier の値だけを載せる。"""
+    card = generate_model_card(tier)
+
+    for value in expected:
+        assert value in card, f"{tier} のカードに、実測の値 {value} がありません。"
+    assert unexpected not in card, f"{tier} のカードに、別の Tier の値があります。"
+
+
 def test_tier_config_has_no_unmeasured_ece_field() -> None:
     """設定に、根拠の無い ECE の値 (`ece`) を持たせない。"""
     for tier, conf in TIER_CONFIG.items():

@@ -161,6 +161,12 @@ cp -r "${SRC_MODEL_DIR}"/* "${PACKAGE_DIR}/models/default/"
 # 6. 配布用設定および起動スクリプトの配置
 if [[ "${FLAVOR}" != "binary" ]]; then
     echo "[INFO] 配布用 Compose テンプレートを配置中..."
+    # 3,200 文字の State に 8 問を付けた要求を 1 件ずつ送って耐えた値。
+    # より長い入力や, Tier 2 でこの要求を 2 件同時に送った場合は強制終了される。
+    MEMORY_LIMIT="6G"
+    if [[ "${TIER}" == "tier1" ]]; then
+        MEMORY_LIMIT="4G"
+    fi
     cat << EOF > "${PACKAGE_DIR}/docker-compose.yml"
 services:
   sokuto:
@@ -192,7 +198,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1G
+          memory: ${MEMORY_LIMIT}
         reservations:
           memory: 512M
 EOF
@@ -233,7 +239,7 @@ Sokuto 推論サーバー (${TIER}) を即座に稼働させるための自己�
 ## 同梱内容
 - \`*-image.tar.gz\`: Docker コンテナイメージアーカイブ。
 - \`models/default/\`: 推論用モデル成果物 (${TIER}: ONNX グラフ, トークナイザー, 較正設定)。
-- \`docker-compose.yml\`: 本番運用向け Compose 定義 (メモリ 1GB 制限適用)。
+- \`docker-compose.yml\`: Compose 定義 (メモリ上限 ${MEMORY_LIMIT})。3,200 文字の State に 8 問を付けた要求を 1 件ずつ送って耐えた値です。より長い入力や、長い入力を同時に処理すると、コンテナが強制終了される場合があります。
 - \`deploy.sh\`: ワンクリック導入スクリプト。
 
 ## デプロイ手順

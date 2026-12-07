@@ -344,6 +344,12 @@ jobs:
           - **Tier 2 (310M-INT8 / 推奨標準)**: [MI-1222/sokuto-ja-310m-int8](https://huggingface.co/MI-1222/sokuto-ja-310m-int8)
           - **Tier 1 (130M-INT8 / 低遅延)**: [MI-1222/sokuto-ja-130m-int8](https://huggingface.co/MI-1222/sokuto-ja-130m-int8) (Tier 2 より遅延は小さいが、正解率は大きく低い)
           - 遅延と正解率は、入力の長さ、候補数、機械で変わります。測定の条件と値は [ベンチマーク](https://github.com/${{ github.repository }}/blob/main/docs/benchmarks/index.md) を参照してください。
+
+          ### ⚠️ 既知の制限
+          - **公開している精度は、Apple M4 Pro の macOS で測った値です。** 同じ機械の Linux (aarch64) コンテナでは INT8 の計算結果が変わり、Tier 2 の Score は順位をほぼ付けられませんでした (JSTS の Spearman が約 0.52 から約 0.14)。実機の Linux と x86_64 は測っていません。配備先で、自分のデータの判定を確かめてください ([詳細](https://github.com/${{ github.repository }}/blob/${VERSION}/docs/benchmarks/quantization-parity.md#4-cpu-の環境による-int8-の結果の差))。
+          - **長い入力では、サーバーがメモリ不足で強制終了されます。** 受け付ける範囲の入力でも起こり、処理中の要求は失われます。呼び出し側で、State の長さ、質問数、同時に送る数を抑えてください。
+          - **必要なメモリ:** Linux のコンテナで、短い入力は Tier 1 が約 1.1 GiB、Tier 2 が約 2.0 GiB です。3,200 文字の State に 8 問では、約 3.1〜3.8 GiB と約 5.0〜5.1 GiB でした。同梱の Compose の上限 (4G と 6G) は 1 件ずつ送る場合の値で、Tier 2 はこの要求を 2 件同時に送ると強制終了されました ([詳細](https://github.com/${{ github.repository }}/blob/${VERSION}/docs/operations/optimization.md#32-linux-コンテナの実測と長い入力の限界))。
+          - 配布モデルの判定の精度の限界は [README](https://github.com/${{ github.repository }}/blob/${VERSION}/README.md#現在の配布モデルの限界) を参照してください。
           EOF
 
       - name: GitHub Release への成果物添付と公開

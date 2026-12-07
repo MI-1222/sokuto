@@ -7,7 +7,7 @@ A non-autoregressive decision engine that performs zero text generation, returni
 <div style="text-align: center">
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Release: v0.4.0-alpha](https://img.shields.io/badge/Release-v0.4.0-alpha-informational.svg)](https://github.com/MI-1222/sokuto/releases)
+[![Release: v0.4.0-beta.1](https://img.shields.io/badge/Release-v0.4.0--beta.1-informational.svg)](https://github.com/MI-1222/sokuto/releases)
 [![Rust: 2024 Edition](https://img.shields.io/badge/Rust-2024_Edition-orange.svg?logo=rust)](Cargo.toml)
 [![Docker: Multi-Arch](https://img.shields.io/badge/Docker-Multi--Arch-2496ED.svg?logo=docker)](docker-compose.yml)
 [![Tier 1: 130M-INT8](https://img.shields.io/badge/Tier_1-130M--INT8_13ms-success.svg)](https://huggingface.co/MI-1222/sokuto-ja-130m-int8)
@@ -279,7 +279,7 @@ Recommended for the fastest startup without Docker. Download and extract the pla
 
 ```bash
 # Example: macOS Apple Silicon
-VERSION="v0.4.0-alpha"
+VERSION="v0.4.0-beta.1"
 curl -sSL -O "https://github.com/MI-1222/sokuto/releases/download/${VERSION}/sokuto-${VERSION}-aarch64-apple-darwin.tar.gz"
 tar -xzf "sokuto-${VERSION}-aarch64-apple-darwin.tar.gz"
 cd "sokuto-${VERSION}-aarch64-apple-darwin"
@@ -300,7 +300,7 @@ SOKUTO_ALLOW_CONTRACT_V1=1 ./bin/sokuto serve --model-dir ./models/modernbert-31
 > Execute `./bin/sokuto serve` directly from the extracted archive folder.
 >
 > The distributed models use the legacy layout (contract v1), so the compatibility environment variable `SOKUTO_ALLOW_CONTRACT_V1=1` is required.
-> The `--allow-contract-v1` argument is not available in the currently published release binaries, and passing it makes startup fail. The environment variable works with any version of the binary.
+> The `--allow-contract-v1` argument is not available in release binaries up to v0.3.6, and passing it makes startup fail. The environment variable works with any version of the binary.
 > See the [installation guide](docs/getting-started/installation.md) for details.
 
 ---
@@ -318,13 +318,14 @@ hf download MI-1222/sokuto-ja-310m-int8 \
   --local-dir models/modernbert-310m-int8
 
 # 3. Run container directly from GHCR image (port 3000)
+# Pre-releases are not tagged latest, so specify the tag (image tags have no leading v)
 docker run -d \
   --name sokuto \
   -p 3000:3000 \
   -v ./models/modernbert-310m-int8:/models/default:ro \
   -e SOKUTO_MODEL_DIR=/models/default \
   -e SOKUTO_ALLOW_CONTRACT_V1=1 \
-  ghcr.io/mi-1222/sokuto:latest
+  ghcr.io/mi-1222/sokuto:0.4.0-beta.1
 ```
 
 ---

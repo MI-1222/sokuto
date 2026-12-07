@@ -7,7 +7,7 @@
 <div style="text-align: center">
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Release: v0.4.0-alpha](https://img.shields.io/badge/Release-v0.4.0-alpha-informational.svg)](https://github.com/MI-1222/sokuto/releases)
+[![Release: v0.4.0-beta.1](https://img.shields.io/badge/Release-v0.4.0--beta.1-informational.svg)](https://github.com/MI-1222/sokuto/releases)
 [![Rust: 2024 Edition](https://img.shields.io/badge/Rust-2024_Edition-orange.svg?logo=rust)](Cargo.toml)
 [![Docker: Multi-Arch](https://img.shields.io/badge/Docker-Multi--Arch-2496ED.svg?logo=docker)](docker-compose.yml)
 [![Tier 1: 130M-INT8](https://img.shields.io/badge/Tier_1-130M--INT8_13ms-success.svg)](https://huggingface.co/MI-1222/sokuto-ja-130m-int8)
@@ -283,7 +283,7 @@ Docker 環境を使わずに最速で起動する場合に推奨します。[Git
 
 ```bash
 # 例: macOS Apple Silicon の場合
-VERSION="v0.4.0-alpha"
+VERSION="v0.4.0-beta.1"
 curl -sSL -O "https://github.com/MI-1222/sokuto/releases/download/${VERSION}/sokuto-${VERSION}-aarch64-apple-darwin.tar.gz"
 tar -xzf "sokuto-${VERSION}-aarch64-apple-darwin.tar.gz"
 cd "sokuto-${VERSION}-aarch64-apple-darwin"
@@ -304,7 +304,7 @@ SOKUTO_ALLOW_CONTRACT_V1=1 ./bin/sokuto serve --model-dir ./models/modernbert-31
 > アーカイブ展開ディレクトリ内では `./bin/sokuto serve` を直接実行してください。
 >
 > 配布モデルは旧構成(契約 v1)のため、互換フラグの環境変数 `SOKUTO_ALLOW_CONTRACT_V1=1` が必要です。
-> 引数 `--allow-contract-v1` は、公開中のリリースのバイナリには無く、指定すると起動に失敗します。環境変数は、どの版のバイナリでも指定できます。
+> 引数 `--allow-contract-v1` は、v0.3.6 以前のリリースのバイナリには無く、指定すると起動に失敗します。環境変数は、どの版のバイナリでも指定できます。
 > 詳細は [インストールガイド](docs/getting-started/installation.md) を参照してください。
 
 ---
@@ -322,13 +322,14 @@ hf download MI-1222/sokuto-ja-310m-int8 \
   --local-dir models/modernbert-310m-int8
 
 # 3. GHCR 事前ビルド済みイメージから直接起動 (ポート 3000)
+# プレリリースは latest にならないため、タグを指定する (イメージのタグに先頭の v は付かない)
 docker run -d \
   --name sokuto \
   -p 3000:3000 \
   -v ./models/modernbert-310m-int8:/models/default:ro \
   -e SOKUTO_MODEL_DIR=/models/default \
   -e SOKUTO_ALLOW_CONTRACT_V1=1 \
-  ghcr.io/mi-1222/sokuto:latest
+  ghcr.io/mi-1222/sokuto:0.4.0-beta.1
 ```
 
 ---

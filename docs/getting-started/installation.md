@@ -67,7 +67,8 @@ flowchart TD
 | `docker run`                                      | `-e SOKUTO_ALLOW_CONTRACT_V1=1`                                         |
 | リポジトリ・配布物の Compose                      | 定義済み(`environment` に `SOKUTO_ALLOW_CONTRACT_V1=1` を記載)          |
 
-引数 `--allow-contract-v1` は、公開中のリリースのバイナリには無く、指定すると未知の引数として起動に失敗します。
+v0.3.6 以前のリリースのバイナリは、旧構成のモデルをそのまま読み込みます。
+引数 `--allow-contract-v1` も無く、指定すると未知の引数として起動に失敗します。
 環境変数は、引数の無い版のバイナリでは無視されるため、どの版でも指定できます。
 
 互換フラグを指定すると、起動時に「互換フラグにより、契約 v1 (旧構成) のモデルを読み込みます。」という警告が出ます。
@@ -83,6 +84,10 @@ Docker や Rust ツールチェーンのインストール、本リポジトリ�
 
 [GitHub Releases](https://github.com/MI-1222/sokuto/releases) から各プラットフォーム向け(Linux x86_64 / Linux aarch64 / macOS Apple Silicon)の事前ビルド済みパッケージを取得します。
 パッケージには実行バイナリ `bin/sokuto`、ONNX Runtime 共有ライブラリ `lib/`、モデル取得スクリプト `download_models.sh` が同梱されています(内部の rpath が設定されているため追加設定不要で即座に動作します)。
+
+> [!IMPORTANT]
+> `docs/` の手順と応答例は、v0.3.6 より後の版を対象にしています。下の `VERSION` には、v0.3.6 より後のリリースを指定してください。
+> v0.3.6 以前のリリースは、応答の形が異なります。応答の `model` と、各回答の `type`、`legend` が無く、`usage` のフィールドは `prompt_tokens`、`completion_tokens`、`total_tokens` です。
 
 ```bash
 VERSION="vX.Y.Z"
@@ -186,6 +191,10 @@ cd sokuto-*-cpu-tier2
 ## 3. 方法 3: GHCR 事前ビルド済み Docker イメージによる導入(Clone不要)
 
 リポジトリのソースコードを clone せず、Docker コンテナとして単体起動したい場合の手順です。
+
+> [!IMPORTANT]
+> v0.3.6 以前のイメージは、[パターン A の注記](#パターン-a-リリース配布アーカイブの利用推奨) のとおり、応答の形が異なります。
+> 手元に以前の `latest` イメージがある場合は、`docker pull ghcr.io/mi-1222/sokuto:latest` で更新してから起動してください。
 
 ```bash
 # 1. 作業ディレクトリの作成と移動

@@ -1,7 +1,11 @@
 """モデルカードの雛形を検証するテストモジュール。"""
 
-import pytest
+from pathlib import Path
 
+import pytest
+from huggingface_hub.utils import filter_repo_objects
+
+from export import upload_hf
 from export.upload_hf import TIER_CONFIG, generate_model_card
 
 ALL_TIERS = ["tier1", "tier2"]
@@ -145,3 +149,66 @@ def test_tier_config_has_no_unmeasured_ece_field() -> None:
     """設定に、根拠の無い ECE の値 (`ece`) を持たせない。"""
     for tier, conf in TIER_CONFIG.items():
         assert "ece" not in conf, f"{tier} の設定に、根拠の無い ece が残っています。"
+
+
+class FakeHub:
+    """Hub への送信を記録する代役。
+
+    `upload_folder` の除外の指定は、`huggingface_hub` の実際の絞り込みで適用する。
+    """
+
+    def __init__(self) -> None:
+        """空のリポジトリを用意する。"""
+        self.files: dict[str, bytes] = {}
+        self.files_at_tag: dict[str, bytes] = {}
+
+    def upload_folder(
+        self,
+        *,
+        folder_path: str,
+        ignore_patterns: list[str] | None = None,
+        **_: object,
+    ) -> None:
+        """ディレクトリのファイルを記録する。"""
+        root = Path(folder_path)
+        names = [p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()]
+        for name in filter_repo_objects(names, ignore_patterns=ignore_patterns):
+            self.files[name] = (root / name).read_bytes()
+
+    def upload_file(
+        self, *, path_or_fileobj: bytes, path_in_repo: str, **_: object
+    ) -> None:
+        """単一のファイルを記録する。"""
+        self.files[path_in_repo] = path_or_fileobj
+
+    def create_tag(self, **_: object) -> None:
+        """タグを付けた時点のファイルを記録する。"""
+        self.files_at_tag = dict(self.files)
+
+
+@pytest.mark.parametrize("local_card", ["古いカード\n", None])
+def test_upload_publishes_card_from_template(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_card: str | None
+) -> None:
+    """手元のカードの有無によらず、雛形のカードを公開し、手元は書き換えない。"""
+    (tmp_path / "model.onnx").write_bytes(b"onnx")
+    readme_path = tmp_path / "README.md"
+    if local_card is not None:
+        readme_path.write_text(local_card, encoding="utf-8")
+    hub = FakeHub()
+    monkeypatch.setattr(upload_hf, "HfApi", lambda **_: hub)
+    monkeypatch.setattr(upload_hf, "create_repo", lambda **_: None)
+    monkeypatch.setitem(upload_hf.TIER_CONFIG["tier1"], "local_dir", tmp_path)
+
+    upload_hf.upload_tier("tier1", tag="v0.0.0")
+
+    expected = generate_model_card("tier1").encode("utf-8")
+    assert hub.files["README.md"] == expected, "公開したカードが雛形と違います。"
+    assert hub.files["model.onnx"] == b"onnx", "モデルが公開されていません。"
+    assert hub.files_at_tag == hub.files, "タグの後にファイルが変わっています。"
+    if local_card is None:
+        assert not readme_path.exists(), "手元にカードが作られています。"
+    else:
+        assert readme_path.read_text(encoding="utf-8") == local_card, (
+            "手元のカードが書き換えられています。"
+        )

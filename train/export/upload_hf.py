@@ -131,7 +131,11 @@ JGLUE の 4 種 (JNLI、JCommonsenseQA、JSTS、MARC-ja) だけで指示学習 (
 
 
 def upload_tier(tier: str, tag: str | None = None, tag_only: bool = False) -> None:
-    """指定 Tier のモデル成果物を Hugging Face Hub にアップロードまたはタグ付けする."""
+    """指定 Tier のモデル成果物を Hugging Face Hub にアップロードまたはタグ付けする.
+
+    公開するモデルカードは、常に `generate_model_card` の雛形である。
+    手元の `README.md` は公開せず、書き換えもしない。カードを直す場合は雛形を編集する。
+    """
     token = os.environ.get("HF_TOKEN")
     api = HfApi(token=token)
 
@@ -159,10 +163,10 @@ def upload_tier(tier: str, tag: str | None = None, tag_only: bool = False) -> No
             print(f"[✓] タグ作成完了: https://huggingface.co/{repo_id}/tree/{tag}")
         return
 
-    # README.md (モデルカード) の自動配置
+    card = generate_model_card(tier)
     readme_path = local_dir / "README.md"
-    if not readme_path.exists():
-        readme_path.write_text(generate_model_card(tier), encoding="utf-8")
+    if readme_path.exists() and readme_path.read_text(encoding="utf-8") != card:
+        print(f"[WARN] {readme_path} は雛形と内容が違うため、公開しません。")
 
     print(f"[*] {local_dir} 内のファイルを {repo_id} にアップロード中...")
     api.upload_folder(
@@ -170,6 +174,16 @@ def upload_tier(tier: str, tag: str | None = None, tag_only: bool = False) -> No
         repo_id=repo_id,
         repo_type="model",
         commit_message=f"Release {tag or 'latest'} model artifacts",
+        ignore_patterns=["README.md"],
+    )
+
+    print("[*] 雛形から作ったモデルカードをアップロード中...")
+    api.upload_file(
+        path_or_fileobj=card.encode("utf-8"),
+        path_in_repo="README.md",
+        repo_id=repo_id,
+        repo_type="model",
+        commit_message=f"Release {tag or 'latest'} model card",
     )
 
     if tag:

@@ -14,7 +14,7 @@ TIER_CONFIG = {
         "local_dir": ROOT_DIR / "models" / "quantized",
         "title": "sokuto-ja-130m-int8 (Tier 1: 超低遅延 130M-INT8)",
         "backbone": "sbintuitions/modernbert-ja-130m",
-        "adaptive_ece": "27.8%",
+        "adaptive_ece": "27.2%",
         "calibration_bias": "確信度が高く出る (過信) 傾向がある",
         "platform_difference": (
             "このモデルは、判定の約 14〜15% が macOS と違いました。指標の差は Tier 2 より小さく、"
@@ -35,7 +35,7 @@ TIER_CONFIG = {
         "local_dir": ROOT_DIR / "models" / "modernbert-310m-int8",
         "title": "sokuto-ja-310m-int8 (Tier 2: 標準高精度 310M-INT8)",
         "backbone": "sbintuitions/modernbert-ja-310m",
-        "adaptive_ece": "32.5%",
+        "adaptive_ece": "32.1%",
         "calibration_bias": "確信度が低く出る (自信不足) 傾向がある",
         "platform_difference": (
             "このモデルは、Score の順位の相関 (JSTS の Spearman) が約 0.52 から約 0.14 に下がり、"

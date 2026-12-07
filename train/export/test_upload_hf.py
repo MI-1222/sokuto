@@ -21,7 +21,7 @@ def test_ece_without_evidence_is_not_published(tier: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("tier", "expected_ece"), [("tier1", "27.8%"), ("tier2", "32.5%")]
+    ("tier", "expected_ece"), [("tier1", "27.2%"), ("tier2", "32.1%")]
 )
 def test_measured_ece_is_published_with_conditions(
     tier: str, expected_ece: str

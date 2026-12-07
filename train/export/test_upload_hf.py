@@ -97,6 +97,15 @@ def test_tier1_states_gating_thresholds_are_not_tuned() -> None:
     )
 
 
+def test_tier1_states_measured_id_false_rejection() -> None:
+    """Tier 1 のカードの ID 誤棄却の件数を、配布の設定の実測に合わせる。"""
+    card = generate_model_card("tier1")
+
+    assert "13 件中 12 件 (92.3%)" in card, (
+        "Tier 1 のカードの ID 誤棄却の件数が、実測と違います。"
+    )
+
+
 def test_tier2_does_not_claim_gating_thresholds_are_missing() -> None:
     """閾値を同梱している Tier 2 のカードに、Tier 1 の欠落の記述を混ぜない。"""
     card = generate_model_card("tier2")

@@ -47,7 +47,7 @@ flowchart TD
 > [!WARNING]
 > メモリの欄の「常駐」は、モデルのファイル容量(Tier 1 は 278.4 MiB、Tier 2 は 537.5 MiB)ではなく、推論中のプロセスのメモリ使用量です。
 > Tier 2 の実測値は macOS の Apple Silicon で測ったもので、Linux のコンテナでの値は測っていません。
-> `docker-compose.yml` の Tier 2 には、メモリ上限 1G が設定されています。実測の値より小さいので、起動後に強制終了される場合は、上限を引き上げてください。
+> `docker-compose.yml` のメモリ上限は、Tier 2 が 1G、Tier 1(`sokuto-tier1`)が 512M です。どちらも macOS の実測の値より小さい場合があるので、起動後に強制終了される場合は、上限を引き上げてください。
 > 測定の条件は [ベンチマーク](../benchmarks/index.md) を参照してください。
 
 ### 配布モデルと互換フラグ
@@ -142,13 +142,14 @@ SOKUTO_ALLOW_CONTRACT_V1=1 ./bin/sokuto serve --model-dir ./models/modernbert-31
    docker compose up -d sokuto-cpu
    ```
 
-4. **Tier 1 (130M-INT8: 超低遅延) への切り替え**:
-   エッジ環境や極小メモリ環境で動作させたい場合は、Tier 1 プロファイルを指定します。
+4. **Tier 1 (130M-INT8: 低遅延) への切り替え**:
+   大量のイベントの粗い振り分けや、低遅延の前段フィルタに使う場合は、Tier 1 プロファイルを指定します。正解率は Tier 2 より大きく低くなります(Banking77-ja の K=8、説明文ありで、Tier 1 は 58.3%、Tier 2 は 85.7%)。
    ```bash
    ./scripts/download_models.sh tier1
    docker compose --profile tier1 up -d sokuto-tier1
    # ポート 3001 で待機
    ```
+   **メモリ上限に注意してください。** ファイル容量は Tier 2 の約半分ですが、メモリの使用量は半分になりません。macOS の実測のピークは、プール 1 で約 1.5 GB、プール 2 で約 2.0 GB でした(各セッション 4 スレッド)。`sokuto-tier1`(プール 2、各 2 スレッド)の上限は `512M` なので、強制終了される恐れがあります。その場合は、`docker-compose.yml` の `limits.memory` を引き上げてください。Linux のコンテナでの値は測っていません。詳細は [Docker コンテナ運用ガイド](../operations/docker.md#31-構成概要-docker-composeyml) を参照してください。
 
 ### 構成 B: All-in-One 自己完結イメージのローカルビルド
 

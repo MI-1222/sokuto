@@ -63,6 +63,7 @@ cd sokuto
 
 > [!NOTE]
 > スクリプトは Hugging Face Hub(`MI-1222/sokuto-ja-310m-int8`)から `model.onnx`, `tokenizer.json`, `tokenizer_config.json`, `config.json`, `calibration.json`, `quantize_metadata.json` を `models/modernbert-310m-int8/` ディレクトリに自動配置します。
+> `hf` または `huggingface-cli` コマンドがある環境では、リポジトリの全ファイルを取得するため、`README.md` なども置かれます。
 
 ---
 
@@ -162,7 +163,7 @@ curl -X POST http://localhost:3000/v1/systemone \
       },
       "churn_risk": {
         "type": "noul",
-        "instructions": "この問い合わせから、顧客が契約解除や他社乗り換えを検討しているリスクが読み取れるか判定してください。"
+        "instructions": "この顧客は、契約の解除や他社への乗り換えを検討している。"
       }
     }
   }'
@@ -210,11 +211,11 @@ curl -X POST http://localhost:3000/v1/systemone \
     },
     "churn_risk": {
       "type": "noul",
-      "noul": 0.37653965305099174
+      "noul": 0.0826408712544694
     }
   },
   "usage": {
-    "input_tokens": 249,
+    "input_tokens": 244,
     "output_tokens": 0
   }
 }
@@ -225,12 +226,12 @@ curl -X POST http://localhost:3000/v1/systemone \
 - **型の一致**:
   - `department`: `choice` フィールドに決定された文字列キー `tech_support`(確率 94.8%)が格納されます。`confidence`(0.718)は、確率分布の正規化エントロピーとトップマージンから求める複合確信度で、首位の確率(0.948)より小さくなります。
   - `urgency`: `score` フィールドに、段階の添字を 0 から数えた加重平均値 `2.5439952084027206` が格納されます(値域は 0〜4)。`legend` に、評価段階の添字(`"0"`, `"1"`, ...)から各評価基準の説明文への対応が、`probabilities` に同じ添字をキーとした確率分布が返却されます。確率は、添字 2(通常業務に支障が出ている)に 42.6%、添字 4(全社停止・致命的障害)に 32.7% と、2 つの段階に分かれています。`score` は加重平均なので、確率が最大の段階の添字とは一致しないことがあります。
-  - `churn_risk`: `noul` フィールドに言明が真である確率 `0.37653965305099174` が直接返却されます。Noul の回答の本体は、`noul` だけです。
-    この State は解約の検討を明記していますが、値は 0.5 を下回っています。この質問は、形式を示すための例です。現在の配布モデルの Noul は質問の向きを十分に読めていないため([プリミティブの数理仕様](../architecture/primitives.md#43-配布モデルでの実測) の「配布モデルでの実測」)、業務で真偽を判定する場合は、2 択の Choice を推奨します。
+  - `churn_risk`: `noul` フィールドに言明が真である確率 `0.0826408712544694` が直接返却されます。Noul の回答の本体は、`noul` だけです。
+    この State は解約の検討を明記していますが、値は約 0.08 で、0.5 を大きく下回っています。この質問は、形式を示すための例です。現在の配布モデルの Noul は質問の向きを十分に読めていないため([プリミティブの数理仕様](../architecture/primitives.md#43-配布モデルでの実測) の「配布モデルでの実測」)、業務で真偽を判定する場合は、2 択の Choice を推奨します。
 - **ゲーティングの情報**:
   確信度ゲーティングは既定で有効です。実際の応答では、各回答に `gating`(`route`、`confidence`、`margin`、`entropy`、`energy`、`is_ood`、`reason` など)が付き、応答全体に `routing`(集約)が付きます。上の例では省略しています。詳細は [不確実性 Gating](../architecture/gating.md) を参照してください。
 - **ゼロ生成トークン(`output_tokens: 0`)**:
-  入力トークン数 `input_tokens: 249` に対し、テキスト生成を行わないため `output_tokens` は 0 であり、文章生成に由来する JSON の構文崩れや Markdown の混入は起きません。
+  入力トークン数 `input_tokens: 244` に対し、テキスト生成を行わないため `output_tokens` は 0 であり、文章生成に由来する JSON の構文崩れや Markdown の混入は起きません。
 - **遅延**:
   3 つの質問を 1 回のバッチ推論で評価します。遅延は、質問の数と State の長さに応じて増えます。サーバー経由の測定は [レイテンシ・スループット](../benchmarks/latency-throughput.md) を参照してください。
   - ベンチマークの約 23ms(Tier 2)は、短い State に対する 1 問を、サーバーを介さずに測った値で、このリクエストとは条件が異なります。

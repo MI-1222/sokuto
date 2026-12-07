@@ -54,7 +54,7 @@ jobs:
 
           # macOS Apple Silicon (M1/M2/M3/M4)
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-26
             arch: arm64
             use_cross: false
 

@@ -33,7 +33,7 @@ flowchart TD
   subgraph Matrix ["ターゲットマトリクス"]
     T1["Linux x86_64<br />(ubuntu-24.04 / ネイティブ)"]
     T2["Linux aarch64<br />(ubuntu-24.04 / cross)"]
-    T3["macOS Apple Silicon<br />(macos-14 / M-series)"]
+    T3["macOS Apple Silicon<br />(macos-26 / M-series)"]
   end
 
   Job1 --> T1
@@ -65,7 +65,7 @@ flowchart TD
 | :-------------------------- | :------------- | :------------- | :------------------------------- | :-------------------------- |
 | `x86_64-unknown-linux-gnu`  | `ubuntu-24.04` | amd64          | ネイティブ `cargo build`         | GCC 14, glibc 2.39          |
 | `aarch64-unknown-linux-gnu` | `ubuntu-24.04` | arm64          | コンテナ内クロスビルド (`cross`) | AWS Graviton / Linux ARM64  |
-| `aarch64-apple-darwin`      | `macos-14`     | arm64          | ネイティブ `cargo build`         | Apple Silicon (M1/M2/M3/M4) |
+| `aarch64-apple-darwin`      | `macos-26`     | arm64          | ネイティブ `cargo build`         | Apple Silicon (M1/M2/M3/M4) |
 
 ### 2.2 キャッシュ戦略
 

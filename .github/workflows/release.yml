@@ -54,7 +54,7 @@ jobs:
 
           # macOS Apple Silicon (M1/M2/M3/M4)
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-26
             arch: arm64
             use_cross: false
 
@@ -214,6 +214,8 @@ jobs:
   # ----------------------------------------------------------------------------
   docker-multiarch-release:
     name: Build & Push Multi-Arch Docker Image
+    # 検証用の一時的な停止。マージしない。
+    if: false
     needs: [matrix-build]
     runs-on: ubuntu-latest
     steps:
@@ -285,6 +287,8 @@ jobs:
   # ----------------------------------------------------------------------------
   publish-release:
     name: Publish Release Artifacts
+    # 検証用の一時的な停止。マージしない。
+    if: false
     needs: [matrix-build, docker-multiarch-release]
     runs-on: ubuntu-latest
     steps:

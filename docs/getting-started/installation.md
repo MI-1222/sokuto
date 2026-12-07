@@ -85,11 +85,11 @@ Docker や Rust ツールチェーンのインストール、本リポジトリ�
 バイナリは ONNX Runtime を静的にリンクしているため、共有ライブラリの設定は不要です(アーカイブの `lib/` にある ONNX Runtime の共有ライブラリは読み込みません)。
 
 > [!IMPORTANT]
-> `docs/` の手順と応答例は、v0.3.6 より後の版を対象にしています。下の `VERSION` には、v0.3.6 より後のリリースを指定してください。
+> `docs/` の手順と応答例は、v0.3.6 より後の版を対象にしています。下の `VERSION` は、プレリリースの `v0.4.0-beta.1` です。プレリリースは GitHub の「最新のリリース」にならないため、版を指定して取得してください。
 > v0.3.6 以前のリリースは、応答の形が異なります。応答の `model` と、各回答の `type`、`legend` が無く、`usage` のフィールドは `prompt_tokens`、`completion_tokens`、`total_tokens` です。
 
 ```bash
-VERSION="vX.Y.Z"
+VERSION="v0.4.0-beta.1"
 ARCH="aarch64-apple-darwin" # または x86_64-unknown-linux-gnu / aarch64-unknown-linux-gnu
 
 # 1. アーカイブの取得と展開 (git clone 不要)
@@ -200,7 +200,7 @@ cd sokuto-*-cpu-tier2
 
 > [!IMPORTANT]
 > v0.3.6 以前のイメージは、[方法 1 の注記](#1-方法-1-スタンドアロンバイナリによる導入推奨最も手軽dockerclone不要) のとおり、応答の形が異なります。
-> 手元に以前の `latest` イメージがある場合は、`docker pull ghcr.io/mi-1222/sokuto:latest` で更新してから起動してください。
+> GHCR の `latest` はプレリリースでは更新されないため、下の例はタグ `0.4.0-beta.1` を指定しています。イメージのタグには、先頭の `v` が付きません。
 
 ```bash
 # 1. 作業ディレクトリの作成と移動
@@ -217,7 +217,7 @@ docker run -d \
   -v ./models/modernbert-310m-int8:/models/default:ro \
   -e SOKUTO_MODEL_DIR=/models/default \
   -e SOKUTO_ALLOW_CONTRACT_V1=1 \
-  ghcr.io/mi-1222/sokuto:latest
+  ghcr.io/mi-1222/sokuto:0.4.0-beta.1
 ```
 
 ---

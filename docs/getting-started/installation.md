@@ -83,7 +83,8 @@ Docker や Rust ツールチェーンのインストール、本リポジトリ�
 ### パターン A: リリース配布アーカイブの利用(推奨)
 
 [GitHub Releases](https://github.com/MI-1222/sokuto/releases) から各プラットフォーム向け(Linux x86_64 / Linux aarch64 / macOS Apple Silicon)の事前ビルド済みパッケージを取得します。
-パッケージには実行バイナリ `bin/sokuto`、ONNX Runtime 共有ライブラリ `lib/`、モデル取得スクリプト `download_models.sh` が同梱されています(内部の rpath が設定されているため追加設定不要で即座に動作します)。
+パッケージには実行バイナリ `bin/sokuto` とモデル取得スクリプト `download_models.sh` が同梱されています。
+バイナリは ONNX Runtime を静的にリンクしているため、共有ライブラリの設定は不要です(アーカイブの `lib/` にある ONNX Runtime の共有ライブラリは読み込みません)。
 
 > [!IMPORTANT]
 > `docs/` の手順と応答例は、v0.3.6 より後の版を対象にしています。下の `VERSION` には、v0.3.6 より後のリリースを指定してください。
@@ -180,6 +181,9 @@ docker run -d --name sokuto-app \
 インターネットから完全隔離された本番環境へ持ち込むための配布アーカイブを自動生成できます(本リポジトリの clone が前提です)。
 
 ```bash
+# 同梱するモデルを取得 (取得していないと、パッケージの生成に失敗する。構成 A や B で取得済みなら不要)
+./scripts/download_models.sh tier2
+
 # 配布用アーカイブを生成(dist/sokuto-*-cpu-tier2.tar.gz が生成される)
 ./scripts/package_release.sh --tier tier2 --flavor cpu
 
@@ -241,26 +245,8 @@ cargo build --release -p sokuto-cli
 
 ### (任意) システム全体へのバイナリ配置
 
-ビルドしたバイナリ `sokuto` と ONNX Runtime 共有ライブラリをシステムのパスへ配置して運用する場合の手順です。
-
-#### Linux の場合
-
-```bash
-# バイナリの配置
-sudo cp target/release/sokuto /usr/local/bin/
-sudo chmod +x /usr/local/bin/sokuto
-
-# 共有ライブラリ (.so) の配置とキャッシュ更新
-sudo cp target/release/libonnxruntime*.so* /usr/local/lib/ 2>/dev/null || true
-sudo ldconfig
-
-# (非標準パスに配置した場合のみ)
-export LD_LIBRARY_PATH="/usr/local/lib:${LD_LIBRARY_PATH:-}"
-```
-
-#### macOS の場合
-
-バイナリを配置します。ビルドで ONNX Runtime の共有ライブラリ(`libonnxruntime*.dylib`)が `target/release` に生成された場合は、リリースのアーカイブと同様に、バイナリと同じ場所か、動的リンカが探す場所に置いてください。
+ビルドしたバイナリ `sokuto` をシステムのパスへ配置して運用する場合の手順です(Linux と macOS で共通)。
+既定のビルドは ONNX Runtime を静的にリンクするため、配置するのはバイナリだけです。
 
 ```bash
 # バイナリの配置
@@ -281,6 +267,8 @@ cargo build --release -p sokuto-cli --features coreml
 cargo build --release -p sokuto-cli --features cuda
 cargo build --release -p sokuto-cli --features tensorrt
 ```
+
+CUDA や TensorRT の feature を付けてビルドすると、`target/release` に Execution Provider の共有ライブラリ(`libonnxruntime_providers_*.so`)が置かれることがあります。このビルドのバイナリを別の場所へ配置する手順は、確かめていません。
 
 配布モデルの測定は、すべて CPU で行っています。アクセラレータでの遅延と精度は測っていません。
 

@@ -257,16 +257,20 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # タグ名に `-` を含むもの (例: v1.0.0-beta.1) はプレリリースとして扱い,
+      # `latest` と `cpu` を付け替えない。
       - name: Docker メタデータ (タグ・ラベル) の生成
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ github.ref_type == 'tag' }}
-            type=raw,value=cpu
+            type=semver,pattern={{version}},value=${{ github.event.inputs.tag_name || github.ref_name }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ github.event.inputs.tag_name || github.ref_name }}
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.event.inputs.tag_name || github.ref_name, '-') }}
+            type=raw,value=cpu,enable=${{ !contains(github.event.inputs.tag_name || github.ref_name, '-') }}
 
       - name: Multi-Arch コンテナイメージのビルド & GHCR プッシュ (Dockerfile.dist)
         uses: docker/build-push-action@v5
@@ -321,6 +325,8 @@ jobs:
       - name: リリースノート本文の生成
         run: |
           VERSION="${{ steps.vars.outputs.version }}"
+          # イメージの参照は小文字で、タグには先頭の `v` が付かない。
+          IMAGE="ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]'):${VERSION#v}"
           cat << EOF > release-body.md
           ## sokuto ${VERSION}
 
@@ -331,7 +337,7 @@ jobs:
             下記 Assets より対象 OS/Arch の \`sokuto-${VERSION}-*.tar.gz\` をダウンロード・展開してください (ONNX Runtime 共有ライブラリ同梱)。
             展開後、同梱の \`./download_models.sh tier2\` でモデルを取得し、\`SOKUTO_ALLOW_CONTRACT_V1=1 ./bin/sokuto serve --model-dir ./models/modernbert-310m-int8 --port 3000\` で起動します (配布モデルは旧構成のため、互換フラグの環境変数が必要です)。
           - **Multi-Arch Docker イメージ (GHCR・Clone不要)**:
-            \`docker run -d -p 3000:3000 -e SOKUTO_ALLOW_CONTRACT_V1=1 -v ./models/modernbert-310m-int8:/models/default:ro ghcr.io/${{ github.repository }}:${VERSION}\`
+            \`docker run -d -p 3000:3000 -e SOKUTO_ALLOW_CONTRACT_V1=1 -v ./models/modernbert-310m-int8:/models/default:ro ${IMAGE}\`
 
           ### 🤗 Hugging Face Hub モデル成果物
           推論実行に必要な最適化済み ONNX モデル・較正設定は Hugging Face Hub で管理されています:
@@ -350,5 +356,5 @@ jobs:
             release-artifacts/SHA256SUMS
             release-artifacts/download_models.sh
           draft: false
-          prerelease: false
+          prerelease: ${{ contains(github.event.inputs.tag_name || github.ref_name, '-') }}
           generate_release_notes: true

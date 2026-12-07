@@ -90,7 +90,7 @@ docker compose logs -f sokuto-cpu
 ```text
 INFO sokuto_cli::commands::serve: sokuto サーバーを起動します (モデル: /models/default, アドレス: 0.0.0.0:3000, セッションプール数: 2)...
 WARN sokuto_runtime::engine::session: 互換フラグにより、契約 v1 (旧構成) のモデルを読み込みます。
-INFO sokuto_cli::commands::serve: 較正温度設定をロードしました: /models/default/calibration.json
+INFO sokuto_server::bootstrap: 事後較正パラメータを読み込み中: /models/default/calibration.json
 WARN sokuto_server::state: デュアルセッションモデル (state_encoder.onnx / query_evaluator.onnx) が '/models/default' に存在しないため、単一モデルフォールバックモードで起動します（State 中間特徴量キャッシュは無効化されます）。
 INFO sokuto_server: HTTP サーバーを起動します (アドレス: http://0.0.0.0:3000)...
 INFO sokuto_server: Swagger UI: http://0.0.0.0:3000/swagger-ui

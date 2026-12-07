@@ -22,9 +22,10 @@ on:
         required: true
         default: 'v0.1.0'
 
+# 検証用ブランチの定義: 公開に必要な書き込み権限を与えず, 公開の操作も止める。main へは取り込まない。
 permissions:
-  contents: write
-  packages: write
+  contents: read
+  packages: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -251,6 +252,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: GHCR へのログイン認証
+        if: false
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -272,13 +274,19 @@ jobs:
             type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.event.inputs.tag_name || github.ref_name, '-') }}
             type=raw,value=cpu,enable=${{ !contains(github.event.inputs.tag_name || github.ref_name, '-') }}
 
+      - name: 生成されたタグの表示 (検証)
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          { echo "### GHCR のタグ"; echo '```'; echo "${TAGS}"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Multi-Arch コンテナイメージのビルド & GHCR プッシュ (Dockerfile.dist)
         uses: docker/build-push-action@v5
         with:
           context: .
           file: docker/Dockerfile.dist
           platforms: linux/amd64,linux/arm64
-          push: true
+          push: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -352,7 +360,21 @@ jobs:
           - 配布モデルの判定の精度の限界は [README](https://github.com/${{ github.repository }}/blob/${VERSION}/README.md#現在の配布モデルの限界) を参照してください。
           EOF
 
+      - name: リリース内容の表示 (検証)
+        env:
+          PRERELEASE: ${{ contains(github.event.inputs.tag_name || github.ref_name, '-') }}
+        run: |
+          {
+            echo "prerelease: ${PRERELEASE}"
+            echo '```'
+            ls -l release-artifacts
+            cat release-artifacts/SHA256SUMS
+            echo '```'
+            cat release-body.md
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: GitHub Release への成果物添付と公開
+        if: false
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.vars.outputs.version }}

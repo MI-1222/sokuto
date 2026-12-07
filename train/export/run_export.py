@@ -358,13 +358,19 @@ def main() -> None:
         "--tolerance",
         type=float,
         default=DEFAULT_ATOL,
-        help=f"形状の検証の最大絶対誤差許容値。ゲートの上限は変えない (デフォルト: {DEFAULT_ATOL})",
+        help=(
+            "形状の検証の絶対誤差の項 atol。判定は |差| <= atol + rtol * |ORT の値| で、"
+            f"ゲートの上限は変えない (デフォルト: {DEFAULT_ATOL})"
+        ),
     )
     parser.add_argument(
         "--rtol",
         type=float,
         default=DEFAULT_RTOL,
-        help=f"形状の検証の相対誤差許容値 (デフォルト: {DEFAULT_RTOL})",
+        help=(
+            "形状の検証の相対誤差の項 rtol。ロジットが大きい要素の許容を広げる "
+            f"(デフォルト: {DEFAULT_RTOL})"
+        ),
     )
     parser.add_argument(
         "--skip-validation",

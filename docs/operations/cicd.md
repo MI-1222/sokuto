@@ -1,14 +1,28 @@
 # CI/CD パイプライン & リリース自動化
 
 本ドキュメントでは、
-GitHub Actions を用いたクロスプラットフォーム・ネイティブバイナリのビルド、ONNX Runtime 動的リンク解決、
-Docker Buildx による高速 Multi-Arch イメージ生成、および GitHub Releases への自動配布の仕組みを解説します。
+GitHub Actions を用いたクロスプラットフォーム・ネイティブバイナリのビルド、ONNX Runtime の共有ライブラリの同梱、
+Docker Buildx による Multi-Arch イメージ生成、および GitHub Releases への自動配布の仕組みを解説します。
 
 ---
 
 ## 1. CI/CD パイプラインの全体構造
 
-ワークフロー定義ファイル `.github/workflows/release.yml` は、
+### 1.1 ワークフロー一覧
+
+`.github/workflows/` には、次の 3 つのワークフローがあります。
+
+| ファイル           | 契機                                                                                                                         | 内容                                                                                                                                                                                                                                                |
+| :----------------- | :--------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `release.yml`      | Git タグ(`v*.*.*`)の push、手動実行                                                                                          | バイナリのビルド、GHCR への Multi-Arch イメージの公開、GitHub Releases への公開(本章以降で解説)                                                                                                                                                     |
+| `docs.yml`         | `main` への push と、`main` への Pull Request、手動実行                                                                      | `cargo doc --workspace --all-features --no-deps` を、警告をエラーとして(`RUSTDOCFLAGS=-D warnings`)実行し、Rustdoc をビルドする。`main` への push と手動実行では、GitHub Pages に公開する                                                           |
+| `export-gates.yml` | `main` への push と Pull Request(`train/`、`crates/`、`Cargo.toml`、`Cargo.lock`、`.cargo/`、このファイルの変更時)、手動実行 | 層を減らしたランダム初期化の小さなモデルを過学習させて、ONNX への書き出し、グラフの監査、データに依存しない振る舞い(置換同変性、パディングの不変性、型の切り替え)の確認、契約 v2 の結合テスト(Rust)を行う。配布モデルと Hugging Face Hub は使わない |
+
+`cargo test` でワークスペース全体のテストを実行するワークフローは、ありません。実モデルを使う検証は、手元で実行します。
+
+### 1.2 リリースのパイプライン
+
+`release.yml` は、
 Git タグ (`v*.*.*`) のプッシュ、または手動トリガー (`workflow_dispatch`) を契機に実行されます。
 パイプラインは以下の 3 つのジョブで構成されています。
 
@@ -19,7 +33,7 @@ flowchart TD
   subgraph Matrix ["ターゲットマトリクス"]
     T1["Linux x86_64<br />(ubuntu-24.04 / ネイティブ)"]
     T2["Linux aarch64<br />(ubuntu-24.04 / cross)"]
-    T3["macOS Apple Silicon<br />(macos-14 / M-series)"]
+    T3["macOS Apple Silicon<br />(macos-26 / M-series)"]
   end
 
   Job1 --> T1
@@ -43,7 +57,7 @@ flowchart TD
 
 ## 2. クロスプラットフォーム・マトリクスビルド (`matrix-build`)
 
-ネイティブ環境でのパフォーマンスを最大化するため、各 OS / アーキテクチャ向けに最適化されたバイナリを並列ビルドします。
+各 OS / アーキテクチャ向けのリリースビルドのバイナリを、並列にビルドします。
 
 ### 2.1 ビルドマトリクス仕様
 
@@ -51,21 +65,23 @@ flowchart TD
 | :-------------------------- | :------------- | :------------- | :------------------------------- | :-------------------------- |
 | `x86_64-unknown-linux-gnu`  | `ubuntu-24.04` | amd64          | ネイティブ `cargo build`         | GCC 14, glibc 2.39          |
 | `aarch64-unknown-linux-gnu` | `ubuntu-24.04` | arm64          | コンテナ内クロスビルド (`cross`) | AWS Graviton / Linux ARM64  |
-| `aarch64-apple-darwin`      | `macos-14`     | arm64          | ネイティブ `cargo build`         | Apple Silicon (M1/M2/M3/M4) |
+| `aarch64-apple-darwin`      | `macos-26`     | arm64          | ネイティブ `cargo build`         | Apple Silicon (M1/M2/M3/M4) |
 
 ### 2.2 キャッシュ戦略
 
 ビルド時間を短縮するため、`Swatinem/rust-cache@v2` を利用して
 ターゲットごとに Cargo の依存関係キャッシュを復元・保存します。
-依存関係に変更がない場合、コンパイル時間は 1 ターゲットあたり 2〜3 分程度で完了します。
+依存関係に変更がない場合は、キャッシュを使うため、依存クレートのコンパイルを省けます。
 
 ---
 
-## 3. ONNX Runtime 動的リンク解決と自動バンドル
+## 3. ONNX Runtime の共有ライブラリの同梱
 
-`sokuto` の推論バックエンドである `ort` クレートは、
-実行時に ONNX Runtime の共有ライブラリ (`libonnxruntime.so` / `libonnxruntime.dylib`) を要求します。
-ユーザー環境での「ライブラリが見つからない」エラーを防止するため、ワークフロー内で以下の自動解決処理を行います。
+`sokuto` の推論バックエンドである `ort` クレートは、ビルド時に ONNX Runtime のビルド済みライブラリを取得します(`download-binaries`)。
+開発機の macOS(Apple Silicon)のデバッグビルドでは、ONNX Runtime がバイナリに静的にリンクされ、`libonnxruntime.dylib` に依存していません。
+Linux のリリースのバイナリが共有ライブラリ(`libonnxruntime.so`)に依存するかは、確かめていません。
+
+ワークフローは、共有ライブラリが必要な場合に「ライブラリが見つからない」エラーが出ないよう、`target` に生成された共有ライブラリをアーカイブの `lib/` に同梱し、見つからないときは、次の自動解決処理を行います。
 
 ```mermaid
 flowchart TD
@@ -80,8 +96,8 @@ flowchart TD
 ### 3.1 フォールバックダウンロードロジック
 
 クレートのビルドキャッシュから共有ライブラリが直接取得できない場合、
-Microsoft 公式のリリース資産 (例: ONNX Runtime v1.20.1) をターゲットアーキテクチャに合わせて自動取得し、
-`dist/lib/` 配下に配置します。
+Microsoft 公式のリリース資産 (ONNX Runtime v1.20.1) をターゲットアーキテクチャに合わせて自動取得し、
+`dist/lib/` 配下に配置します。取得するバージョンは、ワークフローの `ORT_VERSION` に固定されています。
 
 ### 3.2 スタンドアロンパッケージの構造
 
@@ -92,7 +108,7 @@ sokuto-vX.Y.Z-x86_64-unknown-linux-gnu/
 ├── bin/
 │   └── sokuto                  # CLI 実行バイナリ
 ├── lib/
-│   └── libonnxruntime.so.1.20.1# バンドル済み共有ライブラリ
+│   └── libonnxruntime.so*      # バンドル済み共有ライブラリ
 ├── download_models.sh          # Hugging Face Hub からのモデル取得スクリプト
 └── README.md                   # クイックスタートガイド
 ```
@@ -126,11 +142,11 @@ rustflags = ["-C", "link-args=-Wl,-rpath,@executable_path/../lib -Wl,-rpath,@loa
 Linux 版のビルド成果物 (amd64 / arm64) を利用し、
 [`docker/Dockerfile.dist`](../../docker/Dockerfile.dist) をベースにした Multi-Arch コンテナイメージをビルドします。
 
-### 4.1 アセンブリ方式による高速化
+### 4.1 アセンブリ方式
 
-QEMU エミュレータ上で Rust のフルコンパイルを実行すると膨大な CPU 時間を消費しますが、
+QEMU エミュレータ上で Rust のフルコンパイルを実行すると CPU 時間を大きく消費しますが、
 本ワークフローではネイティブおよび `cross` で事前ビルドしたバイナリをアセンブリする手法を採用しています。
-これにより、Multi-Arch イメージ全体の生成と GHCR へのプッシュがわずか 30〜60 秒で完了します。
+これにより、イメージの生成では、コンパイルを行いません。
 
 ```bash
 # ビルドコンテキストの組み立て (GitHub Actions 内部処理抜粋)
@@ -142,15 +158,25 @@ find tmp-amd64 -name "sokuto" -type f -exec cp {} dist/bin/amd64/ \;
 find tmp-amd64 -name "libonnxruntime*.so*" -exec cp -a {} dist/lib/amd64/ \;
 find tmp-arm64 -name "sokuto" -type f -exec cp {} dist/bin/arm64/ \;
 find tmp-arm64 -name "libonnxruntime*.so*" -exec cp -a {} dist/lib/arm64/ \;
-
-# Docker Buildx で Multi-Arch イメージをビルド & プッシュ (docker/build-push-action 相当)
-docker buildx build \
-  --platform linux/amd64,linux/arm64 \
-  --tag ghcr.io/${{ github.repository }}:${{ version }} \
-  --tag ghcr.io/${{ github.repository }}:latest \
-  --file docker/Dockerfile.dist \
-  --push .
 ```
+
+組み立てたコンテキストは、`docker/build-push-action` が `docker/Dockerfile.dist` で `linux/amd64` と `linux/arm64` の 2 つのプラットフォーム向けにビルドし、GHCR へ push します。タグとラベルは、`docker/metadata-action` が生成します。
+
+### 4.2 GHCR のタグ
+
+イメージのリポジトリは `ghcr.io/<オーナー>/<リポジトリ>`(このリポジトリでは `ghcr.io/mi-1222/sokuto`)です。公開されるタグは、次のとおりです。
+
+| タグ                  | 生成の規則                                                      | 付く条件                                                            |
+| :-------------------- | :-------------------------------------------------------------- | :------------------------------------------------------------------ |
+| `{{version}}`         | `semver` のバージョン。先頭の `v` を除く(`v1.2.3` なら `1.2.3`) | 常に                                                                |
+| `{{major}}.{{minor}}` | `semver` のメジャーとマイナー(`v1.2.3` なら `1.2`)              | 正式版のとき                                                        |
+| `latest`              | 固定                                                            | 正式版で、実行の対象が Git のタグのとき(`github.ref_type == 'tag'`) |
+| `cpu`                 | 固定                                                            | 正式版のとき。手動実行(`workflow_dispatch`)でも付く                 |
+
+- タグの `v` は、イメージのタグに含まれません。`v1.2.3` のリリースのイメージは `ghcr.io/mi-1222/sokuto:1.2.3` です
+- タグ名に `-` を含むもの(`v1.2.3-beta.1` など)は、プレリリースです。イメージのタグは `1.2.3-beta.1` だけが付き、`latest`、`cpu`、`1.2` は変わりません。GitHub Release もプレリリースになり、最新のリリースになりません
+- 手動実行では、入力したタグ名から `semver` のタグを作ります。`latest` は、ブランチを選ぶと付きません
+- `docker/docker-compose.dist.yml` は、環境変数 `SOKUTO_VERSION`(既定は `latest`)でタグを選びます
 
 ---
 

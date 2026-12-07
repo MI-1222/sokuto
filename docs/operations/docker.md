@@ -11,33 +11,34 @@ Buildx による Multi-Arch ビルド、および Docker Compose によるサー
 リポジトリ直下の `docker/` ディレクトリには、
 用途と配備要件に応じた 3 種類の主要 Dockerfile (および GPU 向けの `Dockerfile.cuda`) が用意されています。
 
-| イメージ種別               | 対象 Dockerfile              | ビルド方式                                | モデル成果物の扱い                         | 主な用途・ユースケース                                                      |
-| :------------------------- | :--------------------------- | :---------------------------------------- | :----------------------------------------- | :-------------------------------------------------------------------------- |
-| **CPU 標準ビルド**         | `docker/Dockerfile.cpu`      | ソースコードからフルビルド (`cargo-chef`) | 外部ボリュームマウント (`/models/default`) | ソースからの完全な再現性担保、セキュリティ監査、開発・ステージング環境      |
-| **超軽量・Multi-Arch**     | `docker/Dockerfile.dist`     | 事前ビルド済みバイナリのアセンブリ        | 外部ボリュームマウント (`/models/default`) | CI/CD パイプラインでの高速ビルド、本番 Kubernetes クラスタ、Multi-Arch 配布 |
-| **自己完結型 (Bake-in)**   | `docker/Dockerfile.allinone` | 既存イメージにモデルを内包                | イメージ内部に静的内包 (`/models/default`) | エアギャップ閉域網配備、ストレージマウント不可環境、エッジデバイス          |
-| **GPU アクセラレーション** | `docker/Dockerfile.cuda`     | CUDA/TensorRT マルチステージビルド        | 外部ボリュームマウント (`/models/default`) | 高並列バッチ処理、極限スループット環境                                      |
+| イメージ種別               | 対象 Dockerfile              | ビルド方式                                | モデル成果物の扱い                         | 主な用途・ユースケース                                                    |
+| :------------------------- | :--------------------------- | :---------------------------------------- | :----------------------------------------- | :------------------------------------------------------------------------ |
+| **CPU 標準ビルド**         | `docker/Dockerfile.cpu`      | ソースコードからフルビルド (`cargo-chef`) | 外部ボリュームマウント (`/models/default`) | ソースからのビルド、セキュリティ監査、開発・ステージング環境              |
+| **事前ビルド・Multi-Arch** | `docker/Dockerfile.dist`     | 事前ビルド済みバイナリのアセンブリ        | 外部ボリュームマウント (`/models/default`) | CI/CD でのビルド (コンパイルを省く)、Kubernetes クラスタ、Multi-Arch 配布 |
+| **自己完結型 (Bake-in)**   | `docker/Dockerfile.allinone` | 既存イメージにモデルを内包                | イメージ内部に静的内包 (`/models/default`) | エアギャップ閉域網配備、ストレージマウント不可環境、エッジデバイス        |
+| **GPU アクセラレーション** | `docker/Dockerfile.cuda`     | CUDA/TensorRT マルチステージビルド        | 外部ボリュームマウント (`/models/default`) | NVIDIA GPU での推論 (動作と性能は未測定)                                  |
 
 ```mermaid
 flowchart TD
   Start["要件の確認"] --> Q0{"NVIDIA GPU を<br />利用するか?"}
   Q0 -- Yes --> CUDA["Dockerfile.cuda<br />(CUDA 12.6 / Ubuntu 24.04)"]
   Q0 -- No --> Q1{"モデルをコンテナに<br />焼き込む必要があるか?"}
-  Q1 -- Yes --> AllInOne["Dockerfile.allinone<br />(ストレージマウント不要、完全自己完結)"]
+  Q1 -- Yes --> AllInOne["Dockerfile.allinone<br />(ストレージマウント不要、モデルを内包)"]
   Q1 -- No --> Q2{"ソースコードから<br />ビルドする必要があるか?"}
-  Q2 -- Yes --> CPU["Dockerfile.cpu<br />(多段 cargo-chef ビルド、完全な再現性)"]
-  Q2 -- No --> Dist["Dockerfile.dist<br />(事前ビルドバイナリ利用、最速 Multi-Arch)"]
+  Q2 -- Yes --> CPU["Dockerfile.cpu<br />(多段 cargo-chef ビルド、ソースからビルド)"]
+  Q2 -- No --> Dist["Dockerfile.dist<br />(事前ビルドバイナリ利用、Multi-Arch)"]
 ```
 
 ---
 
 ## 2. 各 Dockerfile のアーキテクチャと詳細仕様
 
-### 2.1 `Dockerfile.cpu`: ソースからの完全マルチステージビルド
+### 2.1 `Dockerfile.cpu`: ソースからのマルチステージビルド
 
 `Dockerfile.cpu` は、
 ホスト環境に Rust や C++ コンパイラが存在しない状態から、
-完全な再現性をもってバイナリと共有ライブラリを生成する 4 ステージ構成の定義です。
+バイナリと共有ライブラリを生成する 4 ステージ構成の定義です。
+Rust のツールチェーンは `stable` を指定していて、版を固定していません。そのため、ビルドの時期によって生成物が変わることがあります。
 
 - **Stage 1 (chef)**: Ubuntu 24.04 (GCC 14 / glibc 2.39) をベースに、Rust stable ツールチェーンと `cargo-chef` を導入
 - **Stage 2 (planner)**: ソースコードからクレートの依存関係レシピ (`recipe.json`) を抽出
@@ -74,15 +75,15 @@ docker run -d \
 
 ---
 
-### 2.2 `Dockerfile.dist`: 事前ビルド済みバイナリを用いた超高速 Multi-Arch ビルド
+### 2.2 `Dockerfile.dist`: 事前ビルド済みバイナリを用いた Multi-Arch ビルド
 
 `Dockerfile.dist` は、
 GitHub Actions やローカルの `cargo build --release` で生成されたクロスコンパイル済みバイナリをアセンブリする専用イメージです。
 
 #### 特徴と利点
 
-1. **コンパイル遅延の完全排除**:
-   QEMU エミュレーションによる ARM64 クロスコンパイルには通常数十分を要しますが、`Dockerfile.dist` では事前ビルド済みバイナリをコピーするのみであるため、数秒で完了します。
+1. **コンパイルの省略**:
+   QEMU エミュレーションによる ARM64 クロスコンパイルは、ソースからのビルドを伴うため時間がかかります。`Dockerfile.dist` では、事前ビルド済みバイナリをコピーするだけなので、このビルドを省けます。ビルド時間とイメージのサイズは、測っていません。
 2. **Docker Buildx との親和性**:
    `TARGETARCH` 引数に基づき、`dist/bin/${TARGETARCH}/sokuto` および `dist/lib/${TARGETARCH}/libonnxruntime.so*` を自動選択して配置します。
 3. **自己完結型ヘルスチェック**:
@@ -164,15 +165,19 @@ docker run -d \
 
 `docker-compose.yml` では、用途に応じた 4 種類のサービス／プロファイルが定義されています。
 いずれのサービスも、配布モデルが旧構成 (契約 v1) のため、`environment` で `SOKUTO_ALLOW_CONTRACT_V1=1` を指定しています。
-全コンテナにおいて常駐メモリは 1GB 未満に制限されており、
-実機測定でも Tier 1 は 350MB 未満、Tier 2 は 750MB 未満で安定動作します。
 
-| サービス名        | プロファイル          | モデル種別         | 想定リソース制限    | 実測常駐メモリ (RSS) | 主な用途                                            |
-| :---------------- | :-------------------- | :----------------- | :------------------ | :------------------- | :-------------------------------------------------- |
-| `sokuto-cpu`      | デフォルト (指定不要) | Tier 2 (310M-INT8) | CPU 4.0, Mem 1GB    | 約 350MB 〜 450MB    | 標準高精度 CPU 推論サービス (ポート: 3000)          |
-| `sokuto-tier1`    | `tier1`               | Tier 1 (130M-INT8) | CPU 2.0, Mem 512MB  | 約 200MB 〜 280MB    | 低遅延・省リソースエッジ推論 (ポート: 3001)         |
-| `sokuto-allinone` | `allinone`            | Tier 2 (内包)      | Mem 1GB             | 約 350MB 〜 450MB    | ボリュームマウント不要の自己完結実行 (ポート: 3002) |
-| `sokuto-gpu`      | `gpu`                 | Tier 2 (310M-INT8) | GPU (all), Mem 1GB+ | 約 400MB 〜 600MB    | CUDA アクセラレータ推論 (ポート: 3003)              |
+| サービス名        | プロファイル          | モデル種別         | リソース制限 (`limits`) | 主な用途                                            |
+| :---------------- | :-------------------- | :----------------- | :---------------------- | :-------------------------------------------------- |
+| `sokuto-cpu`      | デフォルト (指定不要) | Tier 2 (310M-INT8) | CPU 4.0, Mem 6GB        | 標準の CPU 推論サービス (ポート: 3000)              |
+| `sokuto-tier1`    | `tier1`               | Tier 1 (130M-INT8) | CPU 2.0, Mem 4GB        | Tier 1 の推論 (ポート: 3001)                        |
+| `sokuto-allinone` | `allinone`            | Tier 2 (内包)      | Mem 6GB                 | ボリュームマウント不要の自己完結実行 (ポート: 3002) |
+| `sokuto-gpu`      | `gpu`                 | Tier 2 (310M-INT8) | なし (GPU は全台を予約) | CUDA アクセラレータ推論 (ポート: 3003)              |
+
+> [!WARNING]
+> メモリ上限は、3,200 文字の State に 8 問を付けた要求を 1 件ずつ送って耐えた値です。それより長い入力では、コンテナが強制終了される場合があり、そのとき処理中の要求は失われます。Tier 2 は、この要求を 2 件同時に送っただけでも強制終了されました。
+> 8,000 文字の State に 3 問を付けた要求を 2 件同時に送ると、上限を 7 GiB にしても強制終了されました。
+> 短い入力の使用量は、Tier 1 が約 1.1 GiB、Tier 2 が約 1.5〜2.0 GiB です。測定の条件と段階ごとの値は [パフォーマンス最適化](./optimization.md#32-linux-コンテナの実測と長い入力の限界) を参照してください。
+> また、Linux のコンテナでは、INT8 の計算結果が公開している測定 (macOS) と大きく違うことがあります ([CPU の環境による INT8 の結果の差](../benchmarks/quantization-parity.md#4-cpu-の環境による-int8-の結果の差))。
 
 #### `sokuto-cpu` 定義 (抜粋)
 
@@ -218,7 +223,7 @@ services:
       resources:
         limits:
           cpus: '4.0'
-          memory: 1G
+          memory: 6G
         reservations:
           cpus: '1.0'
           memory: 512M
@@ -239,11 +244,11 @@ environment:
 
 `GET /v1/models` は、配信中のモデル 1 件を `{"models": [{"name", "description", "release_date"}]}` の形で返します。
 
-| 項目 | 環境変数 | CLI | 未設定の場合 |
-| :-- | :-- | :-- | :-- |
-| `name` | `SOKUTO_MODEL_NAME` | `--model-name` | 固定の文字列 `sokuto` (推論の応答の `model` と同じ値) |
-| `description` | `SOKUTO_MODEL_DESCRIPTION` | `--model-description` | 固定の説明文 |
-| `release_date` | `SOKUTO_MODEL_RELEASE_DATE` | `--model-release-date` | 応答から省略する |
+| 項目           | 環境変数                    | CLI                    | 未設定の場合                                          |
+| :------------- | :-------------------------- | :--------------------- | :---------------------------------------------------- |
+| `name`         | `SOKUTO_MODEL_NAME`         | `--model-name`         | 固定の文字列 `sokuto` (推論の応答の `model` と同じ値) |
+| `description`  | `SOKUTO_MODEL_DESCRIPTION`  | `--model-description`  | 固定の説明文                                          |
+| `release_date` | `SOKUTO_MODEL_RELEASE_DATE` | `--model-release-date` | 応答から省略する                                      |
 
 - `release_date` は `YYYY-MM-DD` 形式の実在する日付で指定します。解釈できない値は、警告ログを出して省略します。
 - Jev は `release_date` を必須としていますが、sokuto にはモデルの公開日を知る手段がないため、指定がなければ偽の日付を入れず省略します。
@@ -301,6 +306,11 @@ GitHub Packages (GHCR) に公開された事前ビルド済み Multi-Arch イメ
 docker compose -f docker/docker-compose.dist.yml up -d
 ```
 
+- イメージのタグは、環境変数 `SOKUTO_VERSION` で指定します(未指定は `latest`)。公開されるタグは [CI/CD パイプライン](./cicd.md) を参照してください
+- マウントするモデルのディレクトリは、環境変数 `SOKUTO_MODEL_PATH` で指定します(未指定は `./models/modernbert-310m-int8`。Tier 1 は `./models/quantized`)
+- ポートは `SOKUTO_PORT` でホスト側を変えられます(未指定は 3000)
+- メモリ上限は `sokuto-cpu` と同じ `6G` です。3.1 節の注意のとおり、長い入力や、長い入力の同時処理では強制終了される場合があります
+
 ---
 
 ## 4. GPU バリアント (`Dockerfile.cuda`)
@@ -309,8 +319,8 @@ NVIDIA GPU 環境 (CUDA / TensorRT) を利用する場合向けに、`docker/Doc
 
 - **ビルドベースイメージ**: `nvidia/cuda:12.6.0-devel-ubuntu24.04`
 - **ランタイムベースイメージ**: `nvidia/cuda:12.6.0-runtime-ubuntu24.04` (Ubuntu 24.04: GCC 14 / glibc 2.39)
-- **ハードウェア要件**: NVIDIA ドライバ (Version >= 525) および NVIDIA Container Toolkit
-- **用途**: 高並列バッチ処理や極限スループット環境
+- **ハードウェア要件**: `nvidia/cuda:12.6.0` に対応する NVIDIA ドライバ、および NVIDIA Container Toolkit (ドライバの版は確かめていません。GPU での動作と性能は測っていません)
+- **用途**: NVIDIA GPU での推論 (動作と性能は測っていません)
 - **起動例**:
   ```bash
   docker run -d \

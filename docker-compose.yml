@@ -35,7 +35,9 @@ services:
       resources:
         limits:
           cpus: "4.0"
-          memory: 1G
+          # 3,200 文字の State に 8 問を付けた要求を 1 件ずつ送って耐えた値 (ピーク約 5.1 GiB)。
+          # 同じ要求を 2 件同時に送ると強制終了される。短い入力の使用量は約 1.5〜2.0 GiB。
+          memory: 6G
         reservations:
           cpus: "1.0"
           memory: 512M
@@ -74,7 +76,9 @@ services:
       resources:
         limits:
           cpus: "2.0"
-          memory: 512M
+          # 3,200 文字の State に 8 問を付けた要求を 2 件同時に送って耐えた値 (ピーク約 3.5〜3.8 GiB)。
+          # 短い入力の使用量は約 1.1 GiB。より長い入力では強制終了されうる。
+          memory: 4G
         reservations:
           cpus: "0.5"
           memory: 256M
@@ -114,7 +118,8 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1G
+          # `sokuto-cpu` と同じ Tier 2 の上限。
+          memory: 6G
 
   # ----------------------------------------------------------------------------
   # GPU 推論サービス (NVIDIA GPU 環境用, profile: gpu)

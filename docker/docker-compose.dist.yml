@@ -38,7 +38,9 @@ services:
       resources:
         limits:
           cpus: "4.0"
-          memory: 1G
+          # Tier 2 で, 3,200 文字の State に 8 問を付けた要求を 1 件ずつ送って耐えた値 (ピーク約 5.1 GiB)。
+          # 同じ要求を 2 件同時に送ると強制終了される。短い入力の使用量は約 1.5〜2.0 GiB。
+          memory: 6G
         reservations:
           cpus: "1.0"
           memory: 512M

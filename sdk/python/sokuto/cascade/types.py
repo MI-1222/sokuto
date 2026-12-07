@@ -41,13 +41,18 @@ class GatingConfig(BaseModel):
     Attributes:
         margin_threshold (float): Top-Margin 閾値。上位2候補の確率差がこの値未満のときエスカレーションする。
         entropy_threshold (float): 正規化シャノンエントロピー上限。この値を超過したときエスカレーションする。
-        energy_threshold (float | None): ヘルムホルツ自由エネルギー上限。この値を超過したとき OOD とみなしエスカレーションする。
+        energy_threshold (float | None): 正規化自由エネルギーの上限。
+            Choice で、サーバーの応答の `gating.energy` がこの値を超えたとき、OOD とみなしエスカレーションする。
+            `gating.energy` は、候補数 K の分 (T ln K) を補正した値で、`compute_free_energy` の値とは尺度が違う。
             指定した場合は、サーバーの `gating.is_ood` に加えて常に適用する(どちらかが OOD を示せば OOD)。
             未指定(None)の場合は、サーバーの応答に `gating.is_ood` があればその判定だけを使い、
-            無い場合のみ -1.0 で判定する。
+            無い場合のみ -1.0 (sokuto-core の既定値) で判定する。配布モデルの較正値は、これと異なりうる。
         score_var_threshold (float): Score 型判定の正規化分散上限。
         bimodality_threshold (float): Score 型判定の双峰性係数限界。二極対立を検知したときエスカレーションする。
-        energy_temperature (float | None): 自由エネルギー計算時に使用する温度。
+        energy_temperature (float | None): 自由エネルギーの温度。SDK の判定では使わず、サーバーにも送らない。
+            `gating.energy` の温度は、サーバーの設定 (配布モデルの `calibration.json` など) で決まる。
+            リクエストごとに変える場合は、`SokutoClient.predict_batch` の引数 `gating` の辞書で
+            `energy_temperature` を送る。サーバーは、その値を設定より優先する。
     """
 
     model_config = ConfigDict(frozen=True)
@@ -67,7 +72,7 @@ class GatingConfig(BaseModel):
     energy_threshold: float | None = Field(
         default=None,
         description=(
-            "正規化ヘルムホルツ自由エネルギー上限値 (OOD 安全弁)。"
+            "正規化自由エネルギー (サーバーの gating.energy) の上限値 (OOD 安全弁)。"
             "指定するとサーバーの gating.is_ood に加えて常に適用する。"
             "未指定ならサーバーの is_ood を使い、is_ood が無い場合のみ -1.0 で判定する。"
         ),
@@ -87,7 +92,7 @@ class GatingConfig(BaseModel):
     energy_temperature: float | None = Field(
         default=None,
         gt=0.0,
-        description="自由エネルギー計算用温度パラメータ。",
+        description="自由エネルギーの温度。SDK の判定では使わず、サーバーにも送らない。",
     )
 
 
@@ -100,7 +105,8 @@ class GatingDecision(BaseModel):
         confidence (float): 判定に用いられた較正済み確信度。
         top_margin (float | None): 上位2候補の確率差。
         normalized_entropy (float | None): 確率分布の正規化シャノンエントロピー。
-        free_energy (float | None): 算出されたヘルムホルツ自由エネルギー。
+        free_energy (float | None): 正規化自由エネルギー。`evaluate_gating` の引数 `free_energy` か、
+            サーバーの応答の `gating.energy` (Choice のみ) の値。Choice の OOD 判定に使う。
         is_ood (bool): 未知カテゴリ・分布外 (OOD) として検知されたか。
         reason (str): ルーティング判定の根拠説明文。
         top_candidates (list[tuple[str, float]]): 確率上位候補のリスト。

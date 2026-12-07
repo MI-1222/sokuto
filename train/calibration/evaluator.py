@@ -305,7 +305,7 @@ def compute_rps(
     """順位確率スコア (Ranked Probability Score: RPS) の平均値を算出する。
 
     数理仕様:
-    Score 型（順序尺度）における累積分布関数 (CDF) 間の二乗誤差平均（離散 Wasserstein-1 距離）を算出する。
+    Score 型（順序尺度）における累積分布関数 (CDF) 間の二乗誤差を、K-1 個の境界で平均した値を算出する。
     $$RPS = \\frac{1}{N} \\sum_{i=1}^N \\mathcal{L}_{\\text{rps}}(p_i, y_i)$$
 
     Args:
@@ -509,7 +509,7 @@ def compute_accuracy_at_confidence(
     """目標確信度周辺のローカルウィンドウにおける実正答率と統計量を算出する。
 
     数理仕様:
-    Roadmap 4.4 Exit Criteria の「確信度 0.8 近傍で実正答率が 78% 〜 82%」を検証するため、
+    Exit Criteria の「確信度 0.8 近傍で実正答率が 78% 〜 82%」を検証するため、
     $[\\text{target\\_conf} - \\text{window}, \\text{target\\_conf} + \\text{window}]$ の
     確信度区間に入るサンプルを抽出し、精度および Wilson 信頼区間を計算する。
 

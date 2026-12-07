@@ -1,6 +1,10 @@
 """動的 INT8 のバッチ間のずれを測るモジュール。
 
-動的 INT8 は、バッチ全体から量子化スケールを求めるため、同じ質問でもバッチの構成によってロジットがわずかに変わる。
+動的 INT8 のモデルは、系列長を 4 で割った余りの行に本物のトークンが入るかどうかで、ロジットが変わる。
+バッチの構成が変わると、足すパディングの量が変わるため、同じ質問でもロジットが変わりうる。
+ランタイムは系列長を 4 の倍数にそろえる。そろえた後は、Apple M4 Pro の CPU では、単独推論とバッチ推論の差が 0 になる。
+x86 では、そろえても差が残る (エクスポートの検査に使う小さなモデルでの測定で、配布モデルでは測っていない)。
+
 `batch_size=1` の推論を基準にして、型が混ざったバッチ (バッチサイズ 2 から 8) の推論と比べ、
 ずれが較正と判定を狂わせない範囲かを、暫定基準 (`BatchDriftCriteria`) で判定する。
 
@@ -17,7 +21,7 @@ ECE の差は、型ごと (Score は段階数ごと) に、基準側とバッチ
 
 使い方は次のとおり。
     ```bash
-    sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
+    SOKUTO_ALLOW_CONTRACT_V1=1 sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
     uv run python -m eval.batch_drift --base-url http://127.0.0.1:18080 --output-dir runs/eval/batch_drift
     ```
 """

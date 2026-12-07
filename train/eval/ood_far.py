@@ -35,7 +35,7 @@ MASSIVE の発話は、`eval.ood_mid` と同じ parquet を `--massive` で渡�
 
 使い方は次のとおり。
     ```bash
-    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
+    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8 --allow-contract-v1
     uv run python -m eval.ood_far --jsquad <valid-v1.3.json のパス> --scenarios jsquad_in_banking jsquad_in_symbols --base-url http://127.0.0.1:18080 --output-dir runs/eval/ood_far
     uv run python -m eval.ood_far --jsquad <valid-v1.3.json のパス> --massive <test.parquet のパス> --no-descriptions --base-url http://127.0.0.1:18080
     ```

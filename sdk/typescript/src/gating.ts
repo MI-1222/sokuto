@@ -2,8 +2,9 @@
  * 3軸 Pareto 最適ゲーティングエンジンモジュール。
  *
  * 単一 Softmax 確率への過信を排し、Top-Margin、正規化エントロピー、
- * およびヘルムホルツ自由エネルギーの 3 条件を同時評価して
+ * 正規化自由エネルギーの 3 条件を同時評価し、
  * 高確信度即時確定と System 2 エスカレーションを判定する。
+ * 自由エネルギーは計算せず、サーバーの応答の `gating.energy` (または引数の値) を使う。
  */
 
 import type { DecisionRoute, GatingConfig, GatingDecision } from "./types.js";
@@ -94,9 +95,16 @@ export function calculateTopMargin(
  * F(x; T) = -T * ln(sum(exp(z_k / T)))
  * オーバーフロー防止のため最大ロジット減算を行う。
  *
+ * この値は、候補数 K の補正をしていない。
+ * サーバーの `gating.energy` と OOD の閾値 (`GatingConfig.energyThreshold`、{@link DEFAULT_ENERGY_THRESHOLD}) は、
+ * 正規化自由エネルギー F(x; T) + T * ln(K) の尺度である。
+ * 閾値と比べる場合は、T * ln(K) を足し、温度もサーバーの値にそろえる。
+ * サーバーの温度は、配布モデルの `calibration.json` の `energy_temperature` などで決まる。
+ * {@link evaluateGating} は、この関数を使わない。
+ *
  * @param logits 未正規化ロジット列。
- * @param temperature 較正温度パラメータ (デフォルト: 1.0)。
- * @returns ヘルムホルツ自由エネルギー実数値。
+ * @param temperature 温度パラメータ (デフォルト: 1.0)。1e-4 未満は 1e-4 として扱う。
+ * @returns 正規化していないヘルムホルツ自由エネルギー。ロジットが空なら 0.0、1 個なら符号を反転した値。
  */
 export function computeFreeEnergy(logits: number[], temperature = 1.0): number {
   if (logits.length === 0) {
@@ -184,6 +192,10 @@ export function calculateScoreMetrics(
  * Choice の OOD 判定は、サーバーの `is_ood` が真か、`config.energyThreshold` を超える場合に OOD とする。
  * `energyThreshold` が未指定のときは、`is_ood` が偽の判定を SDK の閾値で覆さない。
  * `is_ood` も無い場合のみ、既定値 {@link DEFAULT_ENERGY_THRESHOLD} で判定する。
+ *
+ * `params.freeEnergy` には、正規化自由エネルギー (サーバーの `gating.energy` と同じ尺度) を渡す。
+ * 指定しない場合は `params.serverGating` の `energy` を使う。
+ * {@link computeFreeEnergy} の値は尺度が違うため、そのまま渡さない。
  *
  * @param params 評価パラメータ。
  * @returns GatingDecision 判定結果。

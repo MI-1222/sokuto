@@ -1,8 +1,9 @@
 """System 1 / System 2 カスケード統合統括クライアントモジュール。
 
-超低遅延・高確信度のローカル非自己回帰判断エンジン (sokuto / System 1) と、
-推論連鎖に優れるフロンティア自己回帰 LLM (Claude, GPT 等 / System 2) を協調させ、
-定常トラフィックの 80% 以上をミリ秒で完結させつつ境界事例を高精度に救済する。
+ローカルの非自己回帰判断エンジン (sokuto / System 1) と、
+自己回帰 LLM (Claude, GPT 等 / System 2) を組み合わせる。
+確信度の高い判定は System 1 の結果で確定し、境界事例だけを System 2 へ委ねる。
+System 1 で完結する割合は、モデル、閾値、入力の分布によって変わり、測定していない。
 """
 
 from __future__ import annotations
@@ -45,13 +46,14 @@ class SokutoCascadeClient:
         sokuto_url (str): sokuto-server のベース URL。
         system2_provider (System2Provider): エスカレーション先フロンティア LLM プロバイダー。
         gating_config (GatingConfig): 3軸 Pareto 最適ゲーティング設定。
-        timeout (float): sokuto 呼び出しのハードタイムアウト秒数 (デフォルト: 50ms)。
+        timeout (float): sokuto 呼び出しのタイムアウト秒数 (既定は 0.05 秒)。
+            超えた呼び出しは失敗として数え、System 2 へフェイルオープンする。
         circuit_breaker (CircuitBreaker): 障害遮断およびフェイルオープン制御器。
     """
 
     def __init__(
         self,
-        sokuto_url: str = "http://localhost:8080",
+        sokuto_url: str = "http://localhost:3000",
         system2_provider: System2Provider | None = None,
         gating_config: GatingConfig | None = None,
         timeout: float = 0.05,
@@ -64,7 +66,10 @@ class SokutoCascadeClient:
             sokuto_url (str): sokuto サーバーの URL。
             system2_provider (System2Provider | None): System 2 プロバイダー (未指定時はモック)。
             gating_config (GatingConfig | None): ゲーティング閾値設定。
-            timeout (float): sokuto 呼び出しタイムアウト (秒)。
+            timeout (float): sokuto 呼び出しのタイムアウト (秒)。既定の 0.05 秒は、
+                Tier 2 のサーバー経由の遅延と同じ程度で、超えうる。
+                遅延は、Choice 1 問 (K=8) で約 50〜58ms である (`docs/benchmarks/` の実測)。
+                質問が増えると遅延も延びるため、使うモデルと入力に合わせて指定する。
             circuit_breaker (CircuitBreaker | None): サーキットブレーカーインスタンス。
             http_client (httpx.AsyncClient | None): 既存の非同期 HTTP クライアント。
         """
@@ -409,10 +414,10 @@ class SokutoCascadeClient:
     ) -> CascadeResult[M]:
         """Pydantic v2 モデルを受け取り、型安全なカスケード推論を実行する。
 
-        7.2 で構築された SchemaTranspiler と連携し、System 1 で解決した場合は
-        0.15ms 以下のゼロアロケーション復元を実行し、エスカレーション時は
-        手元に保持している元の State を用いて対比型 Triage プロンプトを再構成し、
-        型スキーマに基づく System 2 構造化抽出を行って同一の型 M を返却する。
+        `compile_schema` で質問を作って送る。System 1 で解決した場合は、
+        `SchemaTranspiler` で応答から型 M のインスタンスを復元する。エスカレーション時は、
+        手元に保持している元の State で対比型 Triage プロンプトを再構成し、
+        型スキーマに基づく System 2 構造化抽出を行って同じ型 M を返す。
 
         Args:
             model_cls (type[M]): 対象 Pydantic モデルクラス。

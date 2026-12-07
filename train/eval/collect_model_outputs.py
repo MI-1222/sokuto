@@ -22,7 +22,9 @@
 
 `--batch-size` を 2 以上にすると、連続し、かつ `state` が同一の質問を 1 回のリクエスト (1 回のフォワードパス) にまとめる。
 `state` が異なる質問は、サーバーの仕様上、同じフォワードパスに載せられないため、分割する。
-動的 INT8 は、バッチ全体から量子化スケールを求めるため、バッチの構成によってロジットがわずかに変わる。
+動的 INT8 のモデルは、系列長を 4 で割った余りの行に本物のトークンが入るかどうかで、ロジットが変わる。
+ランタイムは系列長を 4 の倍数にそろえるため、Apple M4 Pro の CPU では、バッチの構成による差は 0 になる。
+x86 では、そろえても差が残る (小さなモデルでの測定で、配布モデルでは測っていない)。
 較正用のロジットは、既定の `--batch-size 1` で集める。
 
 生ロジットは、粗密絞り込み (階層ルーティング) を経た回答と、State キャッシュを使う構成の回答には含まれない。
@@ -31,7 +33,7 @@
 
 使い方は次のとおり。
     ```bash
-    sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
+    SOKUTO_ALLOW_CONTRACT_V1=1 sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
     uv run python -m eval.collect_model_outputs \\
         --input cases.jsonl --output runs/eval/outputs.jsonl --base-url http://127.0.0.1:18080
     ```

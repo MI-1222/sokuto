@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-# doc07.md に基づく Frontier LLM 向け Contrast Sets 生成プロンプトレシピ
+# Frontier LLM 向け Contrast Sets 生成プロンプトレシピ
 CONTRAST_SET_PROMPT_TEMPLATE = """あなたはエンタープライズ業務システムの QA アーキテクトです。
 
 以下の業務規約に基づき、マイクロ決定 DAG の耐性を検証するための「対照テストセット (Contrast Sets)」を生成してください。

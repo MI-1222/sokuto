@@ -30,10 +30,10 @@ class SFTConfig:
 
     Attributes:
         model_name_or_path (str): バックボーンモデル識別子またはローカルパス。
-        mlp_hidden_size (int | None): デシジョンヘッドの MLP 中間次元数。None の場合は隠れ層次元と同一。
+        mlp_hidden_size (int | None): デシジョンヘッドの MLP 中間次元数。None の場合は隠れ層次元の半分 (`hidden_size // 2`)。
         max_sequence_length (int): トークナイズ時の最大許容系列長。
         dataset_names (list[str]): 学習に使用するデータセット名のリスト。
-        negative_ratio (float): 合成ネガティブサンプルの混入比率。
+        negative_ratio (float): Choice 型のサンプルと合成ネガティブの合計に対する、合成ネガティブの混入比率。
         max_samples_per_dataset (int | None): データセットごとの最大取得サンプル数。データバランシングや高速検証に使用。
         type_sampling_alpha (float): 質問タイプの温度サンプリングの指数 α。型の抽出確率を件数の α 乗に比例させる。0 で型ごとに均等、1 で件数の比のまま。訓練にだけ使い、検証は全件を同じ順で読む。
         length_grouping (bool): 長さの近いサンプルを同じバッチへまとめるか。型の温度サンプリングで引いた並びを、大きな塊に区切り、塊の中で長さ順に並べてからバッチに分け、バッチの順を混ぜる。各サンプルの出現回数 (型の抽出確率) は変わらない。訓練にだけ使い、検証の順は変えない。
@@ -49,7 +49,7 @@ class SFTConfig:
         mixed_precision (str): 混合精度モード ('no', 'fp16', 'bf16')。
         max_grad_norm (float): 勾配クリッピングの最大ノルム。
         early_stopping_patience (int | None): 早期終了の許容エポック数。None の場合は早期終了なし。
-        eval_metric (str): 最良チェックポイントおよび早期終了の判定に使用するメトリクス名。大きいほど良い指標 ('composite_metric', 'choice_accuracy', 'accuracy', 'score_qwk', 'noul_auc' 等) と、小さいほど良い指標 ('loss', 'score_mae', 'score_normalized_rps', 'choice_ece' 等) を、向きに従って比較する。向きの不明な名前と、検証の結果に無い名前は ValueError になる。
+        eval_metric (str): 最良チェックポイントおよび早期終了の判定に使用するメトリクス名。大きいほど良い指標 ('composite_metric', 'choice_accuracy', 'accuracy', 'score_qwk', 'noul_auc' 等) と、小さいほど良い指標 ('loss', 'score_mae', 'score_normalized_rps', 'choice_ece' 等) を、向きに従って比較する。向きの不明な名前と、学習前 (ゼロショット) の検証の結果に無い名前は ValueError になる。エポックの検証で定義できなかった指標 (正解と予測が単一の段階に揃った Score の QWK など) は、警告を出して改善とみなさず、学習は続ける。
         evaluate_position_bias (bool): 検証フェーズで Choice 型の選択肢順序シャッフル不変性 (位置バイアス) を自動評価するかどうか。
         seed (int): 乱数シード。
         output_dir (str): 成果物およびログのベース出力ディレクトリ。

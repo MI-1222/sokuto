@@ -1,8 +1,8 @@
 # エアギャップ完全閉域網運用ガイド
 
 本ドキュメントでは、
-外部インターネットから物理的・論理的に完全に隔離されたエアギャップ環境に対し、
-`sokuto` を安全に持ち込み、配備・検証するための完全な手順を解説します。
+外部インターネットから物理的・論理的に隔離されたエアギャップ環境に、
+`sokuto` を持ち込み、配備・検証する手順を解説します。
 
 ---
 
@@ -10,14 +10,17 @@
 
 一般的な LLM や深層学習モデルの運用では、
 初期化時に Hugging Face Hub やクラウドストレージから重みや辞書ファイルを暗黙的にダウンロードする挙動が障害となります。
-`sokuto` は、以下の原則に基づいてエアギャップ運用を完全保証しています。
+`sokuto` は、以下の方針でエアギャップ運用に対応しています。
 
-1. **外部通信依存ゼロのランタイム**:
-   環境変数 `HF_HUB_OFFLINE=1` および `TRANSFORMERS_OFFLINE=1` を強制適用し、外部ネットワークへの DNS 名前解決や HTTP リクエストを一切行いません。
+1. **外部へ接続しないサーバー**:
+   `sokuto serve` は、Hugging Face Hub などの外部へ接続する処理を持たず、モデル、トークナイザー、較正設定を `--model-dir` のローカルのファイルから読み込みます。
+   コンテナイメージと Compose が設定する `HF_HUB_OFFLINE=1` と `TRANSFORMERS_OFFLINE=1` は、Hugging Face の Python ライブラリ向けの変数で、Rust のサーバーは参照しません。
 2. **自己完結型配布パッケージ (`package_release.sh`)**:
    Docker イメージ tarball、モデル成果物、Docker Compose 定義、展開スクリプト、SHA256 チェックサムを単一アーカイブに集約します。
-3. **客観的な遮断検証 (`test_airgap.sh`)**:
-   Docker の `--network none` オプションを用い、ネットワークインターフェースが存在しない過酷な条件下で推論動作とメモリ消費量を自動検証します。
+3. **遮断下での起動の確認 (`test_airgap.sh`)**:
+   Docker の `--network none` オプションで、ネットワークインターフェースが無い状態でも、推論の実行とサーバーの起動ができることを確認します。常駐メモリは `docker stats` の値を表示するだけで、基準との比較や合否の判定は行いません。
+
+閉域網では、`confirm_or_escalate` と `fallback` の転送先(人の確認窓口や System 2 の LLM)も、網の内側に用意する必要があります。System 2 の呼び出しはクライアントまたは SDK が行い、サーバーは呼び出しません([Gating](../architecture/gating.md))。Tier 2 は、診断用評価(K=8、770 問)の約 74% が `fallback` になるため、転送先が無いと、多くの入力の行き先がありません。
 
 ```mermaid
 flowchart LR
@@ -37,7 +40,7 @@ flowchart LR
   subgraph AirgapZone ["エアギャップ閉域網 (運用環境)"]
     DeployScript["deploy.sh 実行<br />(docker load ＆ compose up)"]
     TestScript["scripts/test_airgap.sh 検証<br />(--network none)"]
-    RunningApp["Sokuto 推論サービス稼働<br />(外部通信 0 bytes)"]
+    RunningApp["Sokuto 推論サービス稼働<br />(外部へ接続しない)"]
     Media --> DeployScript --> TestScript --> RunningApp
   end
 ```
@@ -52,9 +55,9 @@ flowchart LR
 
 - `--tier <tier1|tier2>`: 採用するモデル Tier を指定 (`tier1`: 130M-INT8、`tier2`: 310M-INT8、デフォルト: `tier2`)
 - `--flavor <cpu|cuda|allinone|binary>`: 配布形態・実行環境フレーバー (デフォルト: `cpu`)
-  - `cpu`: CPU 最適化 Docker イメージアーカイブ + 外部モデル構成
+  - `cpu`: CPU 向け Docker イメージアーカイブ + 外部モデル構成
   - `cuda`: CUDA/TensorRT 対応 Docker イメージアーカイブ + 外部モデル構成
-  - `allinone`: モデル成果物をコンテナ内部 (`/models/default`) に焼き込んだAll in One完全自己完結型イメージ構成
+  - `allinone`: モデル成果物をコンテナ内部 (`/models/default`) に焼き込んだ All in One のイメージ構成
   - `binary`: Docker を使用せず直接実行可能なスタンドアロンバイナリ + 共有ライブラリ構成
 - `--version <vX.Y.Z>`: バージョン文字列 (デフォルト: `Cargo.toml` のバージョン)
 - `--out-dir <path>`: パッケージ出力先ディレクトリ (デフォルト: `dist/`)
@@ -140,10 +143,11 @@ chmod +x deploy.sh
 
 ---
 
-## 4. 完全遮断検証テスト (`test_airgap.sh`)
+## 4. 外部ネットワークを遮断した起動テスト (`test_airgap.sh`)
 
-配備されたコンテナまたはローカル環境が、外部通信を一切行わずに正常稼働することを証明するため、
+配備したイメージが、外部ネットワークを遮断した状態 (`--network none`) で起動し、推論できることを確かめるため、
 `scripts/test_airgap.sh` を実行します。
+このテストは、外部への接続を試みないことまでは確かめません。接続を試みて失敗した場合も、推論が成功すれば合格になります。
 
 ```bash
 # エアギャップ検証テストの実行
@@ -163,8 +167,8 @@ sequenceDiagram
     Operator->>Script: ./scripts/test_airgap.sh 実行
     Note over Script,Docker: Step 1: インプロセス推論ベンチマーク
     Script->>Docker: docker run --network none (benchmark)
-    Docker->>Sokuto: 初期化 & 推論テスト (5 反復)
-    Sokuto-->>Docker: 正常終了 (Zero Network I/O)
+    Docker->>Sokuto: 初期化 & 推論テスト (ウォームアップ 2 回、5 反復)
+    Sokuto-->>Docker: 正常終了
     Docker-->>Script: Success
 
     Note over Script,Docker: Step 2: 独立名前空間でのサーバー稼働 & ヘルスチェック
@@ -173,18 +177,20 @@ sequenceDiagram
     Script->>Docker: docker exec sokuto /usr/local/bin/sokuto healthcheck --url http://127.0.0.1:3000/ready
     Docker-->>Script: Healthy (Status: 200 OK)
 
-    Note over Script,Docker: Step 3: 常駐メモリ (RSS) 計測
+    Note over Script,Docker: Step 3: メモリ使用量の表示
     Script->>Docker: docker stats (MemUsage)
-    Docker-->>Script: RSS 実測値 (< 1GB 達成)
+    Docker-->>Script: メモリ使用量を表示 (合否の判定はしない)
 ```
 
 1. **Step 1: `--network none` 下でのインプロセス推論ベンチマーク**:
-   外部ネットワークを完全に切断した状態でコンテナを起動し、モデル読み込み、トークナイズ、フォワードパスが単体完結して成功することを確認します。
+   外部ネットワークを切断した状態 (`--network none`) でコンテナを起動し、`sokuto benchmark`(ウォームアップ 2 回、5 反復、1 問のシナリオ)で、モデル読み込み、トークナイズ、フォワードパスが単体完結して成功することを確認します。
    配布モデルは旧構成 (契約 v1) のため、スクリプトは互換フラグを環境変数 `SOKUTO_ALLOW_CONTRACT_V1=1` で指定します。
 2. **Step 2: 独立ネットワーク名前空間でのサーバー起動 & ヘルスチェック**:
    バックグラウンドで HTTP サーバーを起動し、コンテナ内部から `sokuto healthcheck --url http://127.0.0.1:3000/ready` を実行してレディネスを確認します (`curl` コマンドがコンテナ内に存在しない状態でも自己完結して稼働)。
-3. **Step 3: 常駐メモリ (RSS) の計測**:
-   `docker stats` により常駐メモリが要件である 1GB 未満 (実機実測: Tier 1 は 250〜350MB、Tier 2 INT8 でも 450〜750MB 程度) に収まっていることを確認します。
+3. **Step 3: メモリ使用量の表示**:
+   `docker stats --no-stream` で、コンテナのメモリ使用量を表示します。サーバーが `/ready` に応答した直後の値で、推論のリクエストを処理した後の値ではありません。表示するだけで、基準との比較や合否の判定はしません。メモリの見積もりは [パフォーマンス最適化](./optimization.md) の「メモリの見積もり」を参照してください。
+
+スクリプトの合否は、Step 1 の推論の成功と、Step 2 の `/ready` の応答(最大 15 秒の待機)だけで決まります。最後に表示される「すべてのエアギャップ起動検証テストに合格しました」は、この 2 つの結果を表します。
 
 ---
 

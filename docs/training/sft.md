@@ -3,13 +3,20 @@
 `sokuto` のデシジョンヘッドおよび ModernBERT バックボーンを、Choice(選択)、Score(順序評価)、Noul(真偽判定)
 の 3 大プリミティブに適合させる教師あり指示学習(Supervised Fine-Tuning: SFT)の手順と設計仕様を解説します。
 
+> [!NOTE]
+> この文書は、学習コードの現行の既定値と構成を説明します。
+> 現行のコードに CORAL と NLI の専用ヘッドは無く、損失の既定は Choice が CE、Score が RPS、Noul が BCE です。
+> 配布中の Tier 1 / Tier 2 の学習時の損失とヘッドの構成について、確認できる記録は残っていません。
+> 配布の ONNX に CORAL や NLI の専用ヘッドは含まれません。
+> Tier 1 は全プリミティブ共通の MLP だけ、Tier 2 は SAB と Choice のヘッドだけで、Score と Noul も Choice のヘッドで計算します。
+
 ---
 
 ## 1. SFT パイプラインの概要
 
 SFT の目的は、事前学習済み双方向エンコーダに対し、
 動的オプションマーカー `[OP]` の表現学習と、
-提示順序に惑わされない安定した確率決定境界を形成することです。
+提示順序への依存を減らした確率決定境界を形成することです。
 
 ```mermaid
 flowchart TD
@@ -25,18 +32,18 @@ flowchart TD
     Backbone --> Hidden["全トークン隠れ層表現"]
     OP_Idx --> Gather["OptionGatherLayer （FP32）"]
     Hidden --> Gather
-    Gather --> SAB["置換同変アテンション （SAB）<br/>（lr_head = 2e-4）"]
-    SAB --> Head["デシジョンヘッド<br/>（Choice / CORAL / ASL）"]
+    Gather --> SAB["型の FiLM 変調 → 置換同変アテンション （SAB）<br/>（lr_head = 2e-4）"]
+    SAB --> Head["スカラー MLP<br/>（全候補で共有。型の違いは FiLM で与える）"]
   end
 
-  subgraph LossEngine ["幾何学的複合損失エンジン （JevMultiTaskLoss）"]
+  subgraph LossEngine ["複合損失エンジン （JevMultiTaskLoss）"]
     Head --> Logits["有効候補ロジット"]
     Mask --> LossCalc["動的損失ディスパッチ"]
     Logits --> LossCalc
-    LossCalc --> L_Choice["Choice: Label Smoothing + Focal"]
-    LossCalc --> L_Score["Score: EMD / RPS 順序損失"]
-    LossCalc --> L_Noul["Noul: ASL / 非対称重み付き BCE"]
-    LossCalc --> L_Aux["補助対照損失: InfoNCE （λ=0.1）"]
+    LossCalc --> L_Choice["Choice: CE （任意で Label Smoothing / Focal）"]
+    LossCalc --> L_Score["Score: RPS （任意で EMD）"]
+    LossCalc --> L_Noul["Noul: BCE （任意で ASL）"]
+    LossCalc --> L_Aux["補助対照損失: InfoNCE （既定は重み 0 で無効）"]
   end
 ```
 
@@ -47,48 +54,60 @@ flowchart TD
 モデルの各層は初期状態と役割が大きく異なるため、
 単一の学習率ではなく 3 系統の Differential Learning Rate を設定しています([`train/training/trainer.py`](../../train/training/trainer.py))。
 
-| パラメータグループ | 推奨学習率 | 主な対象層                                     | 設計意図・過去の改善理由                                                                                          |
-| :----------------- | :--------- | :--------------------------------------------- | :---------------------------------------------------------------------------------------------------------------- |
-| **`lr_backbone`**  | `2.0e-5`   | ModernBERT Transformer エンコーダ全層          | 事前学習済みの豊かな日本語言語表現・文脈理解能力の破滅的忘却(Catastrophic Forgetting)を防止。                     |
-| **`lr_embed`**     | `5.0e-5`   | `embeddings.word_embeddings`                   | 語彙に追加された特殊トークン `[OP]` のセントロイド初期化ベクトルを、既存語彙空間と調和させつつ素早く適合。        |
-| **`lr_head`**      | `2.0e-4`   | `OptionGatherLayer`, `SAB`, `head`, `out_proj` | ランダム初期化されたデシジョンヘッド(SAB・CORAL・ASL)を迅速に収束させ、バックボーンへ適切な勾配をフィードバック。 |
+| パラメータグループ | 推奨学習率 | 主な対象層                                                                           | 設計意図・過去の改善理由                                                                                   |
+| :----------------- | :--------- | :----------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------- |
+| **`lr_backbone`**  | `2.0e-5`   | ModernBERT Transformer エンコーダ全層                                                | 事前学習済みの豊かな日本語言語表現・文脈理解能力の破滅的忘却(Catastrophic Forgetting)を防止。              |
+| **`lr_embed`**     | `5.0e-5`   | 名前に `embeddings` を含む入力埋め込み層                                             | 語彙に追加された特殊トークン `[OP]` のセントロイド初期化ベクトルを、既存語彙空間と調和させつつ素早く適合。 |
+| **`lr_head`**      | `2.0e-4`   | `decision_head` (型の FiLM、SAB、スカラー MLP)、`gather_layer` (`OptionGatherLayer`) | ランダム初期化されたデシジョンヘッドを迅速に収束させ、バックボーンへ適切な勾配をフィードバック。           |
 
-また、バイアス項および正規化層(`LayerNorm.weight`, `norm.weight`)は重み減衰率 `weight_decay = 0.0` とし、
-デシジョンヘッドの線形層には `head_weight_decay = 0.001`、
-バックボーンには `weight_decay = 0.01` をグループ分離して適用します。
+また、バイアス項、正規化層(`LayerNorm.weight`, `norm.weight`)、および型の FiLM の埋め込みは重み減衰率 `0.0` とし、
+デシジョンヘッドのそれ以外の重みには `head_weight_decay = 0.001`、
+バックボーンと入力埋め込み層には `weight_decay = 0.01` をグループ分離して適用します。
 
 ---
 
-## 3. 幾何学的複合損失エンジン (`JevMultiTaskLoss`)
+## 3. 複合損失エンジン (`JevMultiTaskLoss`)
 
 可変候補数に対応するバッチにおいて、
-パディング領域への確率漏洩を遮断しつつ、各決定タスクの幾何学的空間特性に適合した複合損失を計算します([`train/training/loss.py`](../../train/training/loss.py))。
+パディング領域への確率漏洩を遮断しつつ、各決定タスクに適合した損失を計算します([`train/training/loss.py`](../../train/training/loss.py))。
+
+既定の損失は、Choice が CE、Score が RPS、Noul が BCE です。
+ラベル平滑化、Focal Loss、EMD、ASL、InfoNCE は、設定で指定したときだけ使う任意の損失です。
 
 各プリミティブの理論的数理背景については、
 [アーキテクチャ: プリミティブ数理 (docs/architecture/primitives.md)](../architecture/primitives.md) を参照してください。
 
-### 3.1 Choice 型: Label Smoothing + Multi-class Focal Loss
+### 3.1 Choice 型: クロスエントロピー (既定) とその拡張
 
-選択肢の過信(Overconfidence)を抑制し、境界付近の難解サンプルの識別性を引き上げます。
+既定は、有効候補だけの softmax に対するクロスエントロピーです。
+次の 2 つは、設定で指定したときだけ加わります。
 
-- **ラベル平滑化 ($\epsilon = 0.05 \sim 0.10$)**: 正解ワンホットベクトル $y_k$ を $(1 - \epsilon)y_k + \frac{\epsilon}{K}$ へ緩和し、ロジットの無限大発散を抑制。
-- **Focal Loss 変調係数 ($\gamma = 1.0 \sim 2.0$)**: 容易に識別可能なサンプルの損失寄与を $(1 - p_t)^\gamma$ で減衰させ、境界サンプルの勾配を強調。
+- **ラベル平滑化 (`label_smoothing`、既定 0.0)**: 正解ワンホットベクトル $y_k$ を $(1 - \epsilon)y_k + \frac{\epsilon}{K}$ へ緩和し、ロジットの無限大発散を抑制。
+- **Focal Loss の変調係数 (`focal_gamma`、既定 0.0)**: 容易に識別可能なサンプルの損失寄与を $(1 - p_t)^\gamma$ で減衰させ、境界サンプルの勾配を強調。0 より大きいときに有効。
 
-### 3.2 Score 型: EMD (Earth Mover's Distance / Wasserstein-1) & RPS 順序損失
+### 3.2 Score 型: RPS (既定) と EMD
 
 従来の多クラス Softmax / クロスエントロピーでは、
 「正解 1 に対する誤答 2」と「正解 1 に対する誤答 5」が同一のペナルティとして扱われ、
 順序関係が学習できませんでした([PR #3](https://github.com/MI-1222/sokuto/pull/3) での課題)。
 
-`sokuto` では、
-累積分布関数(CDF)の差分絶対値を積分する **Earth Mover's Distance(Wasserstein-1 距離)損失**、
-および順位確率スコア **Ranked Probability Score (RPS) 損失**、
-単調性保証バイアスを持つ **CORAL 順序回帰累積リンク** を採用しています。
+現行のコードは、累積分布関数(CDF)の差を使う順序損失で学習します。
+`score_loss_type` で次のどちらかを選びます。
 
-$$\mathcal{L}_{\text{EMD}} = \sum_{k=1}^{K-1} |P(Y \le k) - \hat{P}(Y \le k)|$$
+- **`rps` (既定)**: 順位確率スコア (Ranked Probability Score) 損失。CDF の差の二乗を、段階数 $K - 1$ で割って平均します。
+- **`emd`**: Earth Mover's Distance (Wasserstein-1 距離) 損失。`score_loss_power` で 1 (Smooth L1) か 2 (二乗) を選びます。
 
-これにより、正解から離れた段階を予測するほど幾何学的に大きなペナルティが課され、
-Score の MAE が大幅に改善します。
+$$\mathcal{L}_{\text{RPS}} = \frac{1}{K-1} \sum_{m=0}^{K-2} (P_m - Q_m)^2$$
+
+$$\mathcal{L}_{\text{EMD}} = \sum_{k=0}^{K-2} |P_k - Q_k|^{r}$$
+
+ここで $P_k$ は予測分布の累積確率、$Q_k$ は正解ワンホットの累積確率、$r$ は `score_loss_power` です。
+正解から離れた段階を予測するほど、大きなペナルティが課されます。
+
+> [!NOTE]
+> CORAL (順序回帰の累積リンク) の専用ヘッドは、現行のコードにありません。
+> `score_loss_type` に `"coral"` を指定すると `ValueError` になります。
+> 配布中のモデルの学習時の損失について、確認できる記録は残っておらず、配布の ONNX に CORAL のヘッドは含まれません。
 
 ### 3.3 Noul 型: 非対称重み付き BCE & ASL (Asymmetric BCE / ASL)
 
@@ -102,8 +121,9 @@ ASL は、真の比率が 0.5 の点でも最適な出力が約 0.64 になり�
 ### 3.4 補助対照損失 (State-[OP] InfoNCE)
 
 State の文脈埋め込み $h_{\text{state}}$ と、
-正解の $[OP]$ 候補埋め込み $h_{[OP]}^*$ のコサイン類似度を直接高める補助対照損失($\lambda_c = 0.1$)を統合し、
-エンコーダ中層における意味的アライメントを促進します。
+正解の $[OP]$ 候補埋め込み $h_{[OP]}^*$ のコサイン類似度を直接高める補助対照損失です。
+重み `contrastive_weight` の既定は 0.0 で、**既定では無効**です。
+0 より大きい値を指定したときだけ、温度 `contrastive_temperature` (既定 0.07) の InfoNCE が総損失に加わります。
 
 ---
 
@@ -112,9 +132,10 @@ State の文脈埋め込み $h_{\text{state}}$ と、
 `sokuto` の SFT 学習パイプラインは、以下の失敗と改善を経て現在の構造に到達しました。
 
 1. **英語 ModernBERT による日本語破綻 (PR [#1](https://github.com/MI-1222/sokuto/pull/1), [#2](https://github.com/MI-1222/sokuto/pull/2))**:
-   当初検証した英語 ModernBERT では、日本語が UTF-8 バイト単位で過剰分割(1 文字あたり 2〜3 トークン)され、系列長が肥大化。検証精度が 28.8% に低迷しました。形態素解析器不要で Rust ゼロアロケーション推論と親和性の高い `sbintuitions/modernbert-ja` へ全面換装して解決しました。
-2. **位置バイアスと手戻りの回避 (PR [#3](https://github.com/MI-1222/sokuto/pull/3), [#5](https://github.com/MI-1222/sokuto/pull/5))**:
-   初期の線形射影ヘッドでは、選択肢の提示順序によるバイアス(変動幅 41.9%)が残存していました。動的シャッフル学習に加え、位置埋め込みを持たない **Set Attention Block (SAB)** をヘッドに挿入することで、平均変動幅 0.65% へ抑制しました。
+   当初検証した英語向けの ModernBERT では、日本語の入力で確率が一様分布に縮退しました。形態素解析器が不要な `sbintuitions/modernbert-ja` へ移行しました。
+2. **位置バイアスへの対策 (PR [#3](https://github.com/MI-1222/sokuto/pull/3), [#5](https://github.com/MI-1222/sokuto/pull/5))**:
+   初期の線形射影ヘッドでは、選択肢の提示順序によって確率が大きく変わりました。動的シャッフル学習に加え、位置埋め込みを持たない **Set Attention Block (SAB)** をヘッドに挿入しました。
+   ただし、SAB があるのは配布モデルでは Tier 2 だけで、Tier 1 にはありません。Tier 2 でも順序の入れ替えで確率は変わります。診断用評価では、変動の平均が 0.73〜4.07%、最大が 36% 超でした ([ベンチマーク](../benchmarks/index.md))。
 
 ---
 
@@ -127,7 +148,7 @@ State の文脈埋め込み $h_{\text{state}}$ と、
 以下のような YAML ファイルを作成して `--config <設定ファイルパス>` で読み込ませることができます。
 
 ```yaml
-# 本番標準 Tier 2 (310M) 設定例
+# Tier 2 (310M) の設定例 (損失は、省略時の既定値のまま)
 model_name_or_path: 'sbintuitions/modernbert-ja-310m'
 max_sequence_length: 8192
 dataset_names:
@@ -135,9 +156,8 @@ dataset_names:
   - 'jglue_jnli'
   - 'jglue_jsts'
   - 'jglue_jcommonsenseqa'
-  - 'synthetic_all'
 negative_ratio: 0.15
-max_samples_per_dataset: 20000
+max_samples_per_dataset: 5000
 batch_size: 8
 gradient_accumulation_steps: 2
 learning_rate_backbone: 2.0e-5
@@ -150,8 +170,27 @@ mixed_precision: 'bf16'
 eval_metric: 'composite_metric'
 evaluate_position_bias: true
 seed: 42
-output_dir: 'train/runs/sft'
+output_dir: 'runs/sft'
 ```
+
+設定例と異なる既定値と、設定例で省略した主な既定値は、次のとおりです。
+
+| 項目                      | 既定値     |
+| :------------------------ | :--------- |
+| `batch_size`              | 16         |
+| `num_epochs`              | 5          |
+| `mixed_precision`         | `'no'`     |
+| `early_stopping_patience` | 3          |
+| `label_smoothing`         | 0.0 (無効) |
+| `focal_gamma`             | 0.0 (無効) |
+| `score_loss_type`         | `'rps'`    |
+| `noul_loss_type`          | `'bce'`    |
+| `contrastive_weight`      | 0.0 (無効) |
+
+> [!NOTE]
+> 合成データ (`synthetic_all` など) は、リポジトリに同梱していません。
+> `train/data/synthetic/output/synthetic_all.jsonl` が無い状態で指定すると、警告を出して 0 件として扱います。
+> 生成の仕組みは [データセット作成・変換ガイド](datasets.md) を参照してください。
 
 ### 5.2 コマンドライン実行
 
@@ -160,10 +199,10 @@ output_dir: 'train/runs/sft'
 ```bash
 cd train
 
-# Tier 2 (310M) 本番標準学習の実行
+# Tier 2 (310M) の学習の実行
 uv run python main.py \
   --model-name-or-path sbintuitions/modernbert-ja-310m \
-  --dataset-names jglue_marc_ja jglue_jnli jglue_jsts jglue_jcommonsenseqa synthetic_all \
+  --dataset-names jglue_marc_ja jglue_jnli jglue_jsts jglue_jcommonsenseqa \
   --batch-size 8 \
   --gradient-accumulation-steps 2 \
   --num-epochs 3 \

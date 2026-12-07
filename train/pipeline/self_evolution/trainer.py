@@ -1,9 +1,13 @@
-"""下位層 Freeze & DP-SGD 対応蒸留トレーナーモジュール。
+"""下位層 Freeze とノイズ付加勾配を備えた蒸留トレーナーモジュール。
 
 ModernBERT-ja の下位 8 層を固定 (Freeze) して汎用言語表現の破壊を防止し、
 上位層および決定ヘッドに対して Proper Scoring Rules 蒸留学習を実行する。
-Opacus 互換の差分プライバシー (DP-SGD) により、プライバシー予算 epsilon <= 3.0,
-delta = 1e-5 を厳格に保証して個人情報のパラメータ逆解析を数学的に遮断する。
+
+勾配はバッチ全体のノルムでクリッピングし、ガウスノイズを加えてから更新する。
+サンプル単位のクリッピングは行わず、プライバシー会計も近似式で求めた目安である。
+そのため、(epsilon, delta)-差分プライバシーの保証は与えない。
+目標 epsilon を超えても学習は止まらず、累積値は `TrainingHistory.final_epsilon` に記録される。
+品質ゲートは、この値が上限を超えると、新世代のモデルを不合格にする。
 """
 
 from __future__ import annotations
@@ -29,7 +33,10 @@ from pipeline.self_evolution.replay_buffer import (
 
 @dataclass
 class PrivacyBudgetTracker:
-    """Rényi 差分プライバシー (RDP) 会計およびプライバシー予算追跡クラス。
+    """プライバシー予算の累積値を、近似式で追跡するクラス。
+
+    RDP 会計やプライバシー増幅の厳密な計算は行わない。
+    求める値は目安であり、差分プライバシーの保証には使えない。
 
     Attributes:
         target_epsilon (float): 目標プライバシー予算 $\\epsilon$。
@@ -46,8 +53,9 @@ class PrivacyBudgetTracker:
     def step(self, noise_multiplier: float, sample_rate: float) -> float:
         """1 ステップ分のノイズとサンプリング率に基づいて累積 epsilon を更新する。
 
-        標準ガウスメカニズムの RDP 上界近似:
-        $$\\epsilon \\approx \\text{steps} \\times \\frac{\\text{sample\\_rate}^2}{2 \\sigma^2} + \\sqrt{2 \\ln(1/\\delta) \\dots}$$
+        ガウスメカニズムの近似式 (実装の `step_term` を $T$ とする):
+        $$T = \\text{steps} \\times \\frac{\\text{sample\\_rate}^2}{2 \\sigma^2}, \\quad
+        \\epsilon \\approx T + \\sqrt{2 \\ln(1/\\delta) \\, T}$$
 
         Args:
             noise_multiplier (float): ノイズ倍率 $\\sigma$。
@@ -87,7 +95,7 @@ class TrainingHistory:
 
 
 class SelfEvolutionDistillationTrainer:
-    """下位 8 層 Freeze および DP-SGD 対応の自己進化蒸留トレーナー。"""
+    """下位 8 層を Freeze し、ノイズ付加勾配で更新する自己進化蒸留トレーナー。"""
 
     def __init__(
         self,
@@ -103,7 +111,7 @@ class SelfEvolutionDistillationTrainer:
         Args:
             model (nn.Module): sokuto 決定モデル。
             distill_config (DistillationConfig | None): 蒸留ハイパーパラメータ設定。
-            dp_config (DifferentialPrivacyConfig | None): 差分プライバシー設定。
+            dp_config (DifferentialPrivacyConfig | None): 勾配のクリッピングとノイズ付加の設定。
             tokenizer (Any | None): 本番訓練用トークナイザー (JevTokenizer)。
             op_token_id (int | None): 特殊トークン [OP] のトークンID。
             device (torch.device | None): 実行デバイス。
@@ -167,7 +175,12 @@ class SelfEvolutionDistillationTrainer:
                 param.requires_grad = False
 
     def _apply_dp_sgd_step(self, batch_size: int, total_samples: int) -> None:
-        """DP-SGD のサンプル単位勾配クリッピングとノイズ付加を適用する。
+        """勾配のクリッピングとノイズ付加を適用して、最適化ステップを進める。
+
+        クリッピングはバッチ全体の勾配のグローバルノルム (`clip_grad_norm_`) にかけ、
+        サンプル単位では行わない。
+        ノイズの標準偏差は `noise_multiplier * max_grad_norm / batch_size` である。
+        無効のときは、クリッピングもノイズも無しで更新する。
 
         Args:
             batch_size (int): 現在のバッチサイズ。

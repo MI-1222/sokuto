@@ -182,7 +182,8 @@ fn test_8_4_3_fp16_and_int8_compression_fidelity() {
         int8_entry.compression_mode(),
         CacheCompressionMode::Int8Symmetric
     );
-    // `INT8` は約75%削減 (要素数 * 1バイト + トークン数 * 4バイト)。
+    // `INT8` は `FP32` 比で約 75% 減 (要素数 * 1 バイト + トークン数 * 4 バイト)。
+    // ここでは、`FP16` の占有量 (要素数 * 2 バイト) より小さいことだけを確かめる。
     assert!(int8_entry.byte_size < total_elements * 2);
 
     let int8_val = int8_entry.as_ort_value().expect("展開に失敗しました。");

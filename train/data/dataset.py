@@ -114,6 +114,8 @@ def jev_collate_fn(
 
     系列長はバッチ内の最大長 `max_seq_len`、候補数はバッチ内の最大数 `max_options` に
     揃えてパディングする。未定義候補位置の誤評価を防ぐため、`op_mask` も生成する。
+    `op_indices` のパディング位置は 0 で埋めるため、有効な位置 (先頭トークンの 0) と区別できない。
+    無効な候補は、必ず `op_mask` で除く。
 
     Args:
         batch (list[dict[str, Tensor]]): 単一サンプルのテンソル辞書リスト。

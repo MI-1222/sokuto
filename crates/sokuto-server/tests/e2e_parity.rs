@@ -1,6 +1,5 @@
 //! # Python-Rust E2E 数値・決定・契約パリティ結合テストスイート
 //!
-//! ロードマップ 3.4「E2E パリティテストおよび API 結合検証」に基づき、
 //! Python 参照パイプライン (`train/`) が算出したゴールデンフィクスチャ (`e2e_parity_fixtures.json`) と、
 //! Rust 本番 HTTP API サーバー (`POST /v1/systemone`) の推論結果をインプロセスで突き合わせ、
 //! 以下の全項目を機械的に検証する。
@@ -186,7 +185,7 @@ async fn test_e2e_parity_all_golden_cases() {
                 let diff = (actual_score - expected_score).abs();
                 assert!(
                     diff <= PARITY_ATOL,
-                    "ケース '{case_id}' ({q_id}): Score 値が許容誤差を超加しています (実測={}, 期待={}, 差分={diff})。",
+                    "ケース '{case_id}' ({q_id}): Score 値が許容誤差を超過しています (実測={}, 期待={}, 差分={diff})。",
                     actual_score,
                     expected_score
                 );
@@ -200,7 +199,7 @@ async fn test_e2e_parity_all_golden_cases() {
                 let diff = (actual_noul - expected_noul).abs();
                 assert!(
                     diff <= PARITY_ATOL,
-                    "ケース '{case_id}' ({q_id}): Noul 値が許容誤差を超加しています (実測={}, 期待={}, 差分={diff})。",
+                    "ケース '{case_id}' ({q_id}): Noul 値が許容誤差を超過しています (実測={}, 期待={}, 差分={diff})。",
                     actual_noul,
                     expected_noul
                 );
@@ -345,10 +344,10 @@ async fn test_e2e_scenario_ec_hardware_defect_details() {
     let dept_probs = dept.probabilities().unwrap();
     assert!(dept_probs["tech_support"] > 0.50);
 
-    // 緊急度判定: Score が 1.0〜5.0 の範囲内であること
+    // 緊急度判定: Score が 0 起点の段階の加重平均として、0.0〜4.0 (5 段階) の範囲内であること
     let urgency = actual.answers.get("urgency_score").unwrap();
     let score_val = urgency.as_score().unwrap();
-    assert!((1.0..=5.0).contains(&score_val));
+    assert!((0.0..=4.0).contains(&score_val));
 
     // ハードウェア初期不良判定: Noul 真実確率が [0.0, 1.0] に収まり、実効確信度が高水準であること
     let defect = actual.answers.get("is_hardware_defect").unwrap();

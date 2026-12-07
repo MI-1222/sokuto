@@ -17,7 +17,7 @@
 
 使い方:
     ```bash
-    sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
+    SOKUTO_ALLOW_CONTRACT_V1=1 sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
     uv run python -m eval.bench_adversarial --base-url http://127.0.0.1:18080
     ```
 """

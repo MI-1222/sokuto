@@ -24,7 +24,8 @@ class SyntheticNegativeInjector:
     """学習データセットに合成ネガティブサンプルを一定比率で混入するインジェクタ。
 
     Attributes:
-        negative_ratio (float): 全体に対する合成ネガティブサンプルの混入目標比率 (例: 0.15 = 15%)。
+        negative_ratio (float): Choice 型のサンプルと合成ネガティブの合計に対する、合成ネガティブの混入目標比率 (例: 0.15 = 15%)。
+            分母は Choice 型の件数に基づき、Score 型と Noul 型は含まない。
         in_domain_ratio (float): 合成ネガティブのうち In-Domain 欠落手法の割合 (残りが Cross-Domain)。
         seed (int): 決定論的合成のための乱数シード。
     """
@@ -38,7 +39,8 @@ class SyntheticNegativeInjector:
         """インジェクタを初期化する。
 
         Args:
-            negative_ratio (float): 全体に対するネガティブサンプルの混入比率 (0.0 以上 1.0 未満)。
+            negative_ratio (float): Choice 型のサンプルと合成ネガティブの合計に対する、
+                合成ネガティブの混入比率 (0.0 以上 1.0 未満)。
             in_domain_ratio (float): ネガティブ内での In-Domain 手法の割合 (0.0 〜 1.0)。
             seed (int): 乱数シード。
 
@@ -197,7 +199,7 @@ class SyntheticNegativeInjector:
             return list(samples)
 
         total_choice = len(choice_samples)
-        # 合成後データ全体に対する negative_ratio を達成する追加件数を算出
+        # 合成後の Choice 型の件数 (元の件数 + 追加分) に対する negative_ratio を達成する追加件数を算出する。
         num_negatives = int(
             total_choice * (self.negative_ratio / (1.0 - self.negative_ratio))
         )

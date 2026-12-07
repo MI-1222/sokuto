@@ -20,7 +20,7 @@ flowchart TD
 
   GHCR --> G1["docker run ghcr.io/mi-1222/sokuto"]
 
-  SOURCE --> S1["Rust 1.85+ (Edition 2024)"]
+  SOURCE --> S1["Rust 1.88+ (Edition 2024)"]
   SOURCE --> S2["cargo build --release -p sokuto-cli"]
 ```
 
@@ -28,16 +28,28 @@ flowchart TD
 
 ## 0. 動作環境・システム要件
 
-`sokuto` は純 Rust と ONNX Runtime で実装されており、Python ランタイムや GPU を必要とせず、一般的な CPU サーバーやローカル PC 上で極めて軽量に動作します。
+`sokuto` は純 Rust と ONNX Runtime で実装されており、Python ランタイムや GPU を必要とせず、一般的な CPU サーバーやローカル PC 上で動作します。
 
-| 項目                   | 最小要件(Tier 1: 130M)                               | 推奨要件(Tier 2: 310M)                               |
-| :--------------------- | :--------------------------------------------------- | :--------------------------------------------------- |
-| **CPU アーキテクチャ** | x86_64 または aarch64(Apple Silicon / ARM64)         | x86_64 または aarch64(Apple Silicon / ARM64)         |
-| **CPU コア数**         | 1 コア以上(2 スレッド割り当て推奨)                   | 2 コア以上(4 スレッド割り当て推奨)                   |
-| **メモリ(RAM)**        | 512 MB 以上(常駐 ~280 MB)                            | 1 GB 以上(常駐 ~538 MB)                              |
-| **ストレージ容量**     | 500 MB 以上の空き容量                                | 1 GB 以上の空き容量                                  |
-| **対応 OS**            | Linux(Ubuntu 22.04+, Debian 12+, RHEL 9+)、macOS 13+ | Linux(Ubuntu 22.04+, Debian 12+, RHEL 9+)、macOS 13+ |
-| **外部通信**           | 不要(完全オフライン・エアギャップ環境で動作可能)     | 不要(完全オフライン・エアギャップ環境で動作可能)     |
+| 項目                     | 最小要件(Tier 1: 130M)                                                                                           | 推奨要件(Tier 2: 310M)                                           |
+| :----------------------- | :--------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------- |
+| **CPU アーキテクチャ**   | x86_64 または aarch64(Apple Silicon / ARM64)                                                                     | x86_64 または aarch64(Apple Silicon / ARM64)                     |
+| **CPU コア数(目安)**     | 1 コア以上(2 スレッド割り当て)                                                                                   | 2 コア以上(4 スレッド割り当て)                                   |
+| **メモリ(実測の常駐)**   | ピークが約 1.5 GB (回によって約 1.1〜1.5 GB。macOS、プール 1、2,352 文字の State まで。ファイル容量は 278.4 MiB) | 実測の常駐は約 0.9〜1.6 GB(macOS)。長い State では約 2.9〜3.3 GB |
+| **ストレージ容量(目安)** | 500 MB 以上の空き容量                                                                                            | 1 GB 以上の空き容量                                              |
+| **OS**                   | 下の注記を参照                                                                                                   | 下の注記を参照                                                   |
+| **外部通信**             | 不要(完全オフライン・エアギャップ環境で動作可能)                                                                 | 不要(完全オフライン・エアギャップ環境で動作可能)                 |
+
+> [!NOTE]
+> CPU コア数とストレージ容量は目安であり、測っていません。ストレージ容量は、ファイル容量(Tier 1 は 291,956,556 B、Tier 2 は 563,632,511 B)から見積もった値です。
+> OS の版は検証していません。リリースのバイナリは、Ubuntu 24.04(x86_64 と aarch64 のクロスビルド)と macOS 26(arm64)のランナーでビルドしています。性能の測定は、macOS の Apple Silicon だけで行いました。これ以外の OS と版は未検証です。
+> Linux のバイナリは、glibc 2.39 の環境でビルドしています。これより古い glibc の環境で動くかは、確かめていません。
+
+> [!WARNING]
+> メモリの欄の「常駐」は、モデルのファイル容量(Tier 1 は 278.4 MiB、Tier 2 は 537.5 MiB)ではなく、推論中のプロセスのメモリ使用量です。
+> 表の値は macOS の Apple Silicon で測ったものです。Linux のコンテナでは、短い入力で Tier 1 が約 1.1 GiB、Tier 2 が約 2.0 GiB、3,200 文字の State に 8 問で約 3.1〜3.8 GiB と約 5.0〜5.1 GiB でした。
+> `docker-compose.yml` のメモリ上限は、Tier 2 が 6G、Tier 1(`sokuto-tier1`)が 4G です。3,200 文字の State に 8 問を 1 件ずつ送って耐えた値で、より長い入力ではサーバーが強制終了される場合があります。Tier 2 は、この要求を 2 件同時に送っただけでも強制終了されました([実測](../operations/optimization.md#32-linux-コンテナの実測と長い入力の限界))。
+> 公開している精度は Apple M4 Pro の macOS の値で、Linux のコンテナなどでは INT8 の計算結果が大きく違うことがあります([CPU の環境による INT8 の結果の差](../benchmarks/quantization-parity.md#4-cpu-の環境による-int8-の結果の差))。配備先で、自分のデータの判定を確かめてください。
+> 測定の条件は [ベンチマーク](../benchmarks/index.md) を参照してください。
 
 ### 配布モデルと互換フラグ
 
@@ -56,7 +68,8 @@ flowchart TD
 | `docker run`                                      | `-e SOKUTO_ALLOW_CONTRACT_V1=1`                                         |
 | リポジトリ・配布物の Compose                      | 定義済み(`environment` に `SOKUTO_ALLOW_CONTRACT_V1=1` を記載)          |
 
-引数 `--allow-contract-v1` は、公開中のリリースのバイナリには無く、指定すると未知の引数として起動に失敗します。
+v0.3.6 以前のリリースのバイナリは、旧構成のモデルをそのまま読み込みます。
+引数 `--allow-contract-v1` も無く、指定すると未知の引数として起動に失敗します。
 環境変数は、引数の無い版のバイナリでは無視されるため、どの版でも指定できます。
 
 互換フラグを指定すると、起動時に「互換フラグにより、契約 v1 (旧構成) のモデルを読み込みます。」という警告が出ます。
@@ -68,13 +81,16 @@ flowchart TD
 
 Docker や Rust ツールチェーンのインストール、本リポジトリの `git clone` を行わずに、最速でローカルや本番サーバー上でネイティブ起動したい場合に推奨します。
 
-### パターン A: リリース配布アーカイブの利用(推奨)
-
 [GitHub Releases](https://github.com/MI-1222/sokuto/releases) から各プラットフォーム向け(Linux x86_64 / Linux aarch64 / macOS Apple Silicon)の事前ビルド済みパッケージを取得します。
-パッケージには実行バイナリ `bin/sokuto`、ONNX Runtime 共有ライブラリ `lib/`、モデル取得スクリプト `download_models.sh` が同梱されています(内部の rpath が設定されているため追加設定不要で即座に動作します)。
+パッケージには実行バイナリ `bin/sokuto` とモデル取得スクリプト `download_models.sh` が同梱されています。
+バイナリは ONNX Runtime を静的にリンクしているため、共有ライブラリの設定は不要です(アーカイブの `lib/` にある ONNX Runtime の共有ライブラリは読み込みません)。
+
+> [!IMPORTANT]
+> `docs/` の手順と応答例は、v0.3.6 より後の版を対象にしています。下の `VERSION` は、プレリリースの `v0.4.0-beta.1` です。プレリリースは GitHub の「最新のリリース」にならないため、版を指定して取得してください。
+> v0.3.6 以前のリリースは、応答の形が異なります。応答の `model` と、各回答の `type`、`legend` が無く、`usage` のフィールドは `prompt_tokens`、`completion_tokens`、`total_tokens` です。
 
 ```bash
-VERSION="vX.Y.Z"
+VERSION="v0.4.0-beta.1"
 ARCH="aarch64-apple-darwin" # または x86_64-unknown-linux-gnu / aarch64-unknown-linux-gnu
 
 # 1. アーカイブの取得と展開 (git clone 不要)
@@ -126,19 +142,23 @@ SOKUTO_ALLOW_CONTRACT_V1=1 ./bin/sokuto serve --model-dir ./models/modernbert-31
    docker compose up -d sokuto-cpu
    ```
 
-4. **Tier 1 (130M-INT8: 超低遅延) への切り替え**:
-   エッジ環境や極小メモリ環境で動作させたい場合は、Tier 1 プロファイルを指定します。
+4. **Tier 1 (130M-INT8: 低遅延) への切り替え**:
+   大量のイベントの粗い振り分けや、低遅延の前段フィルタに使う場合は、Tier 1 プロファイルを指定します。正解率は Tier 2 より大きく低くなります(Banking77-ja の K=8、説明文ありで、Tier 1 は 58.3%、Tier 2 は 85.7%)。
    ```bash
    ./scripts/download_models.sh tier1
    docker compose --profile tier1 up -d sokuto-tier1
    # ポート 3001 で待機
    ```
+   メモリ上限は `4G` です。ファイル容量は Tier 2 の約半分ですが、長い入力でのメモリは半分にはなりません。3,200 文字の State に 8 問を付けた要求を 2 件同時に送っても耐えた値で、より長い入力では強制終了される場合があります([実測](../operations/optimization.md#32-linux-コンテナの実測と長い入力の限界))。
 
 ### 構成 B: All-in-One 自己完結イメージのローカルビルド
 
 モデルファイルをコンテナイメージ内に内包(Bake-in)し、外部ボリュームマウントなしで単独起動可能なコンテナを作成します(本リポジトリの clone が前提です)。
 
 ```bash
+# 内包するモデルを取得 (取得していないと、内包イメージのビルドに失敗する。構成 A で取得済みなら不要)
+./scripts/download_models.sh tier2
+
 # ベースとなる CPU 推論イメージをビルド (Rust のコンパイルが走ります)
 docker build -t sokuto:cpu -f docker/Dockerfile.cpu .
 
@@ -160,6 +180,9 @@ docker run -d --name sokuto-app \
 インターネットから完全隔離された本番環境へ持ち込むための配布アーカイブを自動生成できます(本リポジトリの clone が前提です)。
 
 ```bash
+# 同梱するモデルを取得 (取得していないと、パッケージの生成に失敗する。構成 A や B で取得済みなら不要)
+./scripts/download_models.sh tier2
+
 # 配布用アーカイブを生成(dist/sokuto-*-cpu-tier2.tar.gz が生成される)
 ./scripts/package_release.sh --tier tier2 --flavor cpu
 
@@ -176,6 +199,10 @@ cd sokuto-*-cpu-tier2
 
 リポジトリのソースコードを clone せず、Docker コンテナとして単体起動したい場合の手順です。
 
+> [!IMPORTANT]
+> v0.3.6 以前のイメージは、[方法 1 の注記](#1-方法-1-スタンドアロンバイナリによる導入推奨最も手軽dockerclone不要) のとおり、応答の形が異なります。
+> GHCR の `latest` はプレリリースでは更新されないため、下の例はタグ `0.4.0-beta.1` を指定しています。イメージのタグには、先頭の `v` が付きません。
+
 ```bash
 # 1. 作業ディレクトリの作成と移動
 mkdir -p sokuto && cd sokuto
@@ -191,7 +218,7 @@ docker run -d \
   -v ./models/modernbert-310m-int8:/models/default:ro \
   -e SOKUTO_MODEL_DIR=/models/default \
   -e SOKUTO_ALLOW_CONTRACT_V1=1 \
-  ghcr.io/mi-1222/sokuto:latest
+  ghcr.io/mi-1222/sokuto:0.4.0-beta.1
 ```
 
 ---
@@ -205,7 +232,7 @@ docker run -d \
 git clone https://github.com/MI-1222/sokuto.git
 cd sokuto
 
-# 2. リリースビルド (Rust 1.85+ / Edition 2024)
+# 2. リリースビルド (Rust 1.88+ / Edition 2024。let チェーンを使っているため)
 cargo build --release -p sokuto-cli
 
 # 3. モデル成果物の取得
@@ -217,26 +244,8 @@ cargo build --release -p sokuto-cli
 
 ### (任意) システム全体へのバイナリ配置
 
-ビルドしたバイナリ `sokuto` と ONNX Runtime 共有ライブラリをシステムのパスへ配置して運用する場合の手順です。
-
-#### Linux の場合
-
-```bash
-# バイナリの配置
-sudo cp target/release/sokuto /usr/local/bin/
-sudo chmod +x /usr/local/bin/sokuto
-
-# 共有ライブラリ (.so) の配置とキャッシュ更新
-sudo cp target/release/libonnxruntime*.so* /usr/local/lib/ 2>/dev/null || true
-sudo ldconfig
-
-# (非標準パスに配置した場合のみ)
-export LD_LIBRARY_PATH="/usr/local/lib:${LD_LIBRARY_PATH:-}"
-```
-
-#### macOS の場合
-
-macOS では ONNX Runtime および CoreML がバイナリ内に**静的リンク**されるため、バイナリ単体を配置するだけで動作します。
+ビルドしたバイナリ `sokuto` をシステムのパスへ配置して運用する場合の手順です(Linux と macOS で共通)。
+既定のビルドは ONNX Runtime を静的にリンクするため、配置するのはバイナリだけです。
 
 ```bash
 # バイナリの配置
@@ -244,7 +253,27 @@ sudo cp target/release/sokuto /usr/local/bin/
 sudo chmod +x /usr/local/bin/sokuto
 ```
 
-#### サーバーの直接起動
+### アクセラレータ(CoreML / CUDA / TensorRT)
+
+アクセラレータの Execution Provider は、対応する機能(feature)を付けてビルドした場合にだけ使えます。
+既定のビルドとリリースのアーカイブには含まれず、`--provider` を指定しても CPU で動作します。
+
+```bash
+# macOS で CoreML を使う場合
+cargo build --release -p sokuto-cli --features coreml
+
+# CUDA / TensorRT を使う場合
+cargo build --release -p sokuto-cli --features cuda
+cargo build --release -p sokuto-cli --features tensorrt
+```
+
+CUDA や TensorRT の feature を付けてビルドすると、`target/release` に Execution Provider の共有ライブラリ(`libonnxruntime_providers_*.so`)が置かれることがあります。このビルドのバイナリを別の場所へ配置する手順は、確かめていません。
+
+配布モデルの測定は、すべて CPU で行っています。アクセラレータでの遅延と精度は測っていません。
+
+### サーバーの直接起動
+
+次の例は、バイナリをパスの通った場所へ配置した場合の書き方です。配置していない場合は、`sokuto` を `./target/release/sokuto` に読み替えてください。
 
 ```bash
 sokuto serve \
@@ -257,18 +286,20 @@ sokuto serve \
   --inter-threads 1
 ```
 
-#### 主要な CLI 引数
+### 主要な CLI 引数
 
-| 引数              | デフォルト値     | 説明                                                            |
-| :---------------- | :--------------- | :-------------------------------------------------------------- |
-| `--host`          | `0.0.0.0`        | バインド先 IP アドレス                                          |
-| `--port`          | `3000`           | バインド先ポート番号                                            |
-| `--model-dir`     | `models/default` | `model.onnx`, `tokenizer.json` が格納されたパス                 |
-| `--pool-size`     | `2`              | セッションプール(並行ワーカー)数                                |
-| `--intra-threads` | コア数適応       | オペレータ内の並列スレッド数 (未指定時は物理コア数から自動算出) |
-| `--inter-threads` | `1`              | オペレータ間の並列スレッド数                                    |
-| `--provider`      | `auto`           | 実行プロバイダ (`cpu`, `cuda`, `tensorrt`, `coreml`, `auto`)    |
-| `--allow-contract-v1` | 無効         | 契約 v1 (旧構成) のモデルの読み込みを許可 (配布モデルでは必須)  |
+| 引数                  | 環境変数                   | デフォルト値     | 説明                                                                                                                                                                       |
+| :-------------------- | :------------------------- | :--------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--host`              | `SOKUTO_HOST`              | `0.0.0.0`        | バインド先 IP アドレス                                                                                                                                                     |
+| `--port`              | `SOKUTO_PORT`              | `3000`           | バインド先ポート番号                                                                                                                                                       |
+| `--model-dir`         | `SOKUTO_MODEL_DIR`         | `models/default` | `model.onnx`, `tokenizer.json` が格納されたパス                                                                                                                            |
+| `--pool-size`         | `SOKUTO_POOL_SIZE`         | `1`              | セッションプール(並行ワーカー)数。`docker-compose.yml` は環境変数で `2` を指定している                                                                                     |
+| `--intra-threads`     | `SOKUTO_INTRA_THREADS`     | 自動算出         | オペレータ内の並列スレッド数。未指定時は `max(1, min(8, 物理コア数 / プール数))`                                                                                           |
+| `--inter-threads`     | `SOKUTO_INTER_THREADS`     | `1`              | オペレータ間の並列スレッド数                                                                                                                                               |
+| `--provider`          | `SOKUTO_PROVIDER`          | 未指定           | 実行プロバイダ (`cpu`, `cuda`, `tensorrt`, `coreml`, `auto`)。未指定は `auto` と同じで、macOS では CoreML、それ以外では TensorRT、CUDA の順に試し、使えなければ CPU になる |
+| `--allow-contract-v1` | `SOKUTO_ALLOW_CONTRACT_V1` | 無効             | 契約 v1 (旧構成) のモデルの読み込みを許可 (配布モデルでは必須)                                                                                                             |
+
+CoreML、CUDA、TensorRT は、対応する feature を付けたビルドでのみ使えます。付けていない場合は、`--provider` に何を指定しても CPU で動作します。
 
 ---
 

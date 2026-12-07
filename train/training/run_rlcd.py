@@ -1,7 +1,8 @@
 """RLCD (Reinforcement Learning from Calibrated Decisions) 実行エントリーポイント。
 
 事前学習・SFT 済みの Jev 決定モデルを読み込み、厳密適格スコア複合報酬に基づく
-ポリシー最適化 (GRPO / Listwise DPO) を実行して確率較正度を最大化する。
+ポリシー最適化 (GRPO / Listwise DPO) を実行する。
+報酬は確率の較正を狙うが、較正が改善するかは、実行ごとに評価で確かめる必要がある。
 """
 
 import argparse
@@ -54,7 +55,7 @@ def parse_args() -> argparse.Namespace:
         "--output-dir",
         type=str,
         default="runs/rlcd/run_latest",
-        help="RLCD チェックポイント保存先ディレクトリ (train/ からの相対パス)。",
+        help="RLCD チェックポイント保存先ディレクトリ (実行したディレクトリからの相対パス。train/ での実行を想定)。",
     )
     parser.add_argument(
         "--optimization-mode",
@@ -85,7 +86,8 @@ def parse_args() -> argparse.Namespace:
         "--learning-rate",
         type=float,
         default=5e-5,
-        help="デシジョンヘッドの学習率。",
+        help="基本学習率。デシジョンヘッドに使う。"
+        "バックボーンを凍結しない場合 (--no-freeze-backbone) は、バックボーンに 0.1 倍、埋め込みに 0.5 倍を使う。",
     )
     parser.add_argument(
         "--num-generations",

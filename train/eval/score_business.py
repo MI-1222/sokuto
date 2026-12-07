@@ -34,7 +34,7 @@ State の 10 段階の位置 (`step`) は、四捨五入 (切り上げ) で M �
 
 使い方は次のとおり。
     ```bash
-    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
+    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8 --allow-contract-v1
     uv run python -m eval.score_business --base-url http://127.0.0.1:18080 --output-dir runs/eval/score_business
     uv run python -m eval.score_business --reversal --base-url http://127.0.0.1:18080 --output-dir runs/eval/score_reversal
     uv run python -m eval.score_business --element-style native --forms partial_null all_null json \

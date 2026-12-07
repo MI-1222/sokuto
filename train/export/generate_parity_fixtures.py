@@ -688,7 +688,7 @@ def build_default_scenarios() -> list[dict[str, Any]]:
             },
             "gating": None,
         },
-        # 6. 実務再現シナリオ A: EC・ハードウェアトラブル (Roadmap 4.2 シナリオ1)
+        # 6. 実務再現シナリオ A: EC・ハードウェアトラブル
         {
             "id": "scenario_ec_hardware_defect",
             "state": "先日届いたキーボードのBluetoothが途切れて全く接続できません。交換できますか？",
@@ -721,7 +721,7 @@ def build_default_scenarios() -> list[dict[str, Any]]:
             },
             "gating": None,
         },
-        # 7. 実務再現シナリオ B: 決済インシデント (Roadmap 4.2 シナリオ2)
+        # 7. 実務再現シナリオ B: 決済インシデント
         {
             "id": "scenario_payment_incident_e403",
             "state": "カード決済でエラーコード E-403 が発生しました。",
@@ -739,7 +739,7 @@ def build_default_scenarios() -> list[dict[str, Any]]:
             },
             "gating": None,
         },
-        # 8. 実務再現シナリオ C: 不正検知スクリーニング (Roadmap 4.2 シナリオ3)
+        # 8. 実務再現シナリオ C: 不正検知スクリーニング
         {
             "id": "scenario_fraud_detection_vip",
             "state": "高額VIP注文（過去利用実績10年以上、IPリスクスコア低、配送先一致）。",

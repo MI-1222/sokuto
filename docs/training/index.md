@@ -2,7 +2,17 @@
 
 `sokuto` の非自己回帰型判断エンジンを、
 自社ドメインの独自タスクやプライベートコーパスへ適合させるための
-学習・事後較正・ONNX エクスポート・動的 INT8 量子化パイプラインの完全再現手順を提供します。
+学習・事後較正・ONNX エクスポート・動的 INT8 量子化パイプラインの手順を示します。
+
+> [!NOTE]
+> この章は、**学習コードの現行の構成と既定値**を説明します。
+> Hugging Face Hub で配布している Tier 1 / Tier 2 の構成は、この構成とは異なります。
+> 配布モデルの構成は、次のとおりです。
+>
+> - Tier 2: SAB と Choice のヘッドを持つ。RLCD は通っていない
+> - Tier 1: SAB も型ごとのヘッドも持たない。RLCD は通っていない
+>
+> 配布モデルの実測値は [ベンチマーク (docs/benchmarks/index.md)](../benchmarks/index.md) にあります。
 
 ---
 
@@ -15,14 +25,14 @@
 flowchart TD
   subgraph Data ["1. データ構築 （train/data/)"]
     D1["JGLUE / 業務規約 / 独自JSONL"] --> DP["UnifiedDatasetBuilder<br/>（動的 Criteria シャッフル)"]
-    D2["LLM 合成データ （Evol-Instruct)"] --> DP
+    D2["LLM 合成データ （任意。データは同梱しない)"] --> DP
     DP --> DS["学習・検証・較正用データセット"]
   end
 
   subgraph Train ["2. モデル学習 （train/training/）"]
-    DS --> SFT["SFT （教師あり指示学習）<br/>3系統 Differential LR<br/>幾何学的複合損失 JevMultiTaskLoss"]
+    DS --> SFT["SFT （教師あり指示学習）<br/>3系統 Differential LR<br/>複合損失 JevMultiTaskLoss （既定は CE / RPS / BCE）"]
     SFT --> SFT_CKPT["SFT 最良チェックポイント"]
-    SFT_CKPT --> RLCD["RLCD （較正強化学習）<br/>厳密適格スコア報酬<br/>GRPO / Listwise DPO"]
+    SFT_CKPT --> RLCD["RLCD （較正強化学習 / 任意）<br/>厳密適格スコア報酬<br/>GRPO / Listwise DPO"]
     RLCD --> BEST_CKPT["最適化済みモデル重み"]
   end
 
@@ -33,13 +43,13 @@ flowchart TD
   end
 
   subgraph Export ["4. エクスポート ＆ 量子化 （train/export/）"]
-    BEST_CKPT --> ONNX_EXP["ONNX 動的軸エクスポート<br/>（TorchScript / Opset 17）"]
+    BEST_CKPT --> ONNX_EXP["ONNX 動的軸エクスポート<br/>（TorchScript 方式 / Opset 17）"]
     ONNX_EXP --> FP32_ONNX["FP32 ONNX モデル"]
-    FP32_ONNX --> QUANT["ハイブリッド動的 INT8 量子化<br/>（Head FP32 保護逆トラバース）"]
+    FP32_ONNX --> QUANT["ハイブリッド動的 INT8 量子化<br/>（決定ヘッド側のノードを FP32 のまま除外）"]
     QUANT --> INT8_ONNX["INT8 ONNX モデル"]
     CALIB_JSON --> BUNDLE["成果物バンドル統合"]
     INT8_ONNX --> BUNDLE
-    BUNDLE --> RUNTIME["Rust 本番推論ランタイム<br/>（models/default/ / models/modernbert-310m-int8/）"]
+    BUNDLE --> RUNTIME["Rust 本番推論ランタイム<br/>（例: models/quantized/ （Tier 1）、models/modernbert-310m-int8/ （Tier 2））"]
   end
 ```
 
@@ -57,13 +67,13 @@ train/
 ├── main.py                     # SFT 学習の統一エントリーポイント
 ├── data/                       # データローダー・変換器・合成パイプライン
 │   ├── converters/             # JGLUE / OSS コーパス変換器
-│   ├── synthetic/              # Evol-Instruct 合成データ生成パイプライン
+│   ├── synthetic/              # 合成データ生成パイプライン (生成済みのデータは同梱しない)
 │   ├── builders.py             # 統一データセットビルダー
 │   ├── formatter.py            # [OP] マーカー挿入・動的シャッフル
 │   └── schema.py               # データ型スキーマ定義 (Choice / Score / Noul)
 ├── models/                     # モデルアーキテクチャ定義
 │   ├── backbone.py             # ModernBERT 日本語バックボーンローダー
-│   └── decision_head.py        # SAB・CORAL・ASL 統合デシジョンヘッド
+│   └── decision_head.py        # 型の FiLM・SAB・スカラー MLP からなるデシジョンヘッド
 ├── training/                   # 学習ループ・最適化エンジン
 │   ├── config.py               # SFT ハイパーパラメータ設定
 │   ├── loss.py                 # 幾何学的複合損失エンジン (JevMultiTaskLoss)
@@ -77,13 +87,14 @@ train/
 │   ├── config.py               # 較正バケット定義・設定
 │   ├── optimizer.py            # Bounded Brent 法による温度最適化
 │   ├── evaluator.py            # ECE・Brier・信頼性ダイアグラム評価
-│   └── run_eval.py             # 較正評価・レポート生成 CLI
+│   ├── eval_exit_criteria.py   # 検証データでの合否判定の一括評価 CLI (calibration.json は出力しない)
+│   └── run_eval.py             # 保存済みのメトリクスから、図とレポートを生成する CLI
 └── export/                     # ONNX 出力・量子化
     ├── exporter.py             # ONNX 動的軸エクスポート
     ├── quantize.py             # Head FP32 保護ハイブリッド動的 INT8 量子化
-    ├── validator.py            # PyTorch ↔ ONNX パリティ検証
+    ├── validator.py            # PyTorch ↔ ONNX の形状の検証と、検証ゲート
     ├── bundle.py               # Rust 配布バンドルパッケージャ
-    └── run_export.py           # エクスポート・量子化一括実行 CLI
+    └── run_export.py           # FP32 の ONNX エクスポートとバンドル生成 CLI (量子化は export.quantize)
 ```
 
 ---
@@ -118,17 +129,19 @@ uv run pytest -v -m "not slow"
 ## 4. モデル Tier 構成と選択基準
 
 `sokuto` では、
-要求レイテンシとタスクの複雑性に応じて 2 つのモデル Tier を提供しています。
-本ドキュメントでは本番標準である **Tier 2 (310M)** を主軸に解説します。
+要求レイテンシと、候補数や説明文の有無に応じて 2 つのモデル Tier を提供しています。
+本ドキュメントでは配布の既定である **Tier 2 (310M)** を主軸に解説します。
 
-| 項目                   | Tier 2 (本番標準)                              | Tier 1 (超低遅延)                                        | 備考                                  |
-| :--------------------- | :--------------------------------------------- | :------------------------------------------------------- | :------------------------------------ |
-| **バックボーン**       | `sbintuitions/modernbert-ja-310m`              | `sbintuitions/modernbert-ja-130m`                        | 形態素解析器不要の BPE トークナイザー |
-| **パラメータ数**       | 約 310M                                        | 約 130M                                                  | デシジョンヘッド含む                  |
-| **INT8 モデル容量**    | **552.7 MB** (55.6% 削減)                      | **278.4 MB** (44.9% 削減)                                | (FP32 比)                             |
-| **CPU 推論遅延 (p50)** | **23.28 ms**                                   | **12.61 ms**                                             | Single Choice (K=3)                   |
-| **学習推奨 VRAM**      | 16 GB 以上 (Batch=8, GradAcc=2)                | 8 GB 以上 (Batch=16, GradAcc=1)                          | mixed_precision: `bf16`               |
-| **主な用途**           | 複雑な業務規約判断、長文トリアージ、高精度分類 | 高スループット API、超低遅延エッジ、軽量マイクロサービス |
+| 項目                          | Tier 2 (配布の既定)                                                 | Tier 1 (超低遅延)                                                                                                             | 備考                                                                                                                                                                                                    |
+| :---------------------------- | :------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **バックボーン**              | `sbintuitions/modernbert-ja-310m`                                   | `sbintuitions/modernbert-ja-130m`                                                                                             | 形態素解析器不要の BPE トークナイザー                                                                                                                                                                   |
+| **パラメータ数**              | 約 310M                                                             | 約 130M                                                                                                                       | デシジョンヘッド含む                                                                                                                                                                                    |
+| **INT8 モデルのファイル容量** | **537.5 MiB** (563,632,511 B、FP32 比 55.62% 減)                    | **278.4 MiB** (291,956,556 B、FP32 比 44.95% 減)                                                                              | ファイル容量であり、常駐メモリではない。Tier 2 の常駐メモリは約 0.9〜1.6GB、長い State では約 2.9〜3.3GB。Tier 1 はピークが約 1.5GB (回によって約 1.1〜1.5GB。macOS、プール 1、2,352 文字の State まで) |
+| **CPU 推論遅延 (p50)**        | **23.47 ms**                                                        | **12.88 ms**                                                                                                                  | 短い State、1 問、Choice (K=3)、トークナイズから決定の解決まで、Apple M4 Pro、反復 500 回、5 回の p50 の中央値。サーバー経由の実際の入力では、これより長い                                              |
+| **想定する用途**              | 説明文のある少数の候補への一次振り分け (人や System 2 の確認と併用) | 大量のイベントの粗い振り分け、低遅延の前段フィルタ (正解率は Tier 2 より大きく低い。誤りを許容できるか、確認が入る場合に限る) | 配布モデルの精度の差は、[ベンチマーク](../benchmarks/index.md) を参照                                                                                                                                   |
+
+学習時のバッチサイズ、勾配累積、混合精度は、利用するハードウェアに合わせて選びます。
+必要な VRAM の目安は、測っていません。
 
 > [!TIP]
 > **Tier の切り替え方法**
@@ -150,12 +163,12 @@ uv run pytest -v -m "not slow"
 学習・量子化ガイドは以下の 5 つのステップで構成されています。
 
 1. **[データセット作成ガイド (datasets.md)](datasets.md)**:
-   JGLUE 変換パイプライン、Evol-Instruct 合成データ生成、ネガティブサンプリング、動的シャッフル、および自社独自データの追加手順。
+   JGLUE 変換パイプライン、合成データ生成の仕組み (データは同梱しない)、ネガティブサンプリング、動的シャッフル、および自社独自データの追加手順。
 2. **[多重タスク SFT ガイド (sft.md)](sft.md)**:
-   3 系統 Differential LR、幾何学的複合損失エンジン(EMD / LS-CE / BCE / CORAL / RPS / ASL)の実装、および SFT 学習実行手順。
+   3 系統 Differential LR、複合損失エンジン(既定は CE / RPS / BCE。LS・Focal・EMD・ASL・InfoNCE は任意)、および SFT 学習実行手順。
 3. **[RLCD / Listwise DPO ガイド (rlcd.md)](rlcd.md)**:
    厳密適格スコアリング規則(Log / Spherical / Brier / RPS)に基づく確率較正強化学習と選好アライメント手順。
 4. **[事後温度較正ガイド (calibration.md)](calibration.md)**:
    候補数バケット別 Bounded Brent 法による温度最適化と `calibration.json` 生成、信頼性ダイアグラム評価。
 5. **[ONNX エクスポート ＆ INT8 量子化ガイド (quantization.md)](quantization.md)**:
-   動的軸 ONNX エクスポート、Head FP32 保護ハイブリッド動的 INT8 量子化、パリティ検証、および Rust 向けバンドル生成。
+   動的軸 ONNX エクスポート、エクスポートの検証ゲート、Head FP32 保護ハイブリッド動的 INT8 量子化、パリティ検証、および Rust 向けバンドル生成。

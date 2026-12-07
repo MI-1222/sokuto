@@ -2,8 +2,9 @@
 
 単一の Softmax 最大確率依存を排し、Top-Margin (僅差拮抗の排除)、
 正規化シャノンエントロピー (全体的不確実性の検知)、
-およびヘルムホルツ自由エネルギー (未知ドメイン・OOD の遮断) の
-3 指標を同時評価して高信頼判定と System 2 エスカレーションを統括する。
+正規化自由エネルギー (未知ドメイン・OOD の遮断) の 3 指標を同時評価し、
+高信頼判定と System 2 エスカレーションを統括する。
+自由エネルギーは計算せず、サーバーの応答の `gating.energy` (または引数の値) を使う。
 """
 
 from __future__ import annotations
@@ -94,12 +95,19 @@ def compute_free_energy(logits: list[float], temperature: float = 1.0) -> float:
         F(x; T) = -T \\ln \\sum_{k=1}^K \\exp(z_k / T)
         オーバーフロー防止のため、最大ロジット減算による安定化を適用する。
 
+    この値は、候補数 K の補正をしていない。
+    サーバーの `gating.energy` と OOD の閾値 (`GatingConfig.energy_threshold`、`DEFAULT_ENERGY_THRESHOLD`) は、
+    正規化自由エネルギー F(x; T) + T \\ln K の尺度である。
+    閾値と比べる場合は、T \\ln K を足し、温度もサーバーの値にそろえる。
+    サーバーの温度は、配布モデルの `calibration.json` の `energy_temperature` などで決まる。
+    `evaluate_gating` は、この関数を使わない。
+
     Args:
         logits (list[float]): 未正規化ロジット列。
-        temperature (float): 較正温度パラメータ (デフォルト: 1.0)。
+        temperature (float): 温度パラメータ (デフォルト: 1.0)。1e-4 未満は 1e-4 として扱う。
 
     Returns:
-        float: ヘルムホルツ自由エネルギー実数値。
+        float: 正規化していないヘルムホルツ自由エネルギー。ロジットが空なら 0.0、1 個なら符号を反転した値。
     """
     if not logits:
         return 0.0
@@ -187,7 +195,9 @@ def evaluate_gating(
 
     Args:
         probabilities (list[float] | dict[str, float] | None): 確率分布。
-        free_energy (float | None): ヘルムホルツ自由エネルギー値。
+        free_energy (float | None): 正規化自由エネルギー (サーバーの `gating.energy` と同じ尺度)。
+            指定しない場合は `server_gating` の `energy` を使う。
+            `compute_free_energy` の値は尺度が違うため、そのまま渡さない。
         question_type (str): 質問種別 ('choice', 'noul', 'score')。
         config (GatingConfig | None): 閾値設定。未指定時はデフォルト。
         labels (list[str] | None): 候補ラベル名列。

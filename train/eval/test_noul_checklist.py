@@ -614,8 +614,12 @@ def test_parse_checklist_normalizes_question_whitespace_and_marks() -> None:
         parse_checklist(raw)
 
 
-def test_bundled_checklist_regression_keeps_quickstart_churn_risk_question() -> None:
-    """回帰の件が、クイックスタートの解約リスクの質問と State を保ち、対照の State に解約の意思が無いことの確認。"""
+def test_bundled_checklist_regression_keeps_quickstart_churn_risk_state() -> None:
+    """回帰の件が、クイックスタートの解約リスクの State を保ち、対照の State に解約の意思が無いことの確認。
+
+    質問は、誤答を確認した当時の文面のまま残し、記録済みの結果と比べられるようにする。
+    クイックスタートの現行の指示文とは照合しない。
+    """
     group = {
         case.case_id: case
         for case in load_checklist()
@@ -627,7 +631,6 @@ def test_bundled_checklist_regression_keeps_quickstart_churn_risk_question() -> 
     assert quickstart.exists(), "quickstart.md が見つかりません。"
     text = quickstart.read_text(encoding="utf-8")
     assert target.state in text
-    assert target.question in text
     assert target.question == control.question
     target_sentences = target.state.split("。")
     control_sentences = control.state.split("。")

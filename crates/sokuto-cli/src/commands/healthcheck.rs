@@ -479,7 +479,7 @@ mod tests {
         let elapsed = start.elapsed();
 
         assert!(result.is_ok());
-        // 5秒のタイムアウトを待たずに即座 (500ms 未満) に脱出できたことを検証。
+        // 5秒のタイムアウトを待たずに即座 (400ms 未満) に脱出できたことを検証。
         assert!(elapsed < Duration::from_millis(400));
 
         let _ = server_handle.join();

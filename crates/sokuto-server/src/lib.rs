@@ -4,6 +4,8 @@
 //!
 //! ## 概要
 //! - `POST /v1/systemone` 推論エンドポイントの実装。
+//! - `POST /v1/systemone/state-batch` による、単一の State に対する複数の質問の一括推論。
+//! - `POST /v1/systemone/dag` による、DAG の実行。
 //! - `GET /v1/models` による、配信中のモデルの一覧の提供。
 //! - OpenAPI 3.1 仕様書のコンパイル時自動導出と Swagger UI (`GET /swagger-ui`) の統合。
 //! - 運用監視 (`GET /health`, `GET /ready`, `GET /metrics`)。

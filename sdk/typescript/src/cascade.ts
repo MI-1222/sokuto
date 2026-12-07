@@ -1,9 +1,10 @@
 /**
  * System 1 / System 2 カスケード統合統括クライアントモジュール。
  *
- * 超低遅延・高確信度のローカル非自己回帰判断エンジン (sokuto / System 1) と、
- * 推論連鎖に優れるフロンティア自己回帰 LLM (Claude, GPT 等 / System 2) を協調させ、
- * 定常トラフィックの 80% 以上をミリ秒で完結させつつ境界事例を高精度に救済する。
+ * ローカルの非自己回帰判断エンジン (sokuto / System 1) と、
+ * 自己回帰 LLM (Claude, GPT 等 / System 2) を組み合わせる。
+ * 確信度の高い判定は System 1 の結果で確定し、境界事例だけを System 2 へ委ねる。
+ * System 1 で完結する割合は、モデル、閾値、入力の分布によって変わり、測定していない。
  */
 
 import { CircuitBreaker } from "./circuit-breaker.js";
@@ -38,6 +39,13 @@ export class SokutoCascadeClient {
    * カスケードクライアントを初期化する。
    *
    * @param options 設定オプション。
+   * @param options.baseUrl sokuto サーバーの URL (既定 `http://localhost:3000`)。
+   * @param options.timeoutMs sokuto 呼び出しのタイムアウト (ミリ秒、既定 50)。
+   *   超えた呼び出しは失敗として数え、System 2 へフェイルオープンする。
+   *   既定の 50ms は、Tier 2 のサーバー経由の遅延と同じ程度で、超えうる。
+   *   遅延は、Choice 1 問 (K=8) で約 50〜58ms である (`docs/benchmarks/` の実測)。
+   *   質問が増えると遅延も延びるため、使うモデルと入力に合わせて指定する。
+   *   `sokutoClient` を渡した場合、`execute` と `executeBatch` は、そのクライアントのタイムアウトを使う。
    */
   constructor(options?: {
     baseUrl?: string;
@@ -47,7 +55,7 @@ export class SokutoCascadeClient {
     circuitBreaker?: CircuitBreaker;
     sokutoClient?: SokutoClient;
   }) {
-    this.baseUrl = (options?.baseUrl ?? "http://localhost:8080").replace(
+    this.baseUrl = (options?.baseUrl ?? "http://localhost:3000").replace(
       /\/+$/,
       "",
     );

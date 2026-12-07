@@ -1134,7 +1134,6 @@ def test_create_quantized_bundle_generation(
         verify=False,
     )
     assert result.bundle_dir == out_bundle_dir.resolve()
-    assert result.parity_passed is True
     assert result.audit_violations == []
     assert result.audit_passed is True
     assert result.rejected is False
@@ -1592,7 +1591,10 @@ def test_main_exits_normally_when_audit_passes(
 
     main(argv)
 
-    assert json.loads(capsys.readouterr().out)["audit_passed"] is True
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["audit_passed"] is True
+    assert printed["parity_passed"] is None
+    assert printed["top1_agreement_rate"] is None
 
 
 def test_main_exits_with_code_2_when_audit_fails(
@@ -1692,6 +1694,74 @@ def test_create_quantized_bundle_rejects_model_when_parity_fails(
     assert (out_dir / "model.onnx.rejected").is_file()
     metadata = json.loads((out_dir / "quantize_metadata.json").read_text("utf-8"))
     assert metadata["quantize_result"]["rejected"] is True
+
+
+def test_create_quantized_bundle_leaves_parity_unrecorded_when_verification_is_skipped(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """パリティ検証を省いた場合に、合否と一致率を測定値として記録しないことを検証する。
+
+    検証していないモデルが、合格したモデルとして記録されるのを防ぐため。
+    検証を省いただけでは、退避の対象にもならない。
+    """
+    model, tokenizer = lightweight_model_and_tokenizer
+    _randomize_film(model)
+    src_dir = tmp_path / "src"
+    _export_source_bundle(model, tokenizer, src_dir)
+    checkpoint_dir = _save_checkpoint(model.state_dict(), tmp_path / "ckpt")
+
+    def fail_if_called(**_: object) -> tuple[bool, float | None, float, float]:
+        raise AssertionError("検証を省いたのに、パリティ検証が呼ばれました。")
+
+    monkeypatch.setattr("export.quantize.verify_quantized_parity", fail_if_called)
+    out_dir = tmp_path / "out"
+
+    result = create_quantized_bundle(
+        source_model_dir=src_dir,
+        output_bundle_dir=out_dir,
+        checkpoint_dir=checkpoint_dir,
+        verify=False,
+    )
+
+    assert result.parity_passed is None
+    assert result.top1_agreement_rate is None
+    assert result.rejected is False
+    assert (out_dir / "model.onnx").is_file()
+    assert not (out_dir / "model.onnx.rejected").exists()
+    recorded = json.loads((out_dir / "quantize_metadata.json").read_text("utf-8"))[
+        "quantize_result"
+    ]
+    assert recorded["parity_passed"] is None
+    assert recorded["top1_agreement_rate"] is None
+    assert recorded["rejected"] is False
+
+
+def test_quantize_result_rejected_depends_only_on_audit_when_parity_is_unrecorded(
+    tmp_path: Path,
+) -> None:
+    """合否が未記録 (None) のときは、不合格と見なさず、監査の違反だけで退避を判定することを検証する。"""
+
+    def build(audit_violations: list[str]) -> QuantizeResult:
+        return QuantizeResult(
+            input_model_path=tmp_path / "in.onnx",
+            output_model_path=tmp_path / "out.onnx",
+            bundle_dir=tmp_path,
+            original_size_bytes=10,
+            quantized_size_bytes=5,
+            compression_ratio=0.5,
+            parity_passed=None,
+            top1_agreement_rate=None,
+            max_abs_error=0.0,
+            mean_abs_error=0.0,
+            excluded_nodes=[],
+            quantized_nodes=[],
+            audit_violations=audit_violations,
+        )
+
+    assert build([]).rejected is False
+    assert build(["int8: 違反"]).rejected is True
 
 
 def test_create_quantized_bundle_rejects_model_when_audit_raises(

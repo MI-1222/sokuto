@@ -11,7 +11,7 @@ from pathlib import Path
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(WORKSPACE_ROOT / "train"))
 
-from eval.verify_phase8_criteria import main
+from eval.verify_long_context_criteria import main
 
 if __name__ == "__main__":
     main()

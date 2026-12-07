@@ -28,7 +28,7 @@ Banking77-ja の受け皿の意図は、既定で発話と候補の両方から�
 
 使い方は次のとおり。
     ```bash
-    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8
+    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8 --allow-contract-v1
     uv run python -m eval.ood_near --base-url http://127.0.0.1:18080 --output-dir runs/eval/ood_near
     uv run python -m eval.ood_near --scenarios drop_gold --no-descriptions --base-url http://127.0.0.1:18080
     ```

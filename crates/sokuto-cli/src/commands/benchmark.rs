@@ -29,7 +29,7 @@ pub enum BenchmarkScenario {
     All,
     /// 単一質問推論シナリオ (Choice, Score, Noul)。
     Single,
-    /// バッチスケーリングシナリオ (Q=1, 2, 4, 8)。
+    /// バッチスケーリングシナリオ (Q=4, 8, 16)。
     Batch,
     /// 粗密2段階探索シナリオ (Coarse-to-Fine vs Flat)。
     Coarse,

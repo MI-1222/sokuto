@@ -36,7 +36,8 @@ sequenceDiagram
 
 - **Docker** および **Docker Compose**(Docker Desktop, OrbStack, または Linux Docker Engine)
 - **curl**
-- インターネット接続(初回モデル取得時のみ使用)
+- インターネット接続(リポジトリとモデルの取得、コンテナイメージのビルドで使用)
+  - 初回の `docker compose up` は、イメージをソースからビルドします。ベースイメージ、OS のパッケージ、Rust のツールチェーン、crate、ONNX Runtime などをダウンロードします
 
 ---
 

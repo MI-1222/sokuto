@@ -176,6 +176,10 @@ curl -X POST http://localhost:3000/v1/systemone \
 次のような構造化 JSON レスポンスが返却されます。
 値は一例で、配布の Tier 2 モデルに、基準時刻を `2026-12-08T00:00:00Z` に固定して送って取得したものです(macOS の Apple Silicon で、ソースからビルドしたサーバー)。モデル、版、実行環境によって変わります。また、既定ではサーバーが State の末尾に基準時刻を付けるため、同じリクエストでも、実行した時刻によって値が変わることがあります([基準時刻の設定](../api/guardrails.md#基準時刻の設定))。
 
+> [!WARNING]
+> 下の例の値は、macOS で直接実行して取得したものです。このページの手順のように Docker (Linux のコンテナ) で動かすと、値が大きく違うことがあります。
+> Apple Silicon の Docker では、同じリクエストの `churn_risk` の `noul` が約 0.59 (下の例は約 0.08)、`department` の `confidence` が約 0.58 (下の例は約 0.72) でした ([CPU の環境による INT8 の結果の差](../benchmarks/quantization-parity.md#4-cpu-の環境による-int8-の結果の差))。
+
 ```json
 {
   "model": "sokuto",

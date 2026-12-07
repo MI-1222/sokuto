@@ -178,7 +178,7 @@ The same 452 questions (E1-ja and E2) were sent back to back to the local `sokut
    - Inference serving does not use the Python or PyTorch runtime.
    - In the comparison above, however, it was not lighter than `laya-multilingual`, which runs on Python. Tier 2 used about 1.6 times the CPU time per item, with a similar peak memory (Tier 1 used less CPU time).
    - Using Rust and ONNX Runtime, it handles one Choice (K=3) question on a short input in about 13ms (Tier 1) or about 23ms (Tier 2) (p50) on CPU alone, with no GPU. Through the server with a realistic input, Tier 1 takes about 25–30ms and Tier 2 takes about 50–60ms.
-   - File sizes are 278.4 MiB (Tier 1) and 537.5 MiB (Tier 2). Tier 2's resident memory is about 0.9–1.6GB on macOS, and about 2.9–3.3GB with a long State. It may not run under a 1GB memory limit.
+   - File sizes are 278.4 MiB (Tier 1) and 537.5 MiB (Tier 2). Tier 2's resident memory is about 0.9–1.6GB on macOS, and about 2.9–3.3GB with a long State. In a Linux container it uses about 2.0 GiB even for short inputs ([Limitations by Environment and Input Length](#limitations-by-environment-and-input-length)).
 
 ---
 
@@ -245,6 +245,12 @@ Use the decisions as a first pass, in a flow where errors can be caught by human
 - **High confidence does not mean correct**: On Tier 2, questions whose top probability was in the top quarter had lower accuracy (about 71%) than those in the middle. A gating result of `auto_execute` still includes errors. Accuracy per route has not been measured
 
 The conditions for these numbers are in [Accuracy & Calibration](docs/benchmarks/accuracy-calibration.md).
+
+### Limitations by Environment and Input Length
+
+- **The published accuracy was measured on macOS on an Apple M4 Pro**: In a Linux (aarch64) container on the same machine, the INT8 computation gave different results. On Tier 2, the rank correlation of Score (Spearman on JSTS) fell from about 0.52 to about 0.14, and Choice accuracy without descriptions (K=8) fell from about 73% to about 69%. On Tier 1 the metrics changed less than on Tier 2, but about 14–15% of the decisions differed from macOS. We suspect the presence of a CPU feature (SME) is the cause, but this has not been confirmed. Physical Linux machines and x86_64 have not been measured, so check the decisions on your own data in the target environment ([INT8 differences across CPU environments](docs/benchmarks/quantization-parity.md#4-cpu-の環境による-int8-の結果の差), in Japanese)
+- **Long inputs can get the server killed for running out of memory**: Memory grows with the length of the State, the number of questions, and the number of concurrent requests. This happens well within what the server accepts (a State of up to 65,536 characters), and the requests being processed are lost. Sending two requests at once, each with three questions on an 8,000-character State, killed both tiers even with a 7 GiB limit. There is no setting to lower the input limits, so restrict the length, the number of questions, and the concurrency on the caller's side
+- **Allocate memory generously**: In a Linux container, short inputs use about 1.1 GiB on Tier 1 and about 2.0 GiB on Tier 2. Eight questions on a 3,200-character State used about 3.1–3.8 GiB and about 5.0–5.1 GiB. The bundled Compose files set the limit to 4G for Tier 1 and 6G for Tier 2. Tier 2 was still killed at 6G when two of those eight-question requests were sent at once ([measurements by stage](docs/operations/optimization.md#32-linux-コンテナの実測と長い入力の限界), in Japanese)
 
 ### Tendencies Seen on a Small Set of Hand-Made Problems
 

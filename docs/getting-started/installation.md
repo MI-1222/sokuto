@@ -46,8 +46,9 @@ flowchart TD
 
 > [!WARNING]
 > メモリの欄の「常駐」は、モデルのファイル容量(Tier 1 は 278.4 MiB、Tier 2 は 537.5 MiB)ではなく、推論中のプロセスのメモリ使用量です。
-> Tier 2 の実測値は macOS の Apple Silicon で測ったもので、Linux のコンテナでの値は測っていません。
-> `docker-compose.yml` のメモリ上限は、Tier 2 が 1G、Tier 1(`sokuto-tier1`)が 512M です。どちらも macOS の実測の値より小さい場合があるので、起動後に強制終了される場合は、上限を引き上げてください。
+> 表の値は macOS の Apple Silicon で測ったものです。Linux のコンテナでは、短い入力で Tier 1 が約 1.1 GiB、Tier 2 が約 2.0 GiB、3,200 文字の State に 8 問で約 3.1〜3.8 GiB と約 5.0〜5.1 GiB でした。
+> `docker-compose.yml` のメモリ上限は、Tier 2 が 6G、Tier 1(`sokuto-tier1`)が 4G です。3,200 文字の State に 8 問を 1 件ずつ送って耐えた値で、より長い入力ではサーバーが強制終了される場合があります。Tier 2 は、この要求を 2 件同時に送っただけでも強制終了されました([実測](../operations/optimization.md#32-linux-コンテナの実測と長い入力の限界))。
+> 公開している精度は Apple M4 Pro の macOS の値で、Linux のコンテナなどでは INT8 の計算結果が大きく違うことがあります([CPU の環境による INT8 の結果の差](../benchmarks/quantization-parity.md#4-cpu-の環境による-int8-の結果の差))。配備先で、自分のデータの判定を確かめてください。
 > 測定の条件は [ベンチマーク](../benchmarks/index.md) を参照してください。
 
 ### 配布モデルと互換フラグ
@@ -148,7 +149,7 @@ SOKUTO_ALLOW_CONTRACT_V1=1 ./bin/sokuto serve --model-dir ./models/modernbert-31
    docker compose --profile tier1 up -d sokuto-tier1
    # ポート 3001 で待機
    ```
-   **メモリ上限に注意してください。** ファイル容量は Tier 2 の約半分ですが、メモリの使用量は半分になりません。macOS の実測のピークは、プール 1 で約 1.5 GB、プール 2 で約 2.0 GB でした(各セッション 4 スレッド)。`sokuto-tier1`(プール 2、各 2 スレッド)の上限は `512M` なので、強制終了される恐れがあります。その場合は、`docker-compose.yml` の `limits.memory` を引き上げてください。Linux のコンテナでの値は測っていません。詳細は [Docker コンテナ運用ガイド](../operations/docker.md#31-構成概要-docker-composeyml) を参照してください。
+   メモリ上限は `4G` です。ファイル容量は Tier 2 の約半分ですが、長い入力でのメモリは半分にはなりません。3,200 文字の State に 8 問を付けた要求を 2 件同時に送っても耐えた値で、より長い入力では強制終了される場合があります([実測](../operations/optimization.md#32-linux-コンテナの実測と長い入力の限界))。
 
 ### 構成 B: All-in-One 自己完結イメージのローカルビルド
 

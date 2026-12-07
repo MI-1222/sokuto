@@ -156,6 +156,9 @@ SOKUTO_ALLOW_CONTRACT_V1=1 ./bin/sokuto serve --model-dir ./models/modernbert-31
 モデルファイルをコンテナイメージ内に内包(Bake-in)し、外部ボリュームマウントなしで単独起動可能なコンテナを作成します(本リポジトリの clone が前提です)。
 
 ```bash
+# 内包するモデルを取得 (取得していないと、内包イメージのビルドに失敗する。構成 A で取得済みなら不要)
+./scripts/download_models.sh tier2
+
 # ベースとなる CPU 推論イメージをビルド (Rust のコンパイルが走ります)
 docker build -t sokuto:cpu -f docker/Dockerfile.cpu .
 

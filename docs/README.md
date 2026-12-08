@@ -122,4 +122,4 @@ Tier 1 (130M-INT8) と Tier 2 (310M-INT8) のスペック対比、Banking77-ja �
 - [docker.md](operations/docker.md): マルチステージビルド(`Dockerfile.cpu`, `Dockerfile.dist`, `Dockerfile.allinone`)の使い分けと運用
 - [airgap.md](operations/airgap.md): `package_release.sh` によるオフライン配布パッケージ作成と、`test_airgap.sh` による外部遮断下の起動の確認手順
 - [optimization.md](operations/optimization.md): 物理コア自動検出、`SOKUTO_POOL_SIZE`、メモリのサイジング(Tier 2 の常駐は、macOS の実測で約 0.9〜1.6GB)
-- [cicd.md](operations/cicd.md): GitHub Actions のリリース(Linux x86_64/arm64 と macOS arm64 のバイナリ、GHCR の Multi-Arch イメージ)、Rustdoc の公開、エクスポート検証のワークフロー
+- [cicd.md](operations/cicd.md): GitHub Actions のリリース(Linux x86_64/arm64 と macOS arm64 のバイナリ、ブラウザ向けの WASM パッケージ、GHCR の Multi-Arch イメージ)、Rustdoc の公開、エクスポート検証、WASM のビルド確認のワークフロー

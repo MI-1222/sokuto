@@ -186,7 +186,7 @@ $T_{\text{energy}} = 0.15$ という低い温度を分母に置くことで、�
 単一のエネルギー閾値のみに頼ると、
 極端な OOD 入力に対する即時遮断と、境界領域における「迷い」の弁別の両立が難しくなる場合があります。
 
-そこで、sokuto コア([`crates/sokuto-core/src/gating.rs`](../../crates/sokuto-core/src/gating.rs) の `evaluate_ood_trigger`)およびランタイム([`crates/sokuto-runtime/src/engine/gating.rs`](../../crates/sokuto-runtime/src/engine/gating.rs))では、
+そこで、sokuto コア([`crates/sokuto-core/src/gating.rs`](../../crates/sokuto-core/src/gating.rs) の `evaluate_ood_trigger`)および前後処理([`crates/sokuto-pipeline/src/gating.rs`](../../crates/sokuto-pipeline/src/gating.rs))では、
 以下の **二段階防壁 (Two-Stage Circuit Breaker)** により OOD を確定判定します。
 判定の対象は Choice 型だけです。
 

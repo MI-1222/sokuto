@@ -19,7 +19,7 @@ use sokuto_core::error::CoreError;
 use sokuto_runtime::engine::{
     CacheCompressionMode, ExecutionProvider, InferenceEngine, SessionConfig,
 };
-use sokuto_runtime::error::RuntimeError;
+use sokuto_runtime::error::{PipelineError, RuntimeError};
 use sokuto_runtime::tokenizer::JevTokenizer;
 
 use crate::cors::{CORS_ALLOWED_ORIGINS_ENV, CorsConfig, CorsConfigError};
@@ -120,6 +120,12 @@ pub enum BootstrapError {
     /// HTTP サーバーの実行中に発生したエラー。
     #[error("HTTP サーバーの実行に失敗しました: {0}")]
     Server(String),
+}
+
+impl From<PipelineError> for BootstrapError {
+    fn from(err: PipelineError) -> Self {
+        Self::Runtime(err.into())
+    }
 }
 
 /// State 中間特徴量キャッシュの設定。
@@ -958,5 +964,19 @@ mod tests {
         assert!(validate_model_files(&dir).is_ok());
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 前後処理のエラーは `Runtime` に包み、説明文を変えない。
+    #[test]
+    fn test_from_pipeline_error_keeps_message() {
+        let error = BootstrapError::from(PipelineError::MissingSpecialToken { token: "[OP]" });
+        assert!(matches!(
+            error,
+            BootstrapError::Runtime(RuntimeError::Pipeline(_))
+        ));
+        assert_eq!(
+            error.to_string(),
+            "必須特殊トークン '[OP]' がトークナイザー内に存在しません。"
+        );
     }
 }

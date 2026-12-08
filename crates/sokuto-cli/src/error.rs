@@ -56,6 +56,12 @@ pub enum CliError {
     Json(#[from] serde_json::Error),
 }
 
+impl From<sokuto_runtime::error::PipelineError> for CliError {
+    fn from(err: sokuto_runtime::error::PipelineError) -> Self {
+        Self::Runtime(err.into())
+    }
+}
+
 impl From<crate::commands::model_dir::ModelDirError> for CliError {
     fn from(err: crate::commands::model_dir::ModelDirError) -> Self {
         Self::InvalidModelDir(err.to_string())
@@ -76,5 +82,25 @@ impl From<sokuto_server::bootstrap::BootstrapError> for CliError {
             BootstrapError::Io(err) => Self::Io(err),
             BootstrapError::Server(message) => Self::Server(message),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sokuto_runtime::error::{PipelineError, RuntimeError};
+
+    /// 前後処理のエラーは `Runtime` に包み、説明文を変えない。
+    #[test]
+    fn test_from_pipeline_error_keeps_message() {
+        let error = CliError::from(PipelineError::MissingSpecialToken { token: "[OP]" });
+        assert!(matches!(
+            error,
+            CliError::Runtime(RuntimeError::Pipeline(_))
+        ));
+        assert_eq!(
+            error.to_string(),
+            "必須特殊トークン '[OP]' がトークナイザー内に存在しません。"
+        );
     }
 }

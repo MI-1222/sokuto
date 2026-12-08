@@ -14,7 +14,7 @@ use sokuto_core::math::composite_confidence_iter;
 use sokuto_core::schema::{Answer, AnswerPayload, Question, QuestionType};
 
 use crate::engine::gating::apply_gating_to_answer_with_energy;
-use crate::error::{Result, RuntimeError};
+use crate::error::{PipelineError, Result, RuntimeError};
 use crate::tokenizer::JevTokenizer;
 
 /// デフォルトの自動発動閾値。候補数がこれを超える場合に 2 段階探索を発動する。
@@ -448,7 +448,7 @@ impl CoarseScorer for LexicalCoarseScorer<'_> {
             .tokenizer
             .inner()
             .encode(query, false)
-            .map_err(|e| RuntimeError::TokenizerEncodeError(e.to_string()))?;
+            .map_err(|e| PipelineError::TokenizerEncodeError(e.to_string()))?;
         let query_ids = query_encoding.get_ids();
 
         let mut query_counts = std::collections::HashMap::with_capacity(query_ids.len());
@@ -473,7 +473,7 @@ impl CoarseScorer for LexicalCoarseScorer<'_> {
                 .tokenizer
                 .inner()
                 .encode(candidate_text, false)
-                .map_err(|e| RuntimeError::TokenizerEncodeError(e.to_string()))?;
+                .map_err(|e| PipelineError::TokenizerEncodeError(e.to_string()))?;
             let cand_ids = cand_encoding.get_ids();
 
             if cand_ids.is_empty() {

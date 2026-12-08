@@ -2,17 +2,21 @@
 resolver = "2"
 members = [
     "crates/sokuto-core",
+    "crates/sokuto-pipeline",
     "crates/sokuto-runtime",
     "crates/sokuto-server",
     "crates/sokuto-cli",
+    "crates/sokuto-wasm",
 ]
 
 [workspace.package]
 version = "0.4.0-beta.1"
 edition = "2024"
+license = "MIT"
 
 [workspace.dependencies]
 sokuto-core = { path = "crates/sokuto-core" }
+sokuto-pipeline = { path = "crates/sokuto-pipeline" }
 sokuto-runtime = { path = "crates/sokuto-runtime" }
 sokuto-server = { path = "crates/sokuto-server" }
 sokuto-cli = { path = "crates/sokuto-cli" }
@@ -45,3 +49,5 @@ bytes = "1.9"
 moka = { version = "0.12", features = ["sync"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 half = { version = "2.4", features = ["num-traits"] }
+unicode-normalization = "0.1"
+wasm-bindgen = "0.2"

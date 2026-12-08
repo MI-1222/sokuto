@@ -31,12 +31,12 @@ use sokuto_core::contract::model_spec::{
 };
 use sokuto_core::gating::GatingConfig;
 use sokuto_core::schema::{Answer, Question};
+use sokuto_pipeline::padding::pad_sequences;
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::engine::config::{ExecutionProvider, SessionConfig};
 use crate::engine::gating::{evaluate_and_gate_answer, evaluate_and_gate_answer_with_buf};
-use crate::engine::padding::pad_sequences;
 use crate::engine::session::{
     acquire_pooled_session, build_session_pool, check_contract_version, ensure_logits_output,
     validate_op_indices, validate_question_types,
@@ -1934,14 +1934,14 @@ impl DualSessionEngine {
         let tokenized = tokenizer.encode_query(question)?;
         let logits = self.forward_query_raw(cached_state, &tokenized)?;
         let effective_state_text = cached_state.resolve_state_text(state_text);
-        evaluate_and_gate_answer(
+        Ok(evaluate_and_gate_answer(
             question,
             &logits,
             effective_state_text,
             None,
             None,
             calib_config,
-        )
+        )?)
     }
 }
 

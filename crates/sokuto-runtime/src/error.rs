@@ -4,54 +4,22 @@
 
 use thiserror::Error;
 
-/// ランタイム推論エンジンおよびトークナイザーで発生するエラー型。
+pub use sokuto_pipeline::error::PipelineError;
+
+/// ランタイム推論エンジンで発生するエラー型。
+///
+///
+/// 前後処理のエラー ([`PipelineError`]) は、`?` や `From` でこの型に変換できる。
+/// 同じ種別がこの型にもあるもの (`Core`、`InvalidQuestion`、`ModelContractViolation`) は同名の種別に移し、
+/// 残りは [`RuntimeError::Pipeline`] に包む。
 #[derive(Debug, Error)]
 pub enum RuntimeError {
-    /// トークナイザー定義ファイルの読み込み失敗。
-    #[error("トークナイザーファイルの読み込みに失敗しました: {0}。")]
-    TokenizerLoadError(String),
-
-    /// 必須特殊トークンが未定義。
-    #[error("必須特殊トークン '{token}' がトークナイザー内に存在しません。")]
-    MissingSpecialToken {
-        /// 未定義の特殊トークン文字列。
-        token: &'static str,
-    },
-
-    /// オプションマーカートークン \[OP\] が単一トークンとして分割されていない。
-    #[error(
-        "オプションマーカー [OP] の分割テストに失敗しました: 期待ID={expected}, 実際={actual:?}。"
-    )]
-    InvalidOptionMarkerEncoding {
-        /// 期待される単一トークンID。
-        expected: u32,
-        /// 実際にエンコードされたトークンID列。
-        actual: Vec<u32>,
-    },
-
-    /// トークナイズ処理時の内部エラー。
-    #[error("トークナイズ処理中にエラーが発生しました: {0}。")]
-    TokenizerEncodeError(String),
-
-    /// プロンプトの固定部が最大許容系列長を超過している。
-    #[error(
-        "プロンプト固定長 ({fixed_len}) が最大系列長 ({max_len}) を超過しており、State を収容できません。"
-    )]
-    PromptExceedsMaxLength {
-        /// 固定部分の合計トークン数。
-        fixed_len: usize,
-        /// 許容最大系列長。
-        max_len: usize,
-    },
-
-    /// 検出された \[OP\] マーカー数と質問候補数の不一致。
-    #[error("検出された [OP] マーカー数 ({detected}) が候補数 ({expected}) と一致しません。")]
-    OptionMarkerCountMismatch {
-        /// 検出されたマーカー数。
-        detected: usize,
-        /// 期待される候補数。
-        expected: usize,
-    },
+    /// 推論の前後処理にだけある種別 (トークナイザーの読み込みやプロンプトの組み立て) のエラー。
+    ///
+    /// 説明文は内側のエラーのものをそのまま使う。
+    /// `From<PipelineError>` は、この型にも同じ種別があるエラーをここに入れない。
+    #[error(transparent)]
+    Pipeline(PipelineError),
 
     /// 不正な質問スキーマまたは評価基準。
     #[error("質問仕様が不正です: {0}")]
@@ -101,6 +69,25 @@ pub enum RuntimeError {
     DagValidation(#[from] crate::dag::validator::DagValidationError),
 }
 
+impl From<PipelineError> for RuntimeError {
+    /// 同じ原因のエラーが、前後処理を通る経路と通らない経路で別の種別にならないように移し替える。
+    ///
+    /// 種別を足したときに移し先の判断が漏れないよう、全種別を列挙する。
+    fn from(err: PipelineError) -> Self {
+        match err {
+            PipelineError::Core(inner) => Self::Core(inner),
+            PipelineError::InvalidQuestion(message) => Self::InvalidQuestion(message),
+            PipelineError::ModelContractViolation(message) => Self::ModelContractViolation(message),
+            err @ (PipelineError::TokenizerLoadError(_)
+            | PipelineError::MissingSpecialToken { .. }
+            | PipelineError::InvalidOptionMarkerEncoding { .. }
+            | PipelineError::TokenizerEncodeError(_)
+            | PipelineError::PromptExceedsMaxLength { .. }
+            | PipelineError::OptionMarkerCountMismatch { .. }) => Self::Pipeline(err),
+        }
+    }
+}
+
 /// ランタイム処理の標準結果型。
 pub type Result<T> = std::result::Result<T, RuntimeError>;
 
@@ -124,6 +111,73 @@ mod tests {
             wrapped_dag.ends_with('。') && !wrapped_dag.ends_with("。。"),
             "DagValidationError を包んだ説明文の末尾が不正: {wrapped_dag}"
         );
+    }
+
+    /// `RuntimeError` にも同じ種別がある前後処理のエラーは、同名の種別に移す。
+    ///
+    /// 推論の経路が前後処理を通るかどうかで、同じ原因のエラーの種別が変わらないようにする。
+    #[test]
+    fn test_from_pipeline_error_maps_shared_variants_to_runtime_variants() {
+        let error = PipelineError::Core(CoreError::ContractV1NotAllowed);
+        let expected = error.to_string();
+        let converted = RuntimeError::from(error);
+        assert!(
+            matches!(
+                converted,
+                RuntimeError::Core(CoreError::ContractV1NotAllowed)
+            ),
+            "Core の移し替えに失敗: {converted:?}"
+        );
+        assert_eq!(converted.to_string(), expected);
+
+        let error = PipelineError::InvalidQuestion("候補が空です。".to_string());
+        let expected = error.to_string();
+        let converted = RuntimeError::from(error);
+        assert!(
+            matches!(&converted, RuntimeError::InvalidQuestion(message) if message == "候補が空です。"),
+            "InvalidQuestion の移し替えに失敗: {converted:?}"
+        );
+        assert_eq!(converted.to_string(), expected);
+
+        let error = PipelineError::ModelContractViolation("次元が不正です。".to_string());
+        let expected = error.to_string();
+        let converted = RuntimeError::from(error);
+        assert!(
+            matches!(&converted, RuntimeError::ModelContractViolation(message) if message == "次元が不正です。"),
+            "ModelContractViolation の移し替えに失敗: {converted:?}"
+        );
+        assert_eq!(converted.to_string(), expected);
+    }
+
+    /// 前後処理にだけある種別は `Pipeline` に包み、接頭辞や句点を足さない。
+    #[test]
+    fn test_from_pipeline_error_wraps_pipeline_only_variants() {
+        let cases = [
+            PipelineError::TokenizerLoadError("読み込み元が不正".to_string()),
+            PipelineError::MissingSpecialToken { token: "[OP]" },
+            PipelineError::InvalidOptionMarkerEncoding {
+                expected: 1,
+                actual: vec![2, 3],
+            },
+            PipelineError::TokenizerEncodeError("入力が不正".to_string()),
+            PipelineError::PromptExceedsMaxLength {
+                fixed_len: 10,
+                max_len: 8,
+            },
+            PipelineError::OptionMarkerCountMismatch {
+                detected: 1,
+                expected: 2,
+            },
+        ];
+        for error in cases {
+            let expected = error.to_string();
+            let converted = RuntimeError::from(error);
+            assert!(
+                matches!(converted, RuntimeError::Pipeline(_)),
+                "Pipeline への包み込みに失敗: {converted:?}"
+            );
+            assert_eq!(converted.to_string(), expected);
+        }
     }
 
     /// 呼び出し側が句点を付ける文字列型の説明文でも、句点が重複しないこと。

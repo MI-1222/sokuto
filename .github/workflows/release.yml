@@ -4,8 +4,9 @@
 # Git タグ (v*.*.*) のプッシュまたは手動実行を契機に,
 # 1. クロスプラットフォーム・ネイティブバイナリのビルド (Linux x86_64/arm64, macOS Apple Silicon)
 # 2. ONNX Runtime (libonnxruntime) 共有ライブラリの自動バンドル & rpath 設定
-# 3. Docker Buildx による Multi-Arch コンテナイメージ (linux/amd64, linux/arm64) の GHCR プッシュ
-# 4. GitHub Releases へのスタンドアロンアーカイブ・Compose・モデル取得スクリプト・SHA256SUMS 公開
+# 3. ブラウザ向けの WASM パッケージ (sokuto-wasm) のビルドと梱包
+# 4. Docker Buildx による Multi-Arch コンテナイメージ (linux/amd64, linux/arm64) の GHCR プッシュ
+# 5. GitHub Releases へのアーカイブ・モデル取得スクリプト・SHA256SUMS の公開
 # を全自動で実行する。
 # ==============================================================================
 
@@ -210,11 +211,100 @@ jobs:
           retention-days: 1
 
   # ----------------------------------------------------------------------------
-  # 2. Multi-Arch Docker イメージのビルド & GHCR プッシュ (Buildx)
+  # 2. ブラウザ向けの WASM パッケージのビルドと梱包
+  # ----------------------------------------------------------------------------
+  wasm-package:
+    name: Build WASM Package (wasm32)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # `wasm.yml` と同じ版にそろえる。版を上げるときは, 両方の版と SHA-256 を更新する。
+      WASM_PACK_VERSION: '0.14.0'
+      WASM_PACK_SHA256: '278a8d668085821f4d1a637bd864f1713f872b0ae3a118c77562a308c0abfe8d'
+      # `wasm.yml` と同じ版にそろえる。版を上げるときは, 両方の版と SHA-256 を更新する。
+      CARGO_ABOUT_VERSION: '0.9.3'
+      CARGO_ABOUT_SHA256: '3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4'
+    steps:
+      - name: ソースコードのチェックアウト
+        uses: actions/checkout@v4
+
+      - name: バージョン名の決定
+        id: vars
+        run: |
+          VERSION="${{ github.ref_name }}"
+          if [ -z "${VERSION}" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ github.event.inputs.tag_name }}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Rust ツールチェーンのセットアップ
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cargo ビルドキャッシュの復元
+        uses: Swatinem/rust-cache@v2
+
+      - name: wasm-pack のインストール
+        shell: bash
+        run: |
+          name="wasm-pack-v${WASM_PACK_VERSION}-x86_64-unknown-linux-musl"
+          curl -sSfL --retry 3 -o "${RUNNER_TEMP}/${name}.tar.gz" \
+            "https://github.com/wasm-bindgen/wasm-pack/releases/download/v${WASM_PACK_VERSION}/${name}.tar.gz"
+          echo "${WASM_PACK_SHA256}  ${RUNNER_TEMP}/${name}.tar.gz" | sha256sum --check
+          tar -xzf "${RUNNER_TEMP}/${name}.tar.gz" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/${name}" >> "${GITHUB_PATH}"
+
+      - name: cargo-about のインストール
+        shell: bash
+        run: |
+          name="cargo-about-${CARGO_ABOUT_VERSION}-x86_64-unknown-linux-musl"
+          curl -sSfL --retry 3 -o "${RUNNER_TEMP}/${name}.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/${CARGO_ABOUT_VERSION}/${name}.tar.gz"
+          echo "${CARGO_ABOUT_SHA256}  ${RUNNER_TEMP}/${name}.tar.gz" | sha256sum --check
+          tar -xzf "${RUNNER_TEMP}/${name}.tar.gz" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/${name}" >> "${GITHUB_PATH}"
+
+      # `wasm-pack` は `cargo build` の前に `Cargo.lock` を書き換えるため,
+      # ビルドの `--locked` では不整合を検出できない。先に確かめる。
+      - name: Cargo.lock の整合の確認
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
+      # `wasm-pack` が出力する `.gitignore` は中身が `*` で, 展開先を git で管理すると
+      # すべてのファイルが除外されるため, アーカイブに入れない。
+      - name: WASM パッケージのビルドと梱包
+        shell: bash
+        run: |
+          PKG_NAME="sokuto-wasm-${{ steps.vars.outputs.version }}"
+          wasm-pack build crates/sokuto-wasm --target web \
+            --out-dir "${GITHUB_WORKSPACE}/dist/${PKG_NAME}" -- --locked
+          scripts/generate_wasm_licenses.sh "dist/${PKG_NAME}/THIRD-PARTY-LICENSES.txt"
+          # `wasm-pack` は, クレートの `LICENSE` が無くても成功する。
+          for file in sokuto_wasm_bg.wasm sokuto_wasm.js sokuto_wasm.d.ts package.json \
+            LICENSE THIRD-PARTY-LICENSES.txt; do
+            if [ ! -s "dist/${PKG_NAME}/${file}" ]; then
+              echo "${file} が無いことが原因で失敗しました。" >&2
+              exit 1
+            fi
+          done
+          tar -C dist --exclude='.gitignore' -czf "${PKG_NAME}.tar.gz" "${PKG_NAME}"
+          tar -tzvf "${PKG_NAME}.tar.gz"
+
+      - name: WASM パッケージのアーティファクトのアップロード
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-package
+          path: sokuto-wasm-*.tar.gz
+          if-no-files-found: error
+          retention-days: 5
+
+  # ----------------------------------------------------------------------------
+  # 3. Multi-Arch Docker イメージのビルド & GHCR プッシュ (Buildx)
   # ----------------------------------------------------------------------------
   docker-multiarch-release:
     name: Build & Push Multi-Arch Docker Image
-    needs: [matrix-build]
+    # WASM のビルドに失敗した場合に, イメージだけが公開されないように待つ。
+    needs: [matrix-build, wasm-package]
     runs-on: ubuntu-latest
     steps:
       - name: ソースコードのチェックアウト
@@ -285,11 +375,11 @@ jobs:
           cache-to: type=gha,mode=max
 
   # ----------------------------------------------------------------------------
-  # 3. GitHub Releases への成果物集約と公開
+  # 4. GitHub Releases への成果物集約と公開
   # ----------------------------------------------------------------------------
   publish-release:
     name: Publish Release Artifacts
-    needs: [matrix-build, docker-multiarch-release]
+    needs: [matrix-build, wasm-package, docker-multiarch-release]
     runs-on: ubuntu-latest
     steps:
       - name: ソースコードのチェックアウト
@@ -310,6 +400,12 @@ jobs:
           path: release-artifacts
           pattern: binary-*
           merge-multiple: true
+
+      - name: WASM パッケージのダウンロード
+        uses: actions/download-artifact@v4
+        with:
+          name: wasm-package
+          path: release-artifacts
 
       - name: モデル取得スクリプトの追加
         run: |
@@ -338,6 +434,8 @@ jobs:
             展開後、同梱の \`./download_models.sh tier2\` でモデルを取得し、\`SOKUTO_ALLOW_CONTRACT_V1=1 ./bin/sokuto serve --model-dir ./models/modernbert-310m-int8 --port 3000\` で起動します (配布モデルは旧構成のため、互換フラグの環境変数が必要です)。
           - **Multi-Arch Docker イメージ (GHCR・Clone不要)**:
             \`docker run -d -p 3000:3000 -e SOKUTO_ALLOW_CONTRACT_V1=1 -v ./models/modernbert-310m-int8:/models/default:ro ${IMAGE}\`
+          - **ブラウザ向けの WASM パッケージ**:
+            \`sokuto-wasm-${VERSION}.tar.gz\` は、推論の前処理と後処理を行う WebAssembly と JavaScript です (\`wasm-pack build --target web\` の出力)。モデルと推論の実行環境は含みません。フォワードパスは呼び出し側で実行してください。サーバーの前処理ガードレールも含みません。依存クレートのライセンスは、同梱の \`THIRD-PARTY-LICENSES.txt\` にあります。
 
           ### 🤗 Hugging Face Hub モデル成果物
           推論実行に必要な最適化済み ONNX モデル・較正設定は Hugging Face Hub で管理されています:

@@ -10,13 +10,14 @@ Docker Buildx による Multi-Arch イメージ生成、および GitHub Release
 
 ### 1.1 ワークフロー一覧
 
-`.github/workflows/` には、次の 3 つのワークフローがあります。
+`.github/workflows/` には、次の 4 つのワークフローがあります。
 
 | ファイル           | 契機                                                                                                                         | 内容                                                                                                                                                                                                                                                |
 | :----------------- | :--------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `release.yml`      | Git タグ(`v*.*.*`)の push、手動実行                                                                                          | バイナリのビルド、GHCR への Multi-Arch イメージの公開、GitHub Releases への公開(本章以降で解説)                                                                                                                                                     |
 | `docs.yml`         | `main` への push と、`main` への Pull Request、手動実行                                                                      | `cargo doc --workspace --all-features --no-deps` を、警告をエラーとして(`RUSTDOCFLAGS=-D warnings`)実行し、Rustdoc をビルドする。`main` への push と手動実行では、GitHub Pages に公開する                                                           |
 | `export-gates.yml` | `main` への push と Pull Request(`train/`、`crates/`、`Cargo.toml`、`Cargo.lock`、`.cargo/`、このファイルの変更時)、手動実行 | 層を減らしたランダム初期化の小さなモデルを過学習させて、ONNX への書き出し、グラフの監査、データに依存しない振る舞い(置換同変性、パディングの不変性、型の切り替え)の確認、契約 v2 の結合テスト(Rust)を行う。配布モデルと Hugging Face Hub は使わない |
+| `wasm.yml`         | `main` への push と Pull Request(`crates/`、`Cargo.toml`、`Cargo.lock`、`.cargo/`、このファイルの変更時)、手動実行           | `sokuto-wasm` を `wasm-pack build --target web` で wasm32 向けにビルドし、WASM のサイズ(非圧縮と gzip)を実行の概要に残す。サイズは合否に使わない。テストと、JavaScript からの呼び出しは実行しない                                                   |
 
 `cargo test` でワークスペース全体のテストを実行するワークフローは、ありません。実モデルを使う検証は、手元で実行します。
 

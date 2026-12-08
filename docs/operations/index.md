@@ -153,4 +153,4 @@ USER jev
 - [Docker コンテナ運用ガイド](./docker.md): `Dockerfile.cpu`, `Dockerfile.dist`, `Dockerfile.allinone`, `Dockerfile.cuda` の使い分け、マルチステージビルド、Multi-Arch 配布イメージの運用
 - [エアギャップ完全閉域網運用ガイド](./airgap.md): `package_release.sh` による自己完結型配布パッケージの作成、SHA256 チェックサム検証、`test_airgap.sh` による外部遮断検証
 - [パフォーマンス最適化 & リソースチューニング](./optimization.md): 物理コア数自動検出 (`auto_intra_threads`)、セッションプール (`SOKUTO_POOL_SIZE`) の最適化、メモリの見積もり
-- [CI/CD パイプライン & リリース自動化](./cicd.md): GitHub Actions の `release.yml` によるクロスプラットフォームビルド (Linux x86_64/arm64、macOS arm64)、GHCR への Multi-Arch イメージの公開、GitHub Releases への自動リリースと、`docs.yml`(Rustdoc の公開)、`export-gates.yml`(エクスポートの検証)
+- [CI/CD パイプライン & リリース自動化](./cicd.md): GitHub Actions の `release.yml` によるクロスプラットフォームビルド (Linux x86_64/arm64、macOS arm64)、GHCR への Multi-Arch イメージの公開、GitHub Releases への自動リリースと、`docs.yml`(Rustdoc の公開)、`export-gates.yml`(エクスポートの検証)、`wasm.yml`(WASM のビルドの確認とサイズの記録)

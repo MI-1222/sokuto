@@ -1,0 +1,106 @@
+# ==============================================================================
+# ブラウザ向けの WASM パッケージの検証。
+#
+# `sokuto-wasm` (依存する `sokuto-core` と `sokuto-pipeline` を含む) を,
+# 配布する形 (`wasm-pack build --target web`) で wasm32 向けにビルドし,
+# WASM のサイズを実行の概要に残す。サイズは記録だけで, 合否に使わない。
+# ==============================================================================
+
+name: WASM Package
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - '.github/workflows/wasm.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - '.github/workflows/wasm.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wasm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-measure:
+    name: Build and Measure (wasm32)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # `wasm-opt` の版はサイズに影響する。`PATH` に `wasm-opt` があればそれが使われ,
+      # 無ければ `wasm-pack` の版で決まる版が取得される。
+      # `wasm-pack` の版を上げるときは, SHA-256 も公式リリースの値に更新する。
+      WASM_PACK_VERSION: '0.14.0'
+      WASM_PACK_SHA256: '278a8d668085821f4d1a637bd864f1713f872b0ae3a118c77562a308c0abfe8d'
+    steps:
+      - name: ソースコードのチェックアウト
+        uses: actions/checkout@v4
+
+      - name: Rust ツールチェーンのセットアップ
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cargo ビルドキャッシュの復元
+        uses: Swatinem/rust-cache@v2
+
+      - name: wasm-pack のインストール
+        shell: bash
+        run: |
+          name="wasm-pack-v${WASM_PACK_VERSION}-x86_64-unknown-linux-musl"
+          curl -sSfL --retry 3 -o "${RUNNER_TEMP}/${name}.tar.gz" \
+            "https://github.com/wasm-bindgen/wasm-pack/releases/download/v${WASM_PACK_VERSION}/${name}.tar.gz"
+          echo "${WASM_PACK_SHA256}  ${RUNNER_TEMP}/${name}.tar.gz" | sha256sum --check
+          tar -xzf "${RUNNER_TEMP}/${name}.tar.gz" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/${name}" >> "${GITHUB_PATH}"
+
+      # `wasm-pack` は `cargo build` の前に `Cargo.lock` を書き換えるため,
+      # ビルドの `--locked` では不整合を検出できない。先に確かめる。
+      - name: Cargo.lock の整合の確認
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
+      - name: WASM パッケージのビルド (wasm32)
+        run: |
+          wasm-pack build crates/sokuto-wasm --target web \
+            --out-dir "${RUNNER_TEMP}/sokuto-wasm-pkg" -- --locked
+
+      # 圧縮後の値は, 配信時の転送量の目安である。
+      - name: WASM のサイズの計測
+        shell: bash
+        run: |
+          wasm="${RUNNER_TEMP}/sokuto-wasm-pkg/sokuto_wasm_bg.wasm"
+          raw_bytes="$(wc -c < "${wasm}")"
+          gzip_bytes="$(gzip -9 -c "${wasm}" | wc -c)"
+          {
+            echo '### WASM のサイズ'
+            echo
+            echo '```text'
+            echo "sokuto_wasm_bg.wasm: $((raw_bytes)) バイト"
+            echo "gzip -9: $((gzip_bytes)) バイト"
+            rustc --version
+            wasm-pack --version
+            if command -v wasm-opt > /dev/null; then
+              wasm-opt --version
+            else
+              echo 'wasm-opt: wasm-pack が取得した版'
+            fi
+            echo '```'
+          } | tee -a "${GITHUB_STEP_SUMMARY}"

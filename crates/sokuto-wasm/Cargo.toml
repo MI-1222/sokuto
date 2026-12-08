@@ -2,6 +2,7 @@
 name = "sokuto-wasm"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [lib]
 # `cdylib` は `wasm-pack` のビルド用、`rlib` はネイティブのテスト用。

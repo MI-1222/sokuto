@@ -2,6 +2,7 @@
 name = "sokuto-pipeline"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 sokuto-core = { workspace = true }

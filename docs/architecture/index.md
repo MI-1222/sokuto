@@ -129,7 +129,8 @@ crates/
 ├── sokuto-pipeline/  # 推論の前後処理 (トークナイズ、系列長の補正、判定の算出と Gating)。ONNX Runtime に依存しない
 ├── sokuto-runtime/   # ONNX Runtime セッション管理、バッチ推論、DAG 実行
 ├── sokuto-server/    # Axum による HTTP API サーバー、入力ガードレール
-└── sokuto-cli/       # `sokuto` コマンド (serve、benchmark、quantize、healthcheck、export-openapi)
+├── sokuto-cli/       # `sokuto` コマンド (serve、benchmark、quantize、healthcheck、export-openapi)
+└── sokuto-wasm/      # ブラウザ向けの前後処理の API (wasm-bindgen)。フォワードパスは含まず、入力ガードレールは持たない
 ```
 
 ### 4.1 推論パイプラインのデータフロー

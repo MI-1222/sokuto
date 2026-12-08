@@ -6,6 +6,7 @@ members = [
     "crates/sokuto-runtime",
     "crates/sokuto-server",
     "crates/sokuto-cli",
+    "crates/sokuto-wasm",
 ]
 
 [workspace.package]
@@ -48,3 +49,4 @@ moka = { version = "0.12", features = ["sync"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 half = { version = "2.4", features = ["num-traits"] }
 unicode-normalization = "0.1"
+wasm-bindgen = "0.2"

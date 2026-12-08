@@ -2254,6 +2254,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "sokuto-wasm"
+version = "0.4.0-beta.1"
+dependencies = [
+ "indexmap",
+ "serde",
+ "serde_json",
+ "sokuto-core",
+ "sokuto-pipeline",
+ "sokuto-runtime",
+ "sokuto-server",
+ "thiserror 2.0.20",
+ "tokio",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "spm_precompiled"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

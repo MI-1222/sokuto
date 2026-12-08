@@ -7,8 +7,7 @@
 //! ## Notes
 //!
 //! `wasm32-unknown-unknown` にはファイルシステムが無いため、`from_file` 系の関数は使えない。
-//! `tokenizer.json` の内容から `tokenizers::Tokenizer` を作り、
-//! [`JevTokenizer::from_tokenizer_with_max_length`] に渡す。
+//! `tokenizer.json` の内容を [`JevTokenizer::from_json_str`] に渡す。
 
 pub mod batch;
 pub mod prompt;
@@ -85,6 +84,20 @@ impl JevTokenizer {
         })?;
 
         Self::from_tokenizer_with_max_length(inner, max_sequence_length)
+    }
+
+    /// `tokenizer.json` の内容からインスタンスを初期化する。
+    ///
+    /// ファイルシステムが無い環境向け。最大系列長は [`Self::from_file`] と同じ `MAX_SEQUENCE_LENGTH` とする。
+    ///
+    /// # エラー
+    /// 定義の解析失敗、`[OP]` トークン不在、または `[OP]` トークン分割テストに失敗した場合にエラーを返す。
+    pub fn from_json_str(json: &str) -> Result<Self> {
+        let inner = json
+            .parse::<tokenizers::Tokenizer>()
+            .map_err(|e| PipelineError::TokenizerLoadError(e.to_string()))?;
+
+        Self::from_tokenizer_with_max_length(inner, MAX_SEQUENCE_LENGTH)
     }
 
     /// 既存の `tokenizers::Tokenizer` インスタンスから初期化する。

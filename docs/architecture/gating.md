@@ -107,7 +107,7 @@ flowchart TD
 
 ### 3.1 Energy-based OOD（分布外・未定義カテゴリ）検査
 
-Choice 型の質問では、確率分布の計算とは別に、決定ロジット $z \in \mathbb{R}^K$ と専用温度パラメータ $T$ を用いて正規化ヘルムホルツ自由エネルギー $E_{\text{norm}}(x)$ を算出します([`crates/sokuto-runtime/src/engine/gating.rs`](../../crates/sokuto-runtime/src/engine/gating.rs))。
+Choice 型の質問では、確率分布の計算とは別に、決定ロジット $z \in \mathbb{R}^K$ と専用温度パラメータ $T$ を用いて正規化ヘルムホルツ自由エネルギー $E_{\text{norm}}(x)$ を算出します([`crates/sokuto-pipeline/src/gating.rs`](../../crates/sokuto-pipeline/src/gating.rs))。
 
 $$E_{\text{norm}}(x) = - T \ln \sum_{i=1}^K \exp(z_i / T) + T \ln K$$
 
@@ -154,7 +154,7 @@ Choice では $S_{\text{confidence}} \le M(p)$ なので、$S_{\text{confidence}
 
 判定が `AutoExecute` 以外(`ConfirmOrEscalate` または `Fallback`)になった場合、
 Rust ランタイムは外部の Python スクリプト等を呼び出すことなく、
-インプロセスで直ちに **「なぜ迷ったのか、どの候補間で競合しているのか」** を構造化した Chain-of-Thought(CoT)プロンプトを自動構築します([`crates/sokuto-runtime/src/engine/escalation.rs`](../../crates/sokuto-runtime/src/engine/escalation.rs))。
+インプロセスで直ちに **「なぜ迷ったのか、どの候補間で競合しているのか」** を構造化した Chain-of-Thought(CoT)プロンプトを自動構築します([`crates/sokuto-pipeline/src/escalation.rs`](../../crates/sokuto-pipeline/src/escalation.rs))。
 
 ### 4.2 生成プロンプトの構成
 

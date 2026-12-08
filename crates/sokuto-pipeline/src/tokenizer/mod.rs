@@ -3,6 +3,12 @@
 //! Hugging Face `tokenizers` クレートをラップし、`tokenizer.json` のロード、
 //! 特殊トークンおよび `[OP]` マーカーの検証、State 優先トランケーション (State-Priority Truncation)、
 //! ならびに ONNX Runtime 入力用テンソルバッファの高速生成を行う。
+//!
+//! ## Notes
+//!
+//! `wasm32-unknown-unknown` にはファイルシステムが無いため、`from_file` 系の関数は使えない。
+//! `tokenizer.json` の内容から `tokenizers::Tokenizer` を作り、
+//! [`JevTokenizer::from_tokenizer_with_max_length`] に渡す。
 
 pub mod batch;
 pub mod prompt;
@@ -14,7 +20,7 @@ use std::path::Path;
 use sokuto_core::contract::model_spec::{MAX_SEQUENCE_LENGTH, TOKEN_OPTION_MARKER};
 use sokuto_core::schema::{Question, QuestionType};
 
-use crate::error::{Result, RuntimeError};
+use crate::error::{PipelineError, Result};
 use prompt::format_prompt;
 
 /// 単一の質問に対するトークナイズ結果構造体。
@@ -72,7 +78,7 @@ impl JevTokenizer {
     ) -> Result<Self> {
         let path_ref = path.as_ref();
         let inner = tokenizers::Tokenizer::from_file(path_ref).map_err(|e| {
-            RuntimeError::TokenizerLoadError(format!(
+            PipelineError::TokenizerLoadError(format!(
                 "ファイル '{}' のロードに失敗しました: {e}",
                 path_ref.display()
             ))
@@ -90,17 +96,17 @@ impl JevTokenizer {
         let op_token_id =
             inner
                 .token_to_id(TOKEN_OPTION_MARKER)
-                .ok_or(RuntimeError::MissingSpecialToken {
+                .ok_or(PipelineError::MissingSpecialToken {
                     token: TOKEN_OPTION_MARKER,
                 })?;
 
         // [OP] トークンが単一トークンとしてエンコードされるかの分割テスト検証
         let op_encoding = inner
             .encode(TOKEN_OPTION_MARKER, false)
-            .map_err(|e| RuntimeError::TokenizerEncodeError(e.to_string()))?;
+            .map_err(|e| PipelineError::TokenizerEncodeError(e.to_string()))?;
         let op_ids = op_encoding.get_ids();
         if op_ids != [op_token_id] {
-            return Err(RuntimeError::InvalidOptionMarkerEncoding {
+            return Err(PipelineError::InvalidOptionMarkerEncoding {
                 expected: op_token_id,
                 actual: op_ids.to_vec(),
             });
@@ -134,7 +140,7 @@ impl JevTokenizer {
         // 固定 Prefix ("State: ") のトークン列を事前エンコード・キャッシュ
         let state_prefix_encoding = inner
             .encode(prompt::PREFIX_STATE, false)
-            .map_err(|e| RuntimeError::TokenizerEncodeError(e.to_string()))?;
+            .map_err(|e| PipelineError::TokenizerEncodeError(e.to_string()))?;
         let state_prefix_tokens = state_prefix_encoding.get_ids().to_vec();
 
         Ok(Self {
@@ -184,8 +190,13 @@ impl JevTokenizer {
     }
 
     /// トークナイズを呼び出さないユニットテスト用のダミートークナイザーを生成する。
-    #[cfg(test)]
-    pub(crate) fn empty_for_test() -> Self {
+    ///
+    /// 依存するクレートのテストでは、`test-hooks` フィーチャーを有効にして使う。
+    ///
+    /// # Panics
+    /// 固定の語彙から WordLevel モデルを構築できない場合。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn empty_for_test() -> Self {
         let vocab = [("[UNK]".to_string(), 0u32)].into_iter().collect();
         let word_level = tokenizers::models::wordlevel::WordLevel::builder()
             .vocab(vocab)
@@ -208,7 +219,7 @@ impl JevTokenizer {
         let encoding = self
             .inner
             .encode(text, false)
-            .map_err(|e| RuntimeError::TokenizerEncodeError(e.to_string()))?;
+            .map_err(|e| PipelineError::TokenizerEncodeError(e.to_string()))?;
         Ok(encoding.get_ids().to_vec())
     }
 
@@ -284,7 +295,7 @@ impl JevTokenizer {
             + self.trailing_special_tokens.len();
 
         if fixed_len >= max_length {
-            return Err(RuntimeError::PromptExceedsMaxLength {
+            return Err(PipelineError::PromptExceedsMaxLength {
                 fixed_len,
                 max_len: max_length,
             });
@@ -332,7 +343,7 @@ impl JevTokenizer {
 
         // 候補数との完全一致検証
         if op_indices.len() != formatted.option_keys.len() {
-            return Err(RuntimeError::OptionMarkerCountMismatch {
+            return Err(PipelineError::OptionMarkerCountMismatch {
                 detected: op_indices.len(),
                 expected: formatted.option_keys.len(),
             });
@@ -374,7 +385,7 @@ impl JevTokenizer {
         query_tokens.extend_from_slice(&self.trailing_special_tokens);
 
         if query_tokens.len() > max_length {
-            return Err(RuntimeError::PromptExceedsMaxLength {
+            return Err(PipelineError::PromptExceedsMaxLength {
                 fixed_len: query_tokens.len(),
                 max_len: max_length,
             });
@@ -393,7 +404,7 @@ impl JevTokenizer {
         }
 
         if op_indices.len() != formatted.option_keys.len() {
-            return Err(RuntimeError::OptionMarkerCountMismatch {
+            return Err(PipelineError::OptionMarkerCountMismatch {
                 detected: op_indices.len(),
                 expected: formatted.option_keys.len(),
             });
@@ -443,7 +454,7 @@ impl JevTokenizer {
             + self.trailing_special_tokens.len();
 
         if fixed_len >= max_length {
-            return Err(RuntimeError::PromptExceedsMaxLength {
+            return Err(PipelineError::PromptExceedsMaxLength {
                 fixed_len,
                 max_len: max_length,
             });
@@ -632,7 +643,7 @@ mod tests {
         let res = tokenizer.encode_question_with_max_len("短い状態", &question, 10);
         assert!(matches!(
             res,
-            Err(RuntimeError::PromptExceedsMaxLength { .. })
+            Err(PipelineError::PromptExceedsMaxLength { .. })
         ));
     }
 
@@ -722,7 +733,7 @@ mod tests {
         let res = tokenizer.encode_state_tensor_with_max_len("任意のテキスト", 2);
         assert!(matches!(
             res,
-            Err(RuntimeError::PromptExceedsMaxLength { .. })
+            Err(PipelineError::PromptExceedsMaxLength { .. })
         ));
     }
 

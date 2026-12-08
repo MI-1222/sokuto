@@ -32,8 +32,8 @@ pub fn resolve_gating_config(
     }
 }
 
-use crate::engine::escalation::build_rich_escalation_prompt;
-use crate::error::{Result, RuntimeError};
+use crate::error::{PipelineError, Result};
+use crate::escalation::build_rich_escalation_prompt;
 use sokuto_core::decision::evaluate_question_with_buf;
 use sokuto_core::gating::evaluate_answer_gating_opts;
 use sokuto_core::math::free_energy;
@@ -240,7 +240,7 @@ pub fn evaluate_and_gate_answer_with_buf(
 ) -> Result<Answer> {
     let mut answer =
         evaluate_question_with_buf(question, logits, calib_config, probs_buf, question_id)
-            .map_err(RuntimeError::Core)?;
+            .map_err(PipelineError::Core)?;
     apply_gating_to_answer_with_logits(
         &mut answer,
         Some(logits),

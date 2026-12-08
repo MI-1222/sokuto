@@ -2,7 +2,7 @@
 //!
 //! ## Overview
 //!
-//! モデルに渡す系列長を [`SEQUENCE_LENGTH_MULTIPLE`] の倍数にそろえる。
+//! モデルに渡す系列長を 4 の倍数にそろえる。
 //! 動的 INT8 量子化のモデルは、系列長を割った余りの行に本物のトークンが入るかどうかでロジットが変わる。
 //! そろえない場合、同じ質問でも、単独の推論と長さの違う質問を束ねた推論とで値がずれる。
 //! 倍数の 4 は Apple M4 Pro の CPU の実測にもとづく値で、この CPU では、そろえた後の差が 0 になる。
@@ -22,42 +22,56 @@
 use std::borrow::Cow;
 
 /// モデルに渡す系列長の単位。系列長はこの倍数に切り上げる。
-pub(crate) const SEQUENCE_LENGTH_MULTIPLE: usize = 4;
+const SEQUENCE_LENGTH_MULTIPLE: usize = 4;
 
 /// 系列長をそろえるために足すトークンの ID (ModernBERT-ja の `<pad>`)。
 ///
 /// 足した位置は `attention_mask` を 0 にするため、判定には使われない。
-pub(crate) const PADDING_TOKEN_ID: i64 = 3;
+const PADDING_TOKEN_ID: i64 = 3;
 
 /// 系列長をそろえた後の入力。
 #[derive(Debug)]
-pub(crate) struct PaddedSequences<'a> {
+pub struct PaddedSequences<'a> {
     /// 平坦化したトークン ID 列 (`[batch_size * sequence_length]`)。
-    pub(crate) input_ids: Cow<'a, [i64]>,
+    pub input_ids: Cow<'a, [i64]>,
     /// 平坦化したアテンションマスク列 (`[batch_size * sequence_length]`)。
-    pub(crate) attention_mask: Cow<'a, [i64]>,
+    pub attention_mask: Cow<'a, [i64]>,
     /// そろえた後の系列長。
-    pub(crate) sequence_length: usize,
+    pub sequence_length: usize,
 }
 
-/// 各行の末尾にパディングを足し、系列長を [`SEQUENCE_LENGTH_MULTIPLE`] の倍数にそろえる。
+/// 各行の末尾にパディングを足し、系列長を 4 の倍数にそろえる。
 ///
-/// 足した位置のトークン ID は [`PADDING_TOKEN_ID`]、アテンションマスクは 0 とする。
+/// 足した位置のトークン ID は 3 (ModernBERT-ja の `<pad>`)、アテンションマスクは 0 とする。
 /// 元の値は、行ごとに先頭から同じ並びで残る。
 /// 系列長が既に倍数の場合は、入力を複製せずに借用する。
 ///
 /// # Arguments
 /// - `input_ids`: 平坦化したトークン ID 列 (`[batch_size * sequence_length]`)。
 /// - `attention_mask`: 平坦化したアテンションマスク列 (`[batch_size * sequence_length]`)。
-/// - `sequence_length`: 入力の系列長。2 つの列の長さが合うことは、呼び出し側が検査する。
+/// - `sequence_length`: 入力の系列長。2 つの列が同じ長さで、系列長の整数倍であることは、呼び出し側が検査する。
+///   合わない入力をリリースビルドで渡すと、端数の値が落ちることがある。
 ///
 /// # Returns
 /// そろえた後の入力。行が無い場合に切り上げた系列長が `usize` を超えるときは、系列長を変えない。
-pub(crate) fn pad_sequences<'a>(
+///
+/// # Panics
+/// デバッグビルドで、2 つの列の長さが違う場合と、列の長さが `sequence_length` の整数倍でない場合。
+pub fn pad_sequences<'a>(
     input_ids: &'a [i64],
     attention_mask: &'a [i64],
     sequence_length: usize,
 ) -> PaddedSequences<'a> {
+    debug_assert_eq!(
+        input_ids.len(),
+        attention_mask.len(),
+        "トークン列とマスクの長さが一致しません。"
+    );
+    debug_assert!(
+        input_ids.len().is_multiple_of(sequence_length),
+        "列の長さが系列長の整数倍ではありません。"
+    );
+
     let padded_length = sequence_length
         .checked_next_multiple_of(SEQUENCE_LENGTH_MULTIPLE)
         .unwrap_or(sequence_length);
@@ -173,6 +187,22 @@ mod tests {
             matches!(padded.attention_mask, Cow::Borrowed(mask) if std::ptr::eq(mask, attention_mask.as_slice())),
             "マスクの借用に失敗。"
         );
+    }
+
+    /// 列の長さが系列長の整数倍でない入力は、デバッグビルドで拒否する。
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "列の長さが系列長の整数倍ではありません。")]
+    fn test_pad_sequences_rejects_partial_row() {
+        pad_sequences(&[11, 12, 13, 14, 15, 16], &[1; 6], 5);
+    }
+
+    /// 2 つの列の長さが違う入力は、デバッグビルドで拒否する。
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "トークン列とマスクの長さが一致しません。")]
+    fn test_pad_sequences_rejects_mask_length_mismatch() {
+        pad_sequences(&[11, 12, 13, 14, 15], &[1; 4], 5);
     }
 
     /// 系列長が 0 の場合や行が無い場合も、パニックせずに空の列を返す。

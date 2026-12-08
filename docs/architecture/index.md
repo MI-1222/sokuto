@@ -126,7 +126,8 @@ Rust ワークスペースは、責務に応じて以下の階層構造に分割
 ```text
 crates/
 ├── sokuto-core/      # 純粋なドメインロジック、型定義、決定数理モジュール
-├── sokuto-runtime/   # ONNX Runtime セッション管理、トークナイズ、推論パイプライン
+├── sokuto-pipeline/  # 推論の前後処理 (トークナイズ、系列長の補正、判定の算出と Gating)。ONNX Runtime に依存しない
+├── sokuto-runtime/   # ONNX Runtime セッション管理、バッチ推論、DAG 実行
 ├── sokuto-server/    # Axum による HTTP API サーバー、入力ガードレール
 └── sokuto-cli/       # `sokuto` コマンド (serve、benchmark、quantize、healthcheck、export-openapi)
 ```
@@ -135,7 +136,7 @@ crates/
 
 1. **受信と正規化 ([`sokuto-server`](../../crates/sokuto-server))**:
    - HTTP リクエストを受信後、[`guardrail`](../../crates/sokuto-server/src/guardrails/mod.rs) が、上限の検査、サニタイズ、相対日時の正規化、Score 型の数字プレフィックスの剥離、Noul 型の疑問文の正規化を実行。
-2. **トークナイズ ([`sokuto-runtime`](../../crates/sokuto-runtime))**:
+2. **トークナイズ ([`sokuto-pipeline`](../../crates/sokuto-pipeline))**:
    - 単一の State に対し複数の質問が含まれる場合、State のトークン列は 1 回だけ作り、各質問の分と連結して、質問ごとに 1 行のバッチテンソルを構築。
    - State を分けてエンコードし、中間特徴量をキャッシュするには、専用のモデル (`state_encoder.onnx` と `query_evaluator.onnx`) が要る。配布モデルには無いため、このキャッシュは働かない。
 3. **ONNX セッション実行 ([`sokuto-runtime`](../../crates/sokuto-runtime))**:

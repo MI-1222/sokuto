@@ -1,0 +1,24 @@
+[package]
+name = "sokuto-pipeline"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sokuto-core = { workspace = true }
+thiserror = { workspace = true }
+indexmap = { workspace = true }
+unicode-normalization = { workspace = true }
+
+# `tokenizers` は、ネイティブでは既定の機能を使う。
+# wasm32 では、C と C++ のコードを含む既定の機能を外す必要がある。
+# ワークスペースの定義は既定の機能を外せないため、版を直接指定する (ワークスペースの定義と合わせること)。
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokenizers = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tokenizers = { version = "0.21", default-features = false, features = ["unstable_wasm"] }
+
+[features]
+default = []
+# 依存するクレートのテストが使う、テスト専用の関数を公開する。
+test-hooks = []

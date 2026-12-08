@@ -3,7 +3,7 @@
 //! 高速トークナイズおよび ONNX Runtime による超低遅延推論パイプラインを提供するクレート。
 //!
 //! ## 概要
-//! - Hugging Face `tokenizers` を用いたトークナイズ処理。
+//! - トークナイズなどの前後処理 (`sokuto-pipeline` の再エクスポート)。
 //! - ONNX Runtime (`ort`) を用いた単一フォワードパス決定ヘッド推論。
 //! - 候補数が多い場合の粗密探索(Coarse-to-Fine)やバッチ推論。
 
@@ -13,7 +13,7 @@ pub mod dag;
 pub mod engine;
 pub mod error;
 pub mod hierarchical;
-pub mod tokenizer;
+pub use sokuto_pipeline::tokenizer;
 
 pub use dag::{
     ComparisonOp, CompiledCondition, CompiledDag, CompiledDagNode, DagDefinition, DagError,
@@ -33,7 +33,7 @@ pub use engine::{
     is_aligned_64, is_negative_candidate, is_negative_candidate_with_phrases,
     reconstruct_probabilities,
 };
-pub use error::{Result, RuntimeError};
+pub use error::{PipelineError, Result, RuntimeError};
 #[allow(deprecated)]
 pub use hierarchical::HierarchicalEngine;
 pub use hierarchical::{

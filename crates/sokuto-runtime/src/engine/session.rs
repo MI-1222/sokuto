@@ -18,6 +18,7 @@ use sokuto_core::contract::model_spec::{
 use sokuto_core::decision::evaluate_question;
 use sokuto_core::gating::GatingConfig;
 use sokuto_core::schema::{Answer, Question, QuestionType};
+use sokuto_pipeline::padding::pad_sequences;
 
 use ort::session::Session;
 use ort::session::builder::SessionBuilder;
@@ -29,7 +30,6 @@ use crate::engine::coarse::{
 };
 use crate::engine::config::{ExecutionProvider, SessionConfig, auto_intra_threads};
 use crate::engine::gating::{calculate_choice_energy_with_config, evaluate_and_gate_answer};
-use crate::engine::padding::pad_sequences;
 use crate::engine::provider::register_execution_providers;
 use crate::error::{Result, RuntimeError};
 use crate::hierarchical::{
@@ -508,14 +508,14 @@ impl InferenceEngine {
             // バイパス: 通常の単一推論を実行
             let tokenized = tokenizer.encode_question(state, question)?;
             let logits = self.forward_question(&tokenized)?;
-            return evaluate_and_gate_answer(
+            return Ok(evaluate_and_gate_answer(
                 question,
                 &logits,
                 Some(state),
                 None,
                 gating_config,
                 calib_config,
-            );
+            )?);
         };
 
         let original_keys: Vec<String> = map.keys().cloned().collect();
@@ -710,7 +710,14 @@ impl InferenceEngine {
     ) -> Result<Answer> {
         let tokenized = tokenizer.encode_question(state, question)?;
         let logits = self.forward_question(&tokenized)?;
-        evaluate_and_gate_answer(question, &logits, Some(state), None, None, calib_config)
+        Ok(evaluate_and_gate_answer(
+            question,
+            &logits,
+            Some(state),
+            None,
+            None,
+            calib_config,
+        )?)
     }
 }
 

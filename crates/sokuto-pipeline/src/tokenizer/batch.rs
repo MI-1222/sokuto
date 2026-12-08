@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 use sokuto_core::contract::model_spec::{ModelInputDimensions, OP_INDEX_PADDING, question_type_id};
 use sokuto_core::schema::Question;
 
-use crate::error::{Result, RuntimeError};
+use crate::error::{PipelineError, Result};
 use crate::tokenizer::{JevTokenizer, TokenizedQuestion};
 
 /// 複数質問のトークナイズ結果を動的パディングし平坦化したテンソルバッファ構造体。
@@ -63,7 +63,7 @@ impl JevTokenizer {
     ///
     /// # エラー
     /// - 質問群が空の場合は `InvalidQuestion`。
-    /// - 系列長超過またはマーカー不整合の場合は `RuntimeError`。
+    /// - 系列長超過またはマーカー不整合の場合は `PipelineError`。
     pub fn encode_batch_questions(
         &self,
         state: &str,
@@ -114,7 +114,7 @@ impl JevTokenizer {
     ) -> Result<BatchTokenizedQuestions> {
         let batch_size = questions.len();
         if batch_size == 0 {
-            return Err(RuntimeError::InvalidQuestion(
+            return Err(PipelineError::InvalidQuestion(
                 "質問群が空のためバッチを構築できません。".to_string(),
             ));
         }
@@ -160,8 +160,8 @@ impl JevTokenizer {
     /// パディングおよび平坦化済みの `PackedTokenizedBatch`。
     ///
     /// # エラー
-    /// - `items` が空の場合は `RuntimeError::InvalidQuestion`。
-    /// - テンソル形状がモデル制約を満たさない場合は `RuntimeError::ModelContractViolation`。
+    /// - `items` が空の場合は `PipelineError::InvalidQuestion`。
+    /// - テンソル形状がモデル制約を満たさない場合は `PipelineError::ModelContractViolation`。
     pub fn pack_tokenized_questions<'a, I>(&self, items: I) -> Result<PackedTokenizedBatch>
     where
         I: IntoIterator<Item = &'a TokenizedQuestion>,
@@ -169,7 +169,7 @@ impl JevTokenizer {
         let items: Vec<&TokenizedQuestion> = items.into_iter().collect();
         let batch_size = items.len();
         if batch_size == 0 {
-            return Err(RuntimeError::InvalidQuestion(
+            return Err(PipelineError::InvalidQuestion(
                 "パッキング対象の質問群が空のためバッチを構築できません。".to_string(),
             ));
         }
@@ -178,7 +178,7 @@ impl JevTokenizer {
         let max_num_options = items.iter().map(|t| t.op_indices.len()).max().unwrap_or(1);
 
         let dims = ModelInputDimensions::new(batch_size, max_seq_len, max_num_options)
-            .map_err(|e| RuntimeError::ModelContractViolation(e.to_string()))?;
+            .map_err(|e| PipelineError::ModelContractViolation(e.to_string()))?;
 
         let pad_id = self.pad_token_id.unwrap_or(0) as i64;
         let total_tokens = batch_size * max_seq_len;
@@ -244,7 +244,7 @@ mod tests {
         assert!(result.is_err());
         assert!(matches!(
             result.unwrap_err(),
-            RuntimeError::InvalidQuestion(_)
+            PipelineError::InvalidQuestion(_)
         ));
     }
 

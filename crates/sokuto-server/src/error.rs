@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use sokuto_core::error::CoreError;
-use sokuto_runtime::error::RuntimeError;
+use sokuto_runtime::error::{PipelineError, RuntimeError};
 use utoipa::ToSchema;
 
 /// エラー詳細情報。
@@ -114,6 +114,12 @@ pub enum ServerError {
     /// サーバー内部の不整合・障害。
     #[error("サーバー内部エラー: {0}")]
     Internal(String),
+}
+
+impl From<PipelineError> for ServerError {
+    fn from(err: PipelineError) -> Self {
+        Self::Runtime(err.into())
+    }
 }
 
 impl IntoResponse for ServerError {
@@ -283,6 +289,21 @@ mod tests {
             SECRET.to_string(),
         )))
         .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body.error.code, "inference_engine_error");
+        assert_eq!(body.error.message, MESSAGE_INFERENCE_ENGINE);
+        assert!(!body.error.message.contains(SECRET));
+    }
+
+    /// 前後処理のエラーも `Runtime` として扱い、内部の情報を応答に含めない。
+    #[tokio::test]
+    async fn pipeline_error_hides_internal_detail() {
+        let error = ServerError::from(PipelineError::TokenizerLoadError(SECRET.to_string()));
+        assert!(matches!(
+            error,
+            ServerError::Runtime(RuntimeError::Pipeline(_))
+        ));
+        let (status, body) = render(error).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(body.error.code, "inference_engine_error");
         assert_eq!(body.error.message, MESSAGE_INFERENCE_ENGINE);

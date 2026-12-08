@@ -93,7 +93,18 @@ impl EscalationPromptBuilder {
     ///
     /// Score 型の上位候補は、`criteria` より `legend` の説明文を優先して示す。
     /// 推論に使った質問と `question` が異なる場合 (変数を展開する前の質問など) に指定する。
-    pub(crate) fn build_prompt_with_legend(
+    ///
+    /// # Arguments
+    /// - `state`: 文脈テキスト (任意)。
+    /// - `question_id`: 質問識別子 (任意)。
+    /// - `question`: 質問定義 (任意)。
+    /// - `legend`: 回答が持つ、段階の添字と説明文の対応 (任意)。`None` の場合と、対応する説明文が無い場合は、`criteria` から引く。
+    /// - `meta`: 確信度ゲーティング判定メタデータ。
+    /// - `candidates`: 確率降順に並んだ候補一覧。
+    ///
+    /// # Returns
+    /// 構築された Markdown 形式のプロンプト文字列。
+    pub fn build_prompt_with_legend(
         &self,
         state: Option<&str>,
         question_id: Option<&str>,

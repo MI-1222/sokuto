@@ -7,11 +7,10 @@ pub mod batch;
 pub mod cache;
 pub mod coarse;
 pub mod config;
-pub mod escalation;
-pub mod gating;
-mod padding;
 pub mod provider;
 pub mod session;
+
+pub use sokuto_pipeline::{escalation, gating};
 
 pub use batch::{BatchInferenceOptions, BatchScratchpad, DEFAULT_MAX_BATCH_CHUNK_SIZE};
 pub use cache::{

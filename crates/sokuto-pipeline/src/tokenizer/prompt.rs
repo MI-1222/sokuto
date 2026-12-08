@@ -9,7 +9,7 @@ use sokuto_core::contract::model_spec::{
 use sokuto_core::identifier::resolve_choice_criteria;
 use sokuto_core::schema::{Criteria, Question, QuestionType};
 
-use crate::error::{Result, RuntimeError};
+use crate::error::{PipelineError, Result};
 
 /// 固定プレフィックス文字列。
 pub const PREFIX_STATE: &str = "State: ";
@@ -33,12 +33,12 @@ pub struct FormattedPrompt {
 /// - **Noul 型**: 暗黙の真偽2候補 `"[OP] 真 (True) [OP] 偽 (False)"` を展開し、候補キーは `["true", "false"]` とする。
 ///
 /// # エラー
-/// 質問の整合性検証(候補数範囲、対応する Criteria 形式)に違反した場合は `RuntimeError` を返却する。
+/// 質問の整合性検証(候補数範囲、対応する Criteria 形式)に違反した場合は `PipelineError` を返却する。
 pub fn format_prompt(question: &Question) -> Result<FormattedPrompt> {
     match question.question_type {
         QuestionType::Choice => {
             let criteria = question.criteria.as_ref().ok_or_else(|| {
-                RuntimeError::InvalidQuestion(
+                PipelineError::InvalidQuestion(
                     "Choice 型には Criteria::Map が必須です。".to_string(),
                 )
             })?;
@@ -46,7 +46,7 @@ pub fn format_prompt(question: &Question) -> Result<FormattedPrompt> {
             let map = match criteria {
                 Criteria::Map(map) => map,
                 _ => {
-                    return Err(RuntimeError::InvalidQuestion(
+                    return Err(PipelineError::InvalidQuestion(
                         "Choice 型には Criteria::Map が指定される必要があります。".to_string(),
                     ));
                 }
@@ -54,7 +54,7 @@ pub fn format_prompt(question: &Question) -> Result<FormattedPrompt> {
 
             let count = map.len();
             if !(MIN_NUM_OPTIONS..=MAX_NUM_OPTIONS).contains(&count) {
-                return Err(RuntimeError::InvalidQuestion(format!(
+                return Err(PipelineError::InvalidQuestion(format!(
                     "Choice 型の候補数は {MIN_NUM_OPTIONS}〜{MAX_NUM_OPTIONS} 件である必要がありますが、{count} 件指定されました。"
                 )));
             }
@@ -81,7 +81,7 @@ pub fn format_prompt(question: &Question) -> Result<FormattedPrompt> {
         }
         QuestionType::Score => {
             let criteria = question.criteria.as_ref().ok_or_else(|| {
-                RuntimeError::InvalidQuestion(
+                PipelineError::InvalidQuestion(
                     "Score 型には Criteria::List が必須です。".to_string(),
                 )
             })?;
@@ -89,7 +89,7 @@ pub fn format_prompt(question: &Question) -> Result<FormattedPrompt> {
             let list = match criteria {
                 Criteria::List(list) => list,
                 _ => {
-                    return Err(RuntimeError::InvalidQuestion(
+                    return Err(PipelineError::InvalidQuestion(
                         "Score 型には Criteria::List が指定される必要があります。".to_string(),
                     ));
                 }
@@ -97,7 +97,7 @@ pub fn format_prompt(question: &Question) -> Result<FormattedPrompt> {
 
             let count = list.len();
             if !(MIN_SCORE_LEVELS..=MAX_SCORE_LEVELS).contains(&count) {
-                return Err(RuntimeError::InvalidQuestion(format!(
+                return Err(PipelineError::InvalidQuestion(format!(
                     "Score 型の段階数は {MIN_SCORE_LEVELS}〜{MAX_SCORE_LEVELS} 段階である必要がありますが、{count} 段階指定されました。"
                 )));
             }

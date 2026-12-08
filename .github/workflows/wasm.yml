@@ -4,6 +4,7 @@
 # `sokuto-wasm` (依存する `sokuto-core` と `sokuto-pipeline` を含む) を,
 # 配布する形 (`wasm-pack build --target web`) で wasm32 向けにビルドし,
 # WASM のサイズを実行の概要に残す。サイズは記録だけで, 合否に使わない。
+# 配布物に同梱する第三者ライセンスの一覧も生成し, 生成の失敗はこのワークフローの失敗とする。
 # ==============================================================================
 
 name: WASM Package
@@ -18,6 +19,7 @@ on:
       - 'Cargo.lock'
       - '.cargo/**'
       - '.github/workflows/wasm.yml'
+      - 'scripts/generate_wasm_licenses.sh'
   pull_request:
     branches:
       - main
@@ -27,6 +29,7 @@ on:
       - 'Cargo.lock'
       - '.cargo/**'
       - '.github/workflows/wasm.yml'
+      - 'scripts/generate_wasm_licenses.sh'
   workflow_dispatch:
 
 permissions:
@@ -48,8 +51,12 @@ jobs:
       # `wasm-opt` の版はサイズに影響する。`PATH` に `wasm-opt` があればそれが使われ,
       # 無ければ `wasm-pack` の版で決まる版が取得される。
       # `wasm-pack` の版を上げるときは, SHA-256 も公式リリースの値に更新する。
+      # `release.yml` の同じ値も更新する。
       WASM_PACK_VERSION: '0.14.0'
       WASM_PACK_SHA256: '278a8d668085821f4d1a637bd864f1713f872b0ae3a118c77562a308c0abfe8d'
+      # `release.yml` と同じ版にそろえる。版を上げるときは, 両方の版と SHA-256 を更新する。
+      CARGO_ABOUT_VERSION: '0.9.3'
+      CARGO_ABOUT_SHA256: '3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4'
     steps:
       - name: ソースコードのチェックアウト
         uses: actions/checkout@v4
@@ -69,6 +76,16 @@ jobs:
           curl -sSfL --retry 3 -o "${RUNNER_TEMP}/${name}.tar.gz" \
             "https://github.com/wasm-bindgen/wasm-pack/releases/download/v${WASM_PACK_VERSION}/${name}.tar.gz"
           echo "${WASM_PACK_SHA256}  ${RUNNER_TEMP}/${name}.tar.gz" | sha256sum --check
+          tar -xzf "${RUNNER_TEMP}/${name}.tar.gz" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/${name}" >> "${GITHUB_PATH}"
+
+      - name: cargo-about のインストール
+        shell: bash
+        run: |
+          name="cargo-about-${CARGO_ABOUT_VERSION}-x86_64-unknown-linux-musl"
+          curl -sSfL --retry 3 -o "${RUNNER_TEMP}/${name}.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/${CARGO_ABOUT_VERSION}/${name}.tar.gz"
+          echo "${CARGO_ABOUT_SHA256}  ${RUNNER_TEMP}/${name}.tar.gz" | sha256sum --check
           tar -xzf "${RUNNER_TEMP}/${name}.tar.gz" -C "${RUNNER_TEMP}"
           echo "${RUNNER_TEMP}/${name}" >> "${GITHUB_PATH}"
 
@@ -104,3 +121,7 @@ jobs:
             fi
             echo '```'
           } | tee -a "${GITHUB_STEP_SUMMARY}"
+
+      - name: 第三者ライセンスの一覧の生成
+        run: |
+          scripts/generate_wasm_licenses.sh "${RUNNER_TEMP}/THIRD-PARTY-LICENSES.txt"

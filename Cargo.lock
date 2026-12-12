@@ -2157,7 +2157,7 @@ dependencies = [
 
 [[package]]
 name = "sokuto-cli"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "aquamarine",
  "clap",
@@ -2176,7 +2176,7 @@ dependencies = [
 
 [[package]]
 name = "sokuto-core"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "aquamarine",
  "indexmap",
@@ -2188,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "sokuto-pipeline"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "indexmap",
  "sokuto-core",
@@ -2199,7 +2199,7 @@ dependencies = [
 
 [[package]]
 name = "sokuto-runtime"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "aquamarine",
  "crossbeam-queue",
@@ -2224,7 +2224,7 @@ dependencies = [
 
 [[package]]
 name = "sokuto-server"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "aho-corasick",
  "aquamarine",
@@ -2255,7 +2255,7 @@ dependencies = [
 
 [[package]]
 name = "sokuto-wasm"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.2"
 dependencies = [
  "indexmap",
  "serde",

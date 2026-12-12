@@ -7,7 +7,7 @@ A non-autoregressive decision engine that performs zero text generation, returni
 <div style="text-align: center">
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Release: v0.4.0-beta.1](https://img.shields.io/badge/Release-v0.4.0--beta.1-informational.svg)](https://github.com/MI-1222/sokuto/releases)
+[![Release: v0.4.0-beta.2](https://img.shields.io/badge/Release-v0.4.0--beta.2-informational.svg)](https://github.com/MI-1222/sokuto/releases)
 [![Rust: 2024 Edition](https://img.shields.io/badge/Rust-2024_Edition-orange.svg?logo=rust)](Cargo.toml)
 [![Docker: Multi-Arch](https://img.shields.io/badge/Docker-Multi--Arch-2496ED.svg?logo=docker)](docker-compose.yml)
 [![Tier 1: 130M-INT8](https://img.shields.io/badge/Tier_1-130M--INT8_13ms-success.svg)](https://huggingface.co/MI-1222/sokuto-ja-130m-int8)
@@ -285,7 +285,7 @@ Recommended for the fastest startup without Docker. Download and extract the pla
 
 ```bash
 # Example: macOS Apple Silicon
-VERSION="v0.4.0-beta.1"
+VERSION="v0.4.0-beta.2"
 curl -sSL -O "https://github.com/MI-1222/sokuto/releases/download/${VERSION}/sokuto-${VERSION}-aarch64-apple-darwin.tar.gz"
 tar -xzf "sokuto-${VERSION}-aarch64-apple-darwin.tar.gz"
 cd "sokuto-${VERSION}-aarch64-apple-darwin"
@@ -331,7 +331,7 @@ docker run -d \
   -v ./models/modernbert-310m-int8:/models/default:ro \
   -e SOKUTO_MODEL_DIR=/models/default \
   -e SOKUTO_ALLOW_CONTRACT_V1=1 \
-  ghcr.io/mi-1222/sokuto:0.4.0-beta.1
+  ghcr.io/mi-1222/sokuto:0.4.0-beta.2
 ```
 
 ---

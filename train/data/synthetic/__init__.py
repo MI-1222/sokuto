@@ -1,44 +1,6 @@
-"""Jev Evol-Instruct 合成データ生成パイプラインパッケージ。
+"""合成データの生成。
 
-実務トリアージ・障害対応・規約判定タスクの高品質な日本語合成データを生成・検証・管理する。
+LLM を使う生成 (分類体系からの種の抽出、指示文の進化、品質の判定、重複の除去) と、
+長文の判断データの合成 (`long_context/`) を持つ。
+CLI は `data.synthetic.run_synthetic` である。
 """
-
-from data.synthetic.client import (
-    BaseLLMClient,
-    HttpLLMClient,
-    MockLLMClient,
-)
-from data.synthetic.config import (
-    PrimitiveRatioConfig,
-    QualityFilterConfig,
-    SyntheticPipelineConfig,
-)
-from data.synthetic.deduplicator import TextEmbeddingDeduplicator
-from data.synthetic.evolver import SyntheticEvolver
-from data.synthetic.pipeline import PipelineStatistics, SyntheticPipeline
-from data.synthetic.taxonomy import (
-    DOMAIN_TAXONOMY,
-    DomainNode,
-    DomainTaxonomySampler,
-    SeedSpecification,
-)
-from data.synthetic.validator import SyntheticQualityGate, ValidationResult
-
-__all__ = [
-    "DOMAIN_TAXONOMY",
-    "BaseLLMClient",
-    "DomainNode",
-    "DomainTaxonomySampler",
-    "HttpLLMClient",
-    "MockLLMClient",
-    "PipelineStatistics",
-    "PrimitiveRatioConfig",
-    "QualityFilterConfig",
-    "SeedSpecification",
-    "SyntheticEvolver",
-    "SyntheticPipeline",
-    "SyntheticPipelineConfig",
-    "SyntheticQualityGate",
-    "TextEmbeddingDeduplicator",
-    "ValidationResult",
-]

@@ -1,8 +1,6 @@
-"""長系列拡張および Late Chunking / InSeNT パイプラインの統合テスト。
+"""長文向けの学習 (`training/long_context_trainer.py`) のテスト。
 
-YaRN による局所窓保護 RoPE スケーリング、Late Chunking 事後プーリング、
-並列条項判定、Top-k Cross-Attention、InSeNT 対照損失、
-および LongContextTrainer によるマルチタスクステップ損失計算の統合動作を検証する。
+YaRN、Late Chunking、InSeNT を組み合わせたステップ損失の計算と、型の番号の受け渡しを確かめる。
 """
 
 from typing import Any
@@ -14,9 +12,6 @@ from transformers import ModernBertConfig, ModernBertModel
 
 from models.decision_head import JevDecisionModel
 from models.long_context import (
-    LateChunkingPooling,
-    ParallelClauseNoulScanner,
-    TopKChunkCrossAttention,
     apply_yarn_to_modernbert,
 )
 from training.long_context_config import LongContextConfig
@@ -111,49 +106,6 @@ def test_long_context_pipeline_e2e() -> None:
     for p in model.parameters():
         if p.requires_grad and p.grad is not None:
             assert torch.isfinite(p.grad).all()
-
-
-def test_topk_and_parallel_clause_pipeline() -> None:
-    """集約チャンク表現に対する Top-k Cross-Attention および並列条項 Noul スキャンを検証する。"""
-    hidden_size = 32
-    batch_size = 2
-    seq_len = 100
-    hidden_states = torch.randn(batch_size, seq_len, hidden_size)
-
-    # 1. Late Chunking Pooling
-    chunk_spans = [
-        [(0, 19), (20, 39), (40, 59), (60, 79), (80, 99)],
-        [(0, 29), (30, 59), (60, 89)],
-    ]
-    pooler = LateChunkingPooling(hidden_size=hidden_size, pooling_strategy="attention")
-    v_chunks, chunk_mask = pooler(hidden_states, chunk_spans=chunk_spans)
-
-    assert v_chunks.shape == (batch_size, 5, hidden_size)
-    assert chunk_mask.shape == (batch_size, 5)
-
-    # 2. 並列条項 Noul スキャン (一括条項判定)
-    scanner = ParallelClauseNoulScanner(hidden_size=hidden_size)
-    logits, probs = scanner(v_chunks, chunk_mask=chunk_mask)
-
-    assert logits.shape == (batch_size, 5)
-    assert probs.shape == (batch_size, 5)
-    assert (probs[1, 3:] == 0.0).all()  # サンプル1の無効チャンクは 0.0
-
-    # 3. Top-k Cross-Attention (上位 2 チャンクを選択して集約)
-    topk_attn = TopKChunkCrossAttention(
-        hidden_size=hidden_size,
-        top_k=2,
-        num_heads=2,
-    )
-    query_states = torch.randn(batch_size, 10, hidden_size)
-    context_query = topk_attn(
-        query_states=query_states,
-        chunk_states=v_chunks,
-        chunk_mask=chunk_mask,
-    )
-
-    assert context_query.shape == (batch_size, 10, hidden_size)
-    assert torch.isfinite(context_query).all()
 
 
 @pytest.mark.parametrize(

@@ -1,23 +1,22 @@
 """ONNX ハイブリッド動的 INT8 量子化パイプラインのテストスイート。
 
-量子化から除外するノードの判定、動的軸の保持、
+量子化の実行、動的軸の保持、パリティ検証、決定ヘッドの復元、
 および成果物バンドル・メタデータの整合性を検証する。
+量子化から除外するノードの決定は `test_head_nodes.py` で確かめる。
 """
 
 import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import cast
 
 import numpy as np
 import onnx
-import onnx.numpy_helper
 import onnxruntime as ort
 import pytest
 import torch
 from torch import Tensor, nn
-from transformers import AutoConfig, AutoModel, AutoTokenizer, PreTrainedTokenizerFast
+from transformers import PreTrainedTokenizerFast
 
 from contract import (
     METADATA_KEY_CONTRACT_VERSION,
@@ -26,7 +25,6 @@ from contract import (
     TENSOR_LOGITS,
     TENSOR_OP_INDICES,
     TENSOR_QUESTION_TYPE,
-    TOKEN_OPTION_MARKER,
 )
 from export.exporter import export_onnx_model
 from export.head_nodes import find_nodes_to_exclude
@@ -43,541 +41,11 @@ from export.quantize import (
     verify_quantized_parity,
 )
 from models.decision_head import FiLMTypedDecisionHead, JevDecisionModel
+from testing.onnx_graphs import (
+    constant_weight_matmul_names,
+    two_stage_model,
+)
 from training.rlcd_config import RLCDConfig
-
-
-@pytest.fixture
-def lightweight_model_and_tokenizer(
-    tmp_path: Path,
-) -> tuple[JevDecisionModel, PreTrainedTokenizerFast]:
-    """テスト用の軽量バックボーンを持つ JevDecisionModel とトークナイザーを準備するフィクスチャ。
-
-    Args:
-        tmp_path (Path): pytest 提供の一時ディレクトリ。
-
-    Returns:
-        tuple[JevDecisionModel, PreTrainedTokenizerFast]: 軽量モデルとトークナイザーのタプル。
-    """
-    config = AutoConfig.from_pretrained("answerdotai/ModernBERT-base")
-    config.num_hidden_layers = 2
-    if hasattr(config, "layer_types") and isinstance(config.layer_types, list):
-        config.layer_types = config.layer_types[:2]
-    config.hidden_size = 64
-    config.intermediate_size = 128
-    config.num_attention_heads = 4
-    config._attn_implementation = "eager"
-
-    raw_tokenizer = AutoTokenizer.from_pretrained("answerdotai/ModernBERT-base")
-    assert raw_tokenizer is not None
-    tokenizer = cast(PreTrainedTokenizerFast, raw_tokenizer)
-    if TOKEN_OPTION_MARKER not in tokenizer.get_vocab():
-        tokenizer.add_special_tokens(
-            {"additional_special_tokens": [TOKEN_OPTION_MARKER]}
-        )
-
-    backbone = AutoModel.from_config(config)
-    backbone.resize_token_embeddings(len(tokenizer))
-
-    model = JevDecisionModel(backbone=backbone, mlp_hidden_size=32)
-    model.eval()
-    model.requires_grad_(False)
-    return model, tokenizer
-
-
-HIDDEN_SIZE = 8
-"""手組みのグラフの隠れ次元。"""
-
-
-def _float_init(name: str, *shape: int) -> onnx.TensorProto:
-    """乱数の FP32 の初期化子を作る。
-
-    Args:
-        name (str): 初期化子の名前。
-        *shape (int): 形状。
-
-    Returns:
-        onnx.TensorProto: 初期化子。
-    """
-    values = np.random.RandomState(len(name)).standard_normal(shape)
-    return onnx.numpy_helper.from_array(values.astype(np.float32), name)
-
-
-def _node(
-    op_type: str, inputs: list[str], output: str, name: str, **attributes: int
-) -> onnx.NodeProto:
-    """出力が 1 つのノードを作る。"""
-    node = onnx.helper.make_node(op_type, inputs, [output], name=name)
-    node.attribute.extend(
-        onnx.helper.make_attribute(key, value) for key, value in attributes.items()
-    )
-    return node
-
-
-def _graph_model(
-    nodes: list[onnx.NodeProto],
-    initializers: list[onnx.TensorProto],
-    input_names: Sequence[str] = (
-        TENSOR_INPUT_IDS,
-        TENSOR_OP_INDICES,
-        TENSOR_QUESTION_TYPE,
-    ),
-    output_name: str = TENSOR_LOGITS,
-) -> onnx.ModelProto:
-    """手組みのノード列を、契約の入出力名を持つモデルにする。
-
-    Args:
-        nodes (list[onnx.NodeProto]): トポロジカル順のノード。
-        initializers (list[onnx.TensorProto]): 初期化子。
-        input_names (Sequence[str]): グラフの入力名。
-        output_name (str): グラフの出力名。
-
-    Returns:
-        onnx.ModelProto: 組み立てたモデル。
-    """
-    shapes = {
-        TENSOR_INPUT_IDS: ["batch_size", "seq_len"],
-        TENSOR_OP_INDICES: ["batch_size", "num_options"],
-        TENSOR_QUESTION_TYPE: ["batch_size"],
-    }
-    inputs = [
-        onnx.helper.make_tensor_value_info(name, onnx.TensorProto.INT64, shapes[name])
-        for name in input_names
-    ]
-    output = onnx.helper.make_tensor_value_info(
-        output_name, onnx.TensorProto.FLOAT, ["batch_size", "num_options"]
-    )
-    graph = onnx.helper.make_graph(nodes, "test", inputs, [output], initializers)
-    model = onnx.helper.make_model(
-        graph, opset_imports=[onnx.helper.make_opsetid("", 17)]
-    )
-    model.ir_version = 8
-    return model
-
-
-def _two_stage_model(
-    head_op: str = "MatMul",
-    input_names: Sequence[str] = (
-        TENSOR_INPUT_IDS,
-        TENSOR_OP_INDICES,
-        TENSOR_QUESTION_TYPE,
-    ),
-    output_name: str = TENSOR_LOGITS,
-) -> onnx.ModelProto:
-    """バックボーンと、候補と型に依存するヘッドを持つ、実行できる小さなグラフを作る。
-
-    ノード名は、実際の所属と逆にしてある (バックボーンは `/decision_head/`、ヘッドは `/backbone/`)。
-    名前で判定すると、結果が逆になる。
-
-    Args:
-        head_op (str): 最後の射影の演算 (`MatMul` または `Gemm`)。
-        input_names (Sequence[str]): グラフの入力名。
-        output_name (str): グラフの出力名。
-
-    Returns:
-        onnx.ModelProto: 組み立てたモデル。
-    """
-    hidden = HIDDEN_SIZE
-    initializers = [
-        _float_init("embed_table", 16, hidden),
-        _float_init("backbone_weight", hidden, hidden),
-        _float_init("backbone_gemm_weight", hidden, hidden),
-        _float_init("film_table", 3, hidden),
-        _float_init("film_weight", hidden, hidden),
-        _float_init("head_weight", hidden, hidden),
-        _float_init("out_weight", hidden, 1),
-        onnx.numpy_helper.from_array(np.array([2], dtype=np.int64), "axis_last"),
-        onnx.numpy_helper.from_array(np.array([1], dtype=np.int64), "axis_one"),
-        onnx.numpy_helper.from_array(
-            np.array([1, 1, hidden], dtype=np.int64), "expand_shape"
-        ),
-        onnx.numpy_helper.from_array(
-            np.array([-1, hidden], dtype=np.int64), "flat_shape"
-        ),
-    ]
-    nodes = [
-        _node("Gather", ["embed_table", TENSOR_INPUT_IDS], "embedded", "/embed"),
-        _node(
-            "MatMul",
-            ["embedded", "backbone_weight"],
-            "h0",
-            "/decision_head/backbone_matmul",
-        ),
-        _node("Shape", ["h0"], "h0_shape", "/h0_shape"),
-        _node("Reshape", ["h0", "flat_shape"], "h0_flat", "/h0_flat"),
-        _node(
-            "Gemm",
-            ["h0_flat", "backbone_gemm_weight"],
-            "h1_flat",
-            "/decision_head/backbone_gemm",
-            transB=1,
-        ),
-        _node("Reshape", ["h1_flat", "h0_shape"], "hidden", "/hidden"),
-        _node("Unsqueeze", [TENSOR_OP_INDICES, "axis_last"], "op_3d", "/op_3d"),
-        _node("Expand", ["op_3d", "expand_shape"], "op_expanded", "/op_expanded"),
-        _node(
-            "GatherElements",
-            ["hidden", "op_expanded"],
-            "candidates",
-            "/backbone/gather",
-            axis=1,
-        ),
-        _node("Gather", ["film_table", TENSOR_QUESTION_TYPE], "film", "/backbone/film"),
-        _node("MatMul", ["film", "film_weight"], "gamma", "/backbone/film_matmul"),
-        _node("Unsqueeze", ["gamma", "axis_one"], "gamma_3d", "/gamma_3d"),
-        _node("Mul", ["candidates", "gamma_3d"], "modulated", "/modulated"),
-        _node(
-            "MatMul",
-            ["modulated", "head_weight"],
-            "projected",
-            "/backbone/head_matmul",
-        ),
-    ]
-    if head_op == "Gemm":
-        nodes += [
-            _node("Reshape", ["projected", "flat_shape"], "flat", "/flat"),
-            _node("Gemm", ["flat", "out_weight"], "scores", "/backbone/head_out"),
-            _node("Shape", [TENSOR_OP_INDICES], "op_shape", "/op_shape"),
-            _node("Reshape", ["scores", "op_shape"], output_name, "/logits"),
-        ]
-    else:
-        nodes += [
-            _node(
-                "MatMul", ["projected", "out_weight"], "scores", "/backbone/head_out"
-            ),
-            _node("Squeeze", ["scores", "axis_last"], output_name, "/logits"),
-        ]
-    return _graph_model(nodes, initializers, input_names, output_name)
-
-
-def test_find_nodes_to_exclude_follows_graph_connectivity_not_names() -> None:
-    """ノード名に依存せず、候補と型の入力から `logits` までのノードを除外することを検証する。"""
-    model = _two_stage_model()
-    onnx.checker.check_model(model)
-
-    assert find_nodes_to_exclude(model) == sorted(
-        [
-            "/op_3d",
-            "/op_expanded",
-            "/backbone/gather",
-            "/backbone/film",
-            "/backbone/film_matmul",
-            "/gamma_3d",
-            "/modulated",
-            "/backbone/head_matmul",
-            "/backbone/head_out",
-            "/logits",
-        ]
-    )
-
-
-def test_find_nodes_to_exclude_treats_question_type_branch_as_head() -> None:
-    """候補の位置に依存しなくても、型の番号に依存する演算は除外することを検証する。"""
-    nodes = [
-        _node("Gather", ["table", TENSOR_QUESTION_TYPE], "film", "film"),
-        _node("MatMul", ["film", "film_weight"], "gamma", "film_matmul"),
-        _node("Cast", [TENSOR_OP_INDICES], "positions", "positions", to=1),
-        _node("Mul", ["positions", "gamma"], TENSOR_LOGITS, "combine"),
-    ]
-    model = _graph_model(
-        nodes, [_float_init("table", 3, 4), _float_init("film_weight", 4, 4)]
-    )
-
-    assert "film_matmul" in find_nodes_to_exclude(model)
-
-
-@pytest.mark.parametrize("shape_op", ["Shape", "Size"])
-@pytest.mark.parametrize("source", [TENSOR_OP_INDICES, TENSOR_QUESTION_TYPE])
-def test_find_nodes_to_exclude_ignores_dependency_on_input_shape(
-    shape_op: str, source: str
-) -> None:
-    """候補や型の入力の形だけを読むバックボーンの演算は、除外しないことを検証する。
-
-    エクスポートの方式によっては、バックボーンの形状計算が、バッチサイズを
-    `op_indices` や `question_type` の形から求める。
-    """
-    nodes = [
-        _node(shape_op, [source], "size", "size"),
-        _node("Cast", ["size"], "size_float", "size_float", to=1),
-        _node(
-            "MatMul",
-            ["onnx::MatMul_1", "onnx::MatMul_2"],
-            "embedded",
-            "embed_matmul",
-        ),
-        _node("Mul", ["embedded", "size_float"], "scaled", "scale"),
-        _node(
-            "MatMul",
-            ["scaled", "onnx::MatMul_3"],
-            "hidden",
-            "backbone_matmul",
-        ),
-        _node("Cast", [TENSOR_OP_INDICES], "positions", "positions", to=1),
-        _node("Add", ["hidden", "positions"], TENSOR_LOGITS, "combine"),
-    ]
-    model = _graph_model(
-        nodes,
-        [
-            _float_init("onnx::MatMul_1", 1, 4),
-            _float_init("onnx::MatMul_2", 4, 4),
-            _float_init("onnx::MatMul_3", 4, 4),
-        ],
-    )
-
-    assert find_nodes_to_exclude(model) == ["combine", "positions"]
-
-
-def test_find_nodes_to_exclude_ignores_branch_that_does_not_reach_logits() -> None:
-    """候補の位置に依存しても、`logits` に寄与しない演算は除外しないことを検証する。"""
-    nodes = [
-        _node("Cast", [TENSOR_OP_INDICES], "positions", "positions", to=1),
-        _node("MatMul", ["positions", "side_weight"], "side", "side_matmul"),
-        _node("Identity", ["positions"], TENSOR_LOGITS, "main"),
-    ]
-    model = _graph_model(nodes, [_float_init("side_weight", 2, 2)])
-
-    assert find_nodes_to_exclude(model) == ["main", "positions"]
-
-
-@pytest.mark.parametrize(
-    ("head_initializer", "expected"),
-    [
-        # 線形層のバイアスは、加算する相手の MatMul も除外する。
-        (
-            "decision_head.proj.bias",
-            ["combine", "head_add", "positions", "upstream_matmul"],
-        ),
-        # バイアス以外の重みは、直接読むノードだけを除外する。
-        ("decision_head.offset", ["combine", "head_add", "positions"]),
-        # ヘッドの接頭辞を持たない初期化子は、判定に使わない。
-        ("backbone.proj.bias", ["combine", "positions"]),
-    ],
-    ids=["head_bias", "head_weight", "backbone_bias"],
-)
-@pytest.mark.parametrize("bias_first", [False, True], ids=["matmul_add", "add_matmul"])
-def test_find_nodes_to_exclude_uses_head_initializer_names(
-    head_initializer: str, expected: list[str], bias_first: bool
-) -> None:
-    """候補にも型にも依存しない演算を、ヘッドの初期化子の名前で除外することを検証する。"""
-    add_inputs = ["projected", head_initializer]
-    if bias_first:
-        add_inputs.reverse()
-    nodes = [
-        _node(
-            "MatMul",
-            ["onnx::MatMul_1", "onnx::MatMul_2"],
-            "projected",
-            "upstream_matmul",
-        ),
-        _node("Add", add_inputs, "biased", "head_add"),
-        _node("Cast", [TENSOR_OP_INDICES], "positions", "positions", to=1),
-        _node("Add", ["positions", "biased"], TENSOR_LOGITS, "combine"),
-    ]
-    model = _graph_model(
-        nodes,
-        [
-            _float_init("onnx::MatMul_1", 1, 4),
-            _float_init("onnx::MatMul_2", 4, 4),
-            _float_init(head_initializer, 4),
-        ],
-    )
-
-    assert find_nodes_to_exclude(model) == expected
-
-
-@pytest.mark.parametrize(
-    ("consumer", "expected"),
-    [
-        # Add 以外の演算がバイアスを読んでも、値を渡す MatMul は除外しない。
-        (
-            _node(
-                "LayerNormalization",
-                ["activated", "norm_weight", "decision_head.norm.bias"],
-                "normalized",
-                "head_consumer",
-            ),
-            ["combine", "head_consumer", "positions"],
-        ),
-        # バイアスの加算でも、値を渡すのが MatMul でなければ、そのノードは除外しない。
-        (
-            _node(
-                "Add",
-                ["activated", "decision_head.norm.bias"],
-                "normalized",
-                "head_consumer",
-            ),
-            ["combine", "head_consumer", "positions"],
-        ),
-    ],
-    ids=["bias_read_by_layer_norm", "bias_added_to_activation"],
-)
-def test_find_nodes_to_exclude_follows_only_linear_layer_bias(
-    consumer: onnx.NodeProto, expected: list[str]
-) -> None:
-    """初期化子の名前による判定が、線形層の形 (MatMul とバイアスの Add) だけをさかのぼることを検証する。"""
-    producer_op = "MatMul" if consumer.op_type == "LayerNormalization" else "Relu"
-    producer_inputs = ["onnx::MatMul_1"]
-    if producer_op == "MatMul":
-        producer_inputs.append("onnx::MatMul_2")
-    nodes = [
-        _node(producer_op, producer_inputs, "activated", "upstream"),
-        consumer,
-        _node("Cast", [TENSOR_OP_INDICES], "positions", "positions", to=1),
-        _node("Add", ["positions", "normalized"], TENSOR_LOGITS, "combine"),
-    ]
-    model = _graph_model(
-        nodes,
-        [
-            _float_init("onnx::MatMul_1", 1, 4),
-            _float_init("onnx::MatMul_2", 4, 4),
-            _float_init("norm_weight", 4),
-            _float_init("decision_head.norm.bias", 4),
-        ],
-    )
-
-    assert find_nodes_to_exclude(model) == expected
-
-
-def test_find_nodes_to_exclude_on_graph_without_question_type() -> None:
-    """`question_type` の入力が無い旧契約のグラフでも、候補に依存するノードだけを除外することを検証する。"""
-    nodes = [
-        _node(
-            "MatMul",
-            ["onnx::MatMul_1", "onnx::MatMul_2"],
-            "hidden",
-            "backbone_matmul",
-        ),
-        _node("Cast", [TENSOR_OP_INDICES], "positions", "positions", to=1),
-        _node("Mul", ["hidden", "positions"], "scaled", "scale"),
-        _node("MatMul", ["scaled", "onnx::MatMul_3"], TENSOR_LOGITS, "head_matmul"),
-    ]
-    model = _graph_model(
-        nodes,
-        [
-            _float_init("onnx::MatMul_1", 1, 2),
-            _float_init("onnx::MatMul_2", 2, 2),
-            _float_init("onnx::MatMul_3", 2, 2),
-        ],
-        input_names=(TENSOR_INPUT_IDS, TENSOR_OP_INDICES),
-    )
-
-    assert find_nodes_to_exclude(model) == ["head_matmul", "positions", "scale"]
-
-
-def test_find_nodes_to_exclude_ignores_omitted_optional_tensors() -> None:
-    """省略した任意の入出力 (空文字の名前) を、ノードどうしの接続とみなさないことを検証する。
-
-    ヘッドの Dropout が使わないマスクを空文字で出力し、バックボーンの Clip が省略した
-    上限を空文字で受け取っても、Clip とその上流は除外しない。
-    """
-    nodes = [
-        _node("Cast", [TENSOR_OP_INDICES], "positions", "positions", to=1),
-        onnx.helper.make_node(
-            "Dropout", ["positions"], ["dropped", ""], name="head_dropout"
-        ),
-        _node(
-            "MatMul",
-            ["onnx::MatMul_1", "onnx::MatMul_2"],
-            "hidden",
-            "backbone_matmul",
-        ),
-        _node("Clip", ["hidden", "clip_min", ""], "clipped", "backbone_clip"),
-        _node("Add", ["dropped", "clipped"], TENSOR_LOGITS, "combine"),
-    ]
-    model = _graph_model(
-        nodes,
-        [
-            _float_init("onnx::MatMul_1", 1, 2),
-            _float_init("onnx::MatMul_2", 2, 2),
-            onnx.numpy_helper.from_array(np.array(0.0, dtype=np.float32), "clip_min"),
-        ],
-    )
-    onnx.checker.check_model(model)
-
-    assert find_nodes_to_exclude(model) == ["combine", "head_dropout", "positions"]
-
-
-def test_find_nodes_to_exclude_ignores_omitted_output_of_unused_branch() -> None:
-    """`logits` に寄与しないノードが空文字の出力を持っても、寄与するとみなさないことを検証する。
-
-    バックボーンの Clip が省略した上限 (空文字) から上流をたどっても、
-    使われない Dropout には届かない。
-    """
-    nodes = [
-        _node("Cast", [TENSOR_OP_INDICES], "positions", "positions", to=1),
-        onnx.helper.make_node(
-            "Dropout", ["positions"], ["unused", ""], name="side_dropout"
-        ),
-        _node(
-            "MatMul",
-            ["onnx::MatMul_1", "onnx::MatMul_2"],
-            "hidden",
-            "backbone_matmul",
-        ),
-        _node("Clip", ["hidden", "clip_min", ""], "clipped", "backbone_clip"),
-        _node("Add", ["positions", "clipped"], TENSOR_LOGITS, "combine"),
-    ]
-    model = _graph_model(
-        nodes,
-        [
-            _float_init("onnx::MatMul_1", 1, 2),
-            _float_init("onnx::MatMul_2", 2, 2),
-            onnx.numpy_helper.from_array(np.array(0.0, dtype=np.float32), "clip_min"),
-        ],
-    )
-    onnx.checker.check_model(model)
-
-    assert find_nodes_to_exclude(model) == ["combine", "positions"]
-
-
-def _drop_op_indices_input() -> onnx.ModelProto:
-    model = _two_stage_model()
-    del model.graph.input[1]
-    return model
-
-
-def _unnamed_node() -> onnx.ModelProto:
-    model = _two_stage_model()
-    model.graph.node[1].name = ""
-    return model
-
-
-def _duplicated_node_name() -> onnx.ModelProto:
-    model = _two_stage_model()
-    model.graph.node[1].name = "/backbone/head_matmul"
-    return model
-
-
-def _logits_independent_of_op_indices() -> onnx.ModelProto:
-    nodes = [_node("Cast", [TENSOR_INPUT_IDS], TENSOR_LOGITS, "cast", to=1)]
-    return _graph_model(nodes, [])
-
-
-@pytest.mark.parametrize(
-    ("build", "message"),
-    [
-        (_drop_op_indices_input, "グラフの入力に 'op_indices' がありません"),
-        (
-            lambda: _two_stage_model(output_name="scores_out"),
-            "グラフの出力に 'logits' がありません",
-        ),
-        (_logits_independent_of_op_indices, "'op_indices' に依存しません"),
-        (_unnamed_node, "名前の無いノード"),
-        (_duplicated_node_name, "名前が重複"),
-    ],
-    ids=[
-        "no_op_indices",
-        "no_logits",
-        "logits_independent",
-        "unnamed_node",
-        "duplicated_name",
-    ],
-)
-def test_find_nodes_to_exclude_rejects_undecidable_graph(
-    build: Callable[[], onnx.ModelProto], message: str
-) -> None:
-    """除外するノードを確定できないグラフは、量子化を進めずにエラーにすることを検証する。"""
-    with pytest.raises(ValueError, match=message):
-        find_nodes_to_exclude(build())
 
 
 @pytest.mark.parametrize("head_op", ["MatMul", "Gemm"])
@@ -590,7 +58,7 @@ def test_quantize_onnx_model_keeps_head_fp32_and_reports_nodes(
     """
     source = tmp_path / "source.onnx"
     output = tmp_path / "quantized.onnx"
-    onnx.save_model(_two_stage_model(head_op=head_op), str(source))
+    onnx.save_model(two_stage_model(head_op=head_op), str(source))
 
     result = quantize_onnx_model(input_model_path=source, output_model_path=output)
 
@@ -626,7 +94,7 @@ def test_quantize_onnx_model_matches_suffix_by_op_type(tmp_path: Path) -> None:
     除外した MatMul `head` と、INT8 化される MatMul `head_MatMul` が並ぶと、
     後者の `head_MatMul_quant` は Gemm の `head` の命名とも一致する。
     """
-    model_proto = _two_stage_model(head_op="MatMul")
+    model_proto = two_stage_model(head_op="MatMul")
     renamed = {
         "/backbone/film_matmul": "head",
         "/decision_head/backbone_matmul": "head_MatMul",
@@ -642,51 +110,6 @@ def test_quantize_onnx_model_matches_suffix_by_op_type(tmp_path: Path) -> None:
 
     assert "head" in result.excluded_nodes
     assert result.quantized_nodes == ["/decision_head/backbone_gemm", "head_MatMul"]
-
-
-def _matmul_names(model_proto: onnx.ModelProto, prefix: str) -> set[str]:
-    """名前が接頭辞で始まり、重みが定数の MatMul の名前を返す。"""
-    initializers = {init.name for init in model_proto.graph.initializer}
-    return {
-        n.name
-        for n in model_proto.graph.node
-        if n.op_type == "MatMul"
-        and n.name.startswith(prefix)
-        and n.input[1] in initializers
-    }
-
-
-def test_find_nodes_to_exclude_on_exported_model(
-    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
-    tmp_path: Path,
-) -> None:
-    """エクスポートしたグラフで、ヘッドだけが除外され、ノード名を変えても結果が同じことを検証する。
-
-    検証項目:
-    - 決定ヘッドの MatMul と、候補の抽出、型の FiLM の Gather が除外リストに含まれること。
-    - バックボーンのノードが除外リストに含まれないこと。
-    - 全てのノード名を連番に置き換えても、同じノードが除外されること。
-    """
-    model, _ = lightweight_model_and_tokenizer
-    onnx_file = tmp_path / "model.onnx"
-    export_onnx_model(model=model, output_path=onnx_file, opset_version=17)
-
-    model_proto = onnx.load_model(str(onnx_file))
-    excluded = set(find_nodes_to_exclude(model_proto))
-
-    assert not [name for name in excluded if name.startswith("/backbone/")]
-    head_matmuls = _matmul_names(model_proto, "/decision_head/")
-    assert any(name.startswith("/decision_head/sab/") for name in head_matmuls)
-    assert head_matmuls <= excluded
-    assert "/gather_layer/GatherElements" in excluded
-    assert "/decision_head/type_film/Gather" in excluded
-
-    original_names: dict[str, str] = {}
-    for index, node in enumerate(model_proto.graph.node):
-        original_names[f"node_{index}"] = node.name
-        node.name = f"node_{index}"
-    renamed = {original_names[name] for name in find_nodes_to_exclude(model_proto)}
-    assert renamed == excluded
 
 
 def test_quantize_onnx_model_execution_and_dynamic_axes(
@@ -1165,7 +588,7 @@ def test_create_quantized_bundle_generation(
 
     source = onnx.load_model(str(src_dir / "model.onnx"))
     quantized = onnx.load_model(str(out_bundle_dir / "model.onnx"))
-    backbone_matmuls = _matmul_names(source, "/backbone/")
+    backbone_matmuls = constant_weight_matmul_names(source, "/backbone/")
     assert backbone_matmuls
     assert res["quantized_nodes"] == sorted(backbone_matmuls)
     assert {
@@ -1175,7 +598,7 @@ def test_create_quantized_bundle_generation(
     } == backbone_matmuls
     assert res["excluded_nodes"] == find_nodes_to_exclude(source)
     assert not set(res["excluded_nodes"]) & set(res["quantized_nodes"])
-    head_matmuls = _matmul_names(source, "/decision_head/")
+    head_matmuls = constant_weight_matmul_names(source, "/decision_head/")
     assert head_matmuls
     assert head_matmuls <= set(res["excluded_nodes"])
     assert head_matmuls <= {

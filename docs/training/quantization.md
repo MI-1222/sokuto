@@ -196,7 +196,7 @@ uv run python -m export.quantize \
 cd train
 
 # 量子化パイプラインのユニットテスト
-uv run pytest test_quantize.py -v
+uv run pytest export/test_head_nodes.py export/test_quantize.py -v
 ```
 
 生成された `models/modernbert-310m-int8/` (Tier 1 は `models/quantized/`) ディレクトリは、

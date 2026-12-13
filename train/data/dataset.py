@@ -104,9 +104,6 @@ class JevDataset(Dataset[dict[str, Tensor]]):
         )
 
 
-JevDynamicDataset = JevDataset
-
-
 def jev_collate_fn(
     batch: list[dict[str, Tensor]],
     pad_token_id: int,

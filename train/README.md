@@ -41,7 +41,7 @@ uv run ty check
 | `common/`                  | 複数の工程が使う、工程に依存しない処理 (Git の情報、計算装置の名前、乱数のシード、合否の文言)       |
 | `data/`                    | データセットの変換 (`converters/`)、合成データの生成 (`synthetic/`)、ベンチマークのデータ           |
 | `models/`                  | バックボーンの読み込みと、決定ヘッド (FiLM、SAB、スカラー MLP)                                      |
-| `training/`                | SFT、RLCD、粗密マルチタスク SFT、長文向けの学習ループと損失                                         |
+| `training/`                | SFT、RLCD、粗密マルチタスク SFT の学習ループと損失                                                  |
 | `calibration/`             | 温度の最適化と、ECE などの較正の評価                                                                |
 | `export/`                  | ONNX の書き出し、INT8 量子化、パリティ検証、バンドルの生成、Hugging Face Hub への公開               |
 | `eval/`                    | 配布モデルの評価 (Choice、Score、Noul、OOD の診断用評価など)。多くは HTTP で `sokuto-server` を呼ぶ |

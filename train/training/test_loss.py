@@ -15,7 +15,6 @@ from data.schema import QuestionType
 from models.decision_head import JevDecisionModel
 from training.auxiliary_losses import (
     InfoNCEContrastiveLoss,
-    SymmetryRegularizationLoss,
     description_bias_penalty,
 )
 from training.choice_losses import LabelSmoothedFocalLoss
@@ -461,25 +460,6 @@ def test_asymmetric_loss_hard_thresholding() -> None:
     label_positive = torch.tensor([0], dtype=torch.long)
     loss_pos = loss_fn(logits_hard_neg, label_positive)
     assert loss_pos > 0.0
-
-
-def test_symmetry_regularization_loss() -> None:
-    """SymmetryRegularizationLoss における置換不変性 KL 損失の計算整合性を検証する。"""
-    loss_fn = SymmetryRegularizationLoss()
-
-    orig_logits = torch.tensor([[2.0, 1.0, 0.0]], dtype=torch.float32)
-    perm_indices = torch.tensor([[2, 0, 1]], dtype=torch.long)
-    op_mask = torch.tensor([[True, True, True]], dtype=torch.bool)
-
-    # 完全に置換同変なロジットの場合、KL 損失は 0.0
-    perm_logits_ideal = torch.tensor([[0.0, 2.0, 1.0]], dtype=torch.float32)
-    loss_zero = loss_fn(orig_logits, perm_logits_ideal, perm_indices, op_mask)
-    assert torch.isclose(loss_zero, torch.tensor(0.0), atol=1e-5)
-
-    # 偏りのあるロジットの場合、KL 損失は正値
-    perm_logits_biased = torch.tensor([[2.0, 1.0, 0.0]], dtype=torch.float32)
-    loss_biased = loss_fn(orig_logits, perm_logits_biased, perm_indices, op_mask)
-    assert loss_biased > 0.0
 
 
 def test_jev_multitask_loss_with_insent() -> None:

@@ -1,14 +1,11 @@
 """型ごとの損失とは別の、補助の損失と罰則。
 
 `JevMultiTaskLoss` は、説明文の有無の偏りの罰則と、InfoNCE の対照損失を、係数を掛けて足す。
-候補の並べ替えの対称性の損失 (`SymmetryRegularizationLoss`) は、学習のコードからは使っていない。
 """
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
-
-from contract import DEFAULT_MASK_VALUE
 
 
 def description_bias_penalty(
@@ -61,62 +58,6 @@ def description_bias_penalty(
     eligible_weight = eligible.to(logits.dtype)
     squared_gap = (mean_with - mean_without) ** 2
     return (squared_gap * eligible_weight).sum() / eligible_weight.sum().clamp(min=1.0)
-
-
-class SymmetryRegularizationLoss(nn.Module):
-    """候補順序の置換に対する対称性正則化損失層 ($\\mathcal{L}_{\\text{sym}}$)。
-
-    元の入力に対する予測確率分布と、候補順序をシャッフルした入力に対する
-    予測確率分布の置換結果との間の KL ダイバージェンスを計算し、位置バイアスを解消する。
-
-    Mathematical Specification:
-    $$\\mathcal{L}_{\\text{sym}} = D_{\\text{KL}}(\\pi(\\text{Softmax}(z)) \\parallel \\text{Softmax}(z_\\pi))$$
-    """
-
-    def __init__(self, eps: float = 1e-8) -> None:
-        """対称性正則化損失層を初期化する。
-
-        Args:
-            eps (float): 数値安定化微小値。
-        """
-        super().__init__()
-        self.eps = eps
-
-    def forward(
-        self,
-        orig_logits: Tensor,
-        perm_logits: Tensor,
-        perm_indices: Tensor,
-        op_mask: Tensor,
-    ) -> Tensor:
-        """元のロジットと置換ロジット間の対称性 KL 損失を算出する。
-
-        Args:
-            orig_logits (Tensor): 元の順序でのロジット `[batch_size, num_options]`。
-            perm_logits (Tensor): 置換順序でのロジット `[batch_size, num_options]`。
-            perm_indices (Tensor): 置換順序インデックス `[batch_size, num_options]`。
-            op_mask (Tensor): 有効候補マスク `[batch_size, num_options]`。
-
-        Returns:
-            Tensor: スカラー対称性正則化損失。
-        """
-        orig_probs = F.softmax(
-            orig_logits.masked_fill(~op_mask, DEFAULT_MASK_VALUE), dim=-1
-        )
-        perm_probs = F.softmax(
-            perm_logits.masked_fill(~op_mask, DEFAULT_MASK_VALUE), dim=-1
-        )
-
-        # orig_probs を perm_indices で並び替えて perm_probs と比較
-        permuted_orig_probs = torch.gather(orig_probs, dim=1, index=perm_indices)
-
-        # 有効要素のみを対象に KL ダイバージェンスを計算
-        kl_div = permuted_orig_probs * (
-            torch.log(permuted_orig_probs.clamp(min=self.eps))
-            - torch.log(perm_probs.clamp(min=self.eps))
-        )
-        masked_kl = kl_div * op_mask.to(kl_div.dtype)
-        return masked_kl.sum(dim=-1).mean()
 
 
 class InfoNCEContrastiveLoss(nn.Module):

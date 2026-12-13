@@ -318,32 +318,6 @@ class TestActionableImprovements:
         assert "第5条の2" in dag.nodes
         assert "第14条の3" in dag.nodes
 
-    def test_char_spans_to_token_spans_mapping(self) -> None:
-        """char_spans_to_token_spans が文字スパンをトークン境界へ正確に射影することを検証する。"""
-        from data.formatter import char_spans_to_token_spans
-
-        # [CLS](0,0), "甲"(0,1), "は"(1,2), "乙"(2,3), "に"(3,4), "通知"(4,6), [SEP](0,0)
-        offset_mapping = [
-            (0, 0),
-            (0, 1),
-            (1, 2),
-            (2, 3),
-            (3, 4),
-            (4, 6),
-            (0, 0),
-        ]
-        # "通知" (4〜6文字目) の文字スパン
-        char_spans = [(4, 6)]
-        token_spans = char_spans_to_token_spans(char_spans, offset_mapping)
-
-        # トークンインデックス 5 ("通知") に該当
-        assert token_spans == [(5, 5)]
-
-        # "乙に通知" (2〜6文字目)
-        char_spans_multi = [(2, 6)]
-        token_spans_multi = char_spans_to_token_spans(char_spans_multi, offset_mapping)
-        assert token_spans_multi == [(3, 5)]
-
     def test_contrast_generator_miss_guard(self) -> None:
         """置換キーワードが存在しない場合でも空振りガードが作動し、事実文が反転されることを検証する。"""
         scenario = MultiHopScenario(

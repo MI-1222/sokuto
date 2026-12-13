@@ -5,7 +5,6 @@ from typing import cast
 import pytest
 import torch
 from torch import nn
-from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
 from contract import TOKEN_OPTION_MARKER
 from models.backbone import (
@@ -13,7 +12,6 @@ from models.backbone import (
     DEFAULT_MODERNBERT_JA_MODEL_ID,
     initialize_token_embedding_with_normalized_centroid,
     prepare_backbone_and_tokenizer,
-    verify_option_marker_tokenization,
 )
 
 
@@ -57,27 +55,6 @@ def test_centroid_normalized_initialization_math() -> None:
     assert pytest.approx(cosine_sim, rel=1e-5) == 1.0
 
 
-def test_verify_option_marker_tokenization_behavior() -> None:
-    """verify_option_marker_tokenization の判定ロジックを検証する。
-
-    検証項目:
-    - [OP] が正しく埋め込まれている場合に True を返すこと。
-    - 期待出現数と異なる場合に False を返すこと。
-    """
-    tokenizer = AutoTokenizer.from_pretrained(DEFAULT_MODERNBERT_JA_MODEL_ID)
-    assert isinstance(tokenizer, PreTrainedTokenizerFast)
-    tokenizer.add_special_tokens({"additional_special_tokens": [TOKEN_OPTION_MARKER]})
-    op_id = tokenizer.convert_tokens_to_ids(TOKEN_OPTION_MARKER)
-    assert isinstance(op_id, int)
-
-    # 正常系: [OP] が 2 回含まれるテキストで True
-    assert verify_option_marker_tokenization(tokenizer, op_id) is True
-
-    # 異常系: 誤った op_id(存在しないIDなど)を渡した場合に False
-    dummy_op_id = 999999
-    assert verify_option_marker_tokenization(tokenizer, dummy_op_id) is False
-
-
 @pytest.mark.slow
 def test_prepare_backbone_and_tokenizer_e2e_modernbert_ja() -> None:
     """第一推奨モデル(modernbert-ja-130m)を用いたバックボーン構築のE2E検証を行う。
@@ -86,7 +63,7 @@ def test_prepare_backbone_and_tokenizer_e2e_modernbert_ja() -> None:
     - デフォルトモデルとして `sbintuitions/modernbert-ja-130m` がロードされること。
     - 特殊トークン `[OP]` が語彙に追加され、埋め込み層がリサイズされること。
     - 初期化された `[OP]` 埋め込みベクトルの L2 ノルムが、既存埋め込みの平均 L2 ノルムと整合していること。
-    - トークナイズ検証に合格すること。
+    - `[OP]` を含む文を符号化すると、`[OP]` が 1 つのトークン ID になること。
     """
     assert DEFAULT_BACKBONE_MODEL_ID == DEFAULT_MODERNBERT_JA_MODEL_ID
     assert DEFAULT_BACKBONE_MODEL_ID == "sbintuitions/modernbert-ja-130m"
@@ -109,5 +86,5 @@ def test_prepare_backbone_and_tokenizer_e2e_modernbert_ja() -> None:
     avg_token_norm = torch.norm(weights[:op_token_id], p=2, dim=1).mean().item()
     assert pytest.approx(op_norm, rel=1e-4) == avg_token_norm
 
-    # トークナイズ検証の実行
-    assert verify_option_marker_tokenization(tokenizer, op_token_id) is True
+    encoded = tokenizer.encode(f"前{TOKEN_OPTION_MARKER}後", add_special_tokens=False)
+    assert encoded.count(op_token_id) == 1

@@ -1,7 +1,7 @@
 """厳密適格スコアリング規則(Strictly Proper Scoring Rules)モジュール。
 
 モデルが出力する予測確率分布に対して過信や過小評価を抑制し、
-真の事後確率への較正性(Calibration)を保証するための数理関数および損失層を提供する。
+真の事後確率への較正性(Calibration)を保証するための数理関数および評価器を提供する。
 
 実装規則:
 1. 有界対数スコア ($S_{\\log}$ / $\\tilde{S}_{\\log}$): 下限 $-10.0$ の有界クランプ。
@@ -17,7 +17,7 @@ from typing import Any
 
 import torch
 import torch.nn.functional as F
-from torch import Tensor, nn
+from torch import Tensor
 
 from contract import DEFAULT_MASK_VALUE
 from data.schema import QuestionType
@@ -274,31 +274,8 @@ def compute_rps_reward(
     return torch.clamp(1.0 - rps_loss, min=0.0, max=1.0)
 
 
-def compute_ranked_probability_score(
-    probs: Tensor,
-    labels: Tensor,
-    op_mask: Tensor,
-    is_cdf: bool = False,
-) -> Tensor:
-    """順位確率スコア報酬 (Ranked Probability Score: RPS) を算出する。
-
-    後方互換性維持のための委譲ラッパー関数。
-    内部で `compute_rps_reward` を呼び出して $[0, 1]$ の報酬スコアを返却する。
-
-    Args:
-        probs (Tensor): 正規化済み確率分布または累積確率分布 `[batch_size, num_options]`。
-        labels (Tensor): 正解候補インデックス `[batch_size]`。
-        op_mask (Tensor): 有効候補マスク `[batch_size, num_options]`。
-        is_cdf (bool): probs が既に累積分布関数 (CDF) であるかどうかのフラグ。
-
-    Returns:
-        Tensor: サンプルごとのスコア `[batch_size]`。
-    """
-    return compute_rps_reward(probs, labels, op_mask, is_cdf=is_cdf)
-
-
 class ProperScoringEngine:
-    """厳密適格スコアリング規則に基づく報酬および損失計算統括エンジン。
+    """厳密適格スコアリング規則に基づく報酬計算統括エンジン。
 
     決定モデルの出力ロジットまたは確率分布を受け取り、
     質問プリミティブ (Choice, Score, Noul) に適合した厳密適格スコアを動的にディスパッチする。
@@ -415,37 +392,6 @@ class ProperScoringEngine:
             "s_brier": s_brier,
         }
 
-    def compute_loss(
-        self,
-        logits: Tensor,
-        labels: Tensor,
-        op_mask: Tensor,
-        question_types: Sequence[str | QuestionType] | None = None,
-    ) -> Tensor:
-        """候補ロジットから正規化確率を算出し、厳密適格損失 (1.0 - mean(composite)) を導出する。
-
-        Args:
-            logits (Tensor): 候補ロジット `[batch_size, num_options]`。
-            labels (Tensor): 正解インデックス `[batch_size]`。
-            op_mask (Tensor): 有効候補マスク `[batch_size, num_options]`。
-            question_types (Sequence[str | QuestionType] | None): サンプルごとの質問タイプ。
-
-        Returns:
-            Tensor: スカラー損失テンソル。
-        """
-        probs = get_normalized_probabilities(
-            logits=logits,
-            op_mask=op_mask,
-            temperature=self.config.temperature,
-        )
-        rewards = self.compute_reward(
-            probs=probs,
-            labels=labels,
-            op_mask=op_mask,
-            question_types=question_types,
-        )
-        return 1.0 - rewards["composite"].mean()
-
 
 def compute_composite_scores(
     logits: Tensor,
@@ -486,49 +432,6 @@ def compute_composite_scores(
     )
     reward_dict["probs"] = probs
     return reward_dict
-
-
-class ProperScoringLoss(nn.Module):
-    """厳密適格スコアリング規則に基づく損失層。
-
-    Attributes:
-        engine (ProperScoringEngine): スコアリング統括エンジン。
-    """
-
-    def __init__(self, config: ScoringConfig | None = None) -> None:
-        """損失層を初期化する。
-
-        Args:
-            config (ScoringConfig | None): スコアリング設定。
-        """
-        super().__init__()
-        self.config = config or ScoringConfig()
-        self.engine = ProperScoringEngine(self.config)
-
-    def forward(
-        self,
-        logits: Tensor,
-        labels: Tensor,
-        op_mask: Tensor,
-        question_types: Sequence[str | QuestionType] | None = None,
-    ) -> Tensor:
-        """複合スコアから損失 (1.0 - mean(composite)) を算出する。
-
-        Args:
-            logits (Tensor): 候補ロジット `[batch_size, num_options]`。
-            labels (Tensor): 正解インデックス `[batch_size]`。
-            op_mask (Tensor): 有効候補マスク `[batch_size, num_options]`。
-            question_types (Sequence[str | QuestionType] | None): サンプルごとの質問タイプ。
-
-        Returns:
-            Tensor: スカラー損失テンソル。
-        """
-        return self.engine.compute_loss(
-            logits=logits,
-            labels=labels,
-            op_mask=op_mask,
-            question_types=question_types,
-        )
 
 
 class ProperScoringEvaluator:

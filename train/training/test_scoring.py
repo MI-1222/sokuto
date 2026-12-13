@@ -16,12 +16,10 @@ from data.schema import QuestionType
 from training.scoring import (
     ProperScoringEngine,
     ProperScoringEvaluator,
-    ProperScoringLoss,
     compute_bounded_log_score,
     compute_brier_reward,
     compute_brier_score,
     compute_composite_scores,
-    compute_ranked_probability_score,
     compute_rps_loss,
     compute_rps_reward,
     compute_spherical_score,
@@ -38,7 +36,7 @@ def test_one_hot_predictions() -> None:
 
     s_log = compute_bounded_log_score(probs, labels, op_mask, normalize=True)
     s_sph = compute_spherical_score(probs, labels, op_mask)
-    s_rps = compute_ranked_probability_score(probs, labels, op_mask)
+    s_rps = compute_rps_reward(probs, labels, op_mask)
     s_brier_loss = compute_brier_score(probs, labels, op_mask)
     s_brier_rew_norm = compute_brier_reward(probs, labels, op_mask, normalize=True)
     s_brier_rew_raw = compute_brier_reward(probs, labels, op_mask, normalize=False)
@@ -60,7 +58,7 @@ def test_uniform_predictions() -> None:
 
     s_log = compute_bounded_log_score(probs, labels, op_mask, eps=1e-6, normalize=True)
     s_sph = compute_spherical_score(probs, labels, op_mask)
-    s_rps = compute_ranked_probability_score(probs, labels, op_mask)
+    s_rps = compute_rps_reward(probs, labels, op_mask)
     s_brier_loss = compute_brier_score(probs, labels, op_mask)
 
     expected_sph = 1.0 / math.sqrt(k)
@@ -96,8 +94,8 @@ def test_mask_invariance() -> None:
     s_sph_b = compute_spherical_score(probs_b, labels, op_mask)
     assert pytest.approx(s_sph_a.item(), abs=1e-6) == s_sph_b.item()
 
-    s_rps_a = compute_ranked_probability_score(probs_a, labels, op_mask)
-    s_rps_b = compute_ranked_probability_score(probs_b, labels, op_mask)
+    s_rps_a = compute_rps_reward(probs_a, labels, op_mask)
+    s_rps_b = compute_rps_reward(probs_b, labels, op_mask)
     assert pytest.approx(s_rps_a.item(), abs=1e-6) == s_rps_b.item()
 
     s_brier_a = compute_brier_score(probs_a, labels, op_mask)
@@ -114,9 +112,9 @@ def test_rps_distance_sensitivity() -> None:
     p_near = torch.tensor([[0.0, 1.0, 0.0, 0.0, 0.0]])
     p_far = torch.tensor([[1.0, 0.0, 0.0, 0.0, 0.0]])
 
-    score_exact = compute_ranked_probability_score(p_exact, labels, op_mask).item()
-    score_near = compute_ranked_probability_score(p_near, labels, op_mask).item()
-    score_far = compute_ranked_probability_score(p_far, labels, op_mask).item()
+    score_exact = compute_rps_reward(p_exact, labels, op_mask).item()
+    score_near = compute_rps_reward(p_near, labels, op_mask).item()
+    score_far = compute_rps_reward(p_far, labels, op_mask).item()
 
     assert score_exact > score_near > score_far
     assert pytest.approx(score_exact, abs=1e-5) == 1.0
@@ -142,7 +140,7 @@ def test_numerical_stability() -> None:
         probs, labels, op_mask, min_log_score=-10.0, normalize=True
     )
     s_sph = compute_spherical_score(probs, labels, op_mask)
-    s_rps = compute_ranked_probability_score(probs, labels, op_mask)
+    s_rps = compute_rps_reward(probs, labels, op_mask)
     s_brier = compute_brier_score(probs, labels, op_mask)
 
     assert not torch.isnan(s_log).any()
@@ -318,23 +316,6 @@ def test_proper_scoring_engine_dispatch() -> None:
     assert 0.0 <= rewards["composite"][0].item() <= 1.0
     assert 0.0 <= rewards["composite"][1].item() <= 1.0
     assert 0.0 <= rewards["composite"][2].item() <= 1.0
-
-
-def test_proper_scoring_loss_backward() -> None:
-    """ProperScoringLoss を通じて勾配が正常に逆伝播することを検証する。"""
-    logits = torch.tensor([[1.0, 2.0, -1.0]], dtype=torch.float32, requires_grad=True)
-    labels = torch.tensor([1], dtype=torch.long)
-    op_mask = torch.tensor([[True, True, True]], dtype=torch.bool)
-
-    loss_fn = ProperScoringLoss(config=ScoringConfig())
-    loss = loss_fn(logits, labels, op_mask, question_types=[QuestionType.CHOICE])
-
-    assert loss.requires_grad
-    loss.backward()
-
-    assert logits.grad is not None
-    assert not torch.isnan(logits.grad).any()
-    assert logits.grad.shape == logits.shape
 
 
 def test_scoring_config_serialization(tmp_path: Path) -> None:

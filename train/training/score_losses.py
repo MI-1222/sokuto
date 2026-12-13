@@ -122,15 +122,6 @@ class RankedProbabilityScoreLoss(nn.Module):
     $$\\mathcal{L}_{\\text{RPS}} = \\frac{1}{K-1} \\sum_{m=0}^{K-2} (P_m - Q_m)^2$$
     """
 
-    def __init__(self, eps: float = 1e-8) -> None:
-        """RPS 損失層を初期化する。
-
-        Args:
-            eps (float): 数値安定性のための微小値。
-        """
-        super().__init__()
-        self.eps = eps
-
     def forward(
         self,
         logits_or_probs: Tensor,

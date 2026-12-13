@@ -17,7 +17,6 @@ from torch import nn
 from torch.utils.data import DataLoader, Dataset, SequentialSampler
 from transformers import ModernBertConfig, ModernBertModel, PreTrainedTokenizerFast
 
-from data.formatter import format_prompt
 from data.length_grouping import (
     LengthGroupedBatchSampler,
     compute_padding_ratio,
@@ -38,11 +37,10 @@ from training.loss import (
     RankedProbabilityScoreLoss,
 )
 from training.metrics import MetricsTracker
+from training.sft_data import SFTDataset
 from training.trainer import (
-    SFTDataset,
     SFTTrainer,
     get_optimizer_grouped_parameters,
-    sft_collate_fn,
 )
 
 
@@ -839,92 +837,6 @@ def test_sft_trainer_passes_description_bias_weight_to_loss_fn(
     assert trainer.loss_fn.description_bias_weight == weight
 
 
-def _collate_item(num_options: int, flags: list[bool] | None) -> dict[str, Any]:
-    """`sft_collate_fn` へ渡す、1 サンプル分の辞書を作る。
-
-    Args:
-        num_options (int): 候補数。
-        flags (list[bool] | None): 説明文の有無。`None` なら `has_description` を含めない。
-
-    Returns:
-        dict[str, Any]: 単一サンプルの辞書。
-    """
-    item: dict[str, Any] = {
-        "input_ids": torch.arange(1, 7, dtype=torch.long),
-        "attention_mask": torch.ones(6, dtype=torch.long),
-        "op_indices": torch.arange(num_options, dtype=torch.long),
-        "label": torch.tensor(0, dtype=torch.long),
-        "question_type": "choice",
-        "is_negative": False,
-    }
-    if flags is not None:
-        item["has_description"] = torch.tensor(flags, dtype=torch.bool)
-    return item
-
-
-def test_sft_collate_fn_pads_has_description_with_false() -> None:
-    """`has_description` が `[batch_size, max_options]` になり、不足する位置は `False` で埋まることを確かめる。"""
-    batch = [
-        _collate_item(4, [True, False, True, False]),
-        _collate_item(2, [False, True]),
-    ]
-
-    collated = sft_collate_fn(batch, pad_token_id=0)
-
-    flags = collated["has_description"]
-    assert flags.dtype == torch.bool
-    assert flags.tolist() == [[True, False, True, False], [False, True, False, False]]
-    assert flags.shape == collated["op_mask"].shape
-
-
-def test_sft_collate_fn_omits_has_description_when_any_item_lacks_it() -> None:
-    """一部でも `has_description` が無い場合は、推測で埋めずに出力から省くことを確かめる。"""
-    batch = [_collate_item(2, [True, False]), _collate_item(2, None)]
-
-    collated = sft_collate_fn(batch, pad_token_id=0)
-
-    assert "has_description" not in collated
-
-
-def test_sft_dataset_item_has_description_follows_shuffled_candidates() -> None:
-    """`SFTDataset` の出力が、並べ替えの後の順の `has_description` を含むことを確かめる。"""
-    _, tokenizer, op_token_id = prepare_backbone_and_tokenizer(
-        DEFAULT_MODERNBERT_MODEL_ID
-    )
-    criteria = {
-        "activate_my_card": "新しく届いたカードを有効にする",
-        "lost_or_stolen": "",
-        "card_arrival": "カードの配送状況",
-        "pin_blocked": "",
-    }
-    sample = UnifiedSample(
-        dataset_name="banking77",
-        sample_id="b_dataset_flags",
-        question_type=QuestionType.CHOICE,
-        state="I lost my card.",
-        instructions="カテゴリを選択せよ。",
-        criteria=criteria,
-        target="lost_or_stolen",
-    )
-    dataset = SFTDataset(
-        samples=[sample], tokenizer=tokenizer, op_token_id=op_token_id, is_train=True
-    )
-
-    orders: list[list[str]] = []
-    for epoch in range(4):
-        dataset.set_epoch(epoch)
-        item = dataset[0]
-        # `JevDataset` と同じ式で並べ替えのシードを求め、期待する候補の順を再現する。
-        seed = (dataset.base_seed + epoch * 1_000_003 + 0) & 0xFFFFFFFF
-        _, option_keys = format_prompt(sample, shuffle_options=True, seed=seed)
-        orders.append(option_keys)
-        expected = [bool(criteria[key].strip()) for key in option_keys]
-        assert item["has_description"].tolist() == expected
-        assert option_keys[int(item["label"])] == "lost_or_stolen"
-    # 並べ替えが毎回恒等では、追従の検査にならない。
-    assert any(order != list(criteria) for order in orders)
-
-
 def test_sft_trainer_train_epoch_passes_has_description_to_loss_fn(
     tmp_path: Path,
 ) -> None:
@@ -1082,7 +994,7 @@ def _build_trainer_with_fake_builder(
     型の温度サンプラーだけを確かめる。長さ順のバッチ化を確かめるテストは、有効にして、
     トークン長の算出を差し替える。
     """
-    monkeypatch.setattr("training.trainer.UnifiedDatasetBuilder", _FakeBuilder)
+    monkeypatch.setattr("training.sft_data.UnifiedDatasetBuilder", _FakeBuilder)
     overrides: dict[str, Any] = {"length_grouping": False, **config_overrides}
     config = SFTConfig(
         type_sampling_alpha=alpha,
@@ -1143,6 +1055,23 @@ def test_sft_trainer_prepare_data_keeps_validation_sequential(
     trainer = _build_trainer_with_fake_builder(tmp_path, monkeypatch, alpha=0.5)
     _, val_loader, _ = trainer.prepare_data()
     assert isinstance(val_loader.sampler, SequentialSampler)
+
+
+def test_sft_trainer_prepare_data_separates_train_and_validation_datasets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """訓練の Dataset は負例を含んで並べ替えを有効にし、検証の Dataset は負例を含まず並べ替えない。"""
+    trainer = _build_trainer_with_fake_builder(tmp_path, monkeypatch, alpha=0.5)
+    _, val_loader, train_dataset = trainer.prepare_data()
+    val_dataset = cast(SFTDataset, val_loader.dataset)
+
+    assert train_dataset.is_train is True
+    assert val_dataset.is_train is False
+    # 偽の注入器は、訓練にだけ負例を 1 件足す。
+    assert len(train_dataset) == len(val_dataset) + 1
+    assert train_dataset.samples[-1].sample_id == "choice_900"
+    assert all(sample.sample_id != "choice_900" for sample in val_dataset.samples)
+    assert trainer.val_samples == val_dataset.samples
 
 
 def test_sft_trainer_train_epoch_updates_sampler_epoch(tmp_path: Path) -> None:
@@ -2415,7 +2344,7 @@ def _build_real_tokenizer_trainer(
     length_grouping: bool,
 ) -> SFTTrainer:
     """実トークナイザーと、State の長さの異なるサンプルで、`SFTTrainer` を作る。"""
-    monkeypatch.setattr("training.trainer.UnifiedDatasetBuilder", _VariedStateBuilder)
+    monkeypatch.setattr("training.sft_data.UnifiedDatasetBuilder", _VariedStateBuilder)
     tokenizer, op_token_id = real_tokenizer_and_op
     config = SFTConfig(
         batch_size=8,

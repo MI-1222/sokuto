@@ -48,7 +48,8 @@ from export.type_switch_task import (
 )
 from models.decision_head import JevDecisionModel
 from training.config import SFTConfig
-from training.trainer import SFTDataset, SFTTrainer, sft_collate_fn
+from training.sft_data import SFTDataset, sft_collate_fn
+from training.trainer import SFTTrainer
 
 CPU = torch.device("cpu")
 

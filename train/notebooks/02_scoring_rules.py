@@ -98,7 +98,7 @@ def _():
     from models.decision_head import JevDecisionModel
     from training.scoring import ProperScoringEvaluator
     from training.scoring_config import ScoringConfig
-    from training.trainer import SFTDataset, sft_collate_fn
+    from training.sft_data import SFTDataset, sft_collate_fn
 
     # 既存 SFT チェックポイントの探索
     sft_runs_dir = train_root / "runs" / "sft"

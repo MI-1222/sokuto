@@ -16,13 +16,16 @@ import torch
 from torch.utils.data import DataLoader
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
-from data.builders import UnifiedDatasetBuilder
 from models.backbone import prepare_backbone_and_tokenizer
 from models.decision_head import JevDecisionModel
 from training.config import SFTConfig
 from training.rlcd_config import RLCDConfig
 from training.rlcd_trainer import RLCDTrainer
-from training.trainer import SFTDataset, sft_collate_fn
+from training.sft_data import (
+    build_train_val_samples,
+    create_sft_dataset,
+    sft_collate_fn,
+)
 
 # マルチワーカー実行時の Hugging Face Tokenizers デッドロックを防止
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
@@ -164,43 +167,14 @@ def main() -> None:
         param.requires_grad = False
 
     # 4. データローダーの準備
-    builder = UnifiedDatasetBuilder(
-        seed=sft_config.seed,
-        negative_ratio=sft_config.negative_ratio,
-    )
-    train_samples = list(
-        builder.stream_samples(
-            dataset_names=sft_config.dataset_names,
-            split="train",
-            max_samples_per_dataset=sft_config.max_samples_per_dataset,
-        )
-    )
-    train_samples = builder.negative_injector.inject(train_samples, split="train")
-
-    val_samples = list(
-        builder.stream_samples(
-            dataset_names=sft_config.dataset_names,
-            split="validation",
-            max_samples_per_dataset=sft_config.max_samples_per_dataset,
-        )
-    )
+    train_samples, val_samples = build_train_val_samples(sft_config)
     pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
 
-    train_dataset = SFTDataset(
-        samples=train_samples,
-        tokenizer=tokenizer,
-        op_token_id=op_token_id,
-        max_length=sft_config.max_sequence_length,
-        is_train=True,
-        base_seed=sft_config.seed,
+    train_dataset = create_sft_dataset(
+        train_samples, tokenizer, op_token_id, sft_config, is_train=True
     )
-    val_dataset = SFTDataset(
-        samples=val_samples,
-        tokenizer=tokenizer,
-        op_token_id=op_token_id,
-        max_length=sft_config.max_sequence_length,
-        is_train=False,
-        base_seed=sft_config.seed,
+    val_dataset = create_sft_dataset(
+        val_samples, tokenizer, op_token_id, sft_config, is_train=False
     )
 
     train_loader: DataLoader[dict[str, Any]] = DataLoader(

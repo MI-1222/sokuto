@@ -23,7 +23,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from accelerate import Accelerator
-from torch import Tensor, nn
+from torch import nn
 from torch.optim import AdamW
 from torch.utils.data import DataLoader
 from transformers import (
@@ -34,8 +34,6 @@ from transformers import (
 from common.device import describe_device
 from common.git_state import read_git_commit, read_git_dirty
 from common.seed import set_seed
-from data.builders import UnifiedDatasetBuilder
-from data.dataset import JevDataset, pad_jev_collate_fn
 from data.formatter import format_prompt, tokenize_sample
 from data.length_grouping import (
     LengthGroupedBatchSampler,
@@ -65,6 +63,12 @@ from training.metric_selection import (
     resolve_metric_direction,
 )
 from training.metrics import MetricsTracker
+from training.sft_data import (
+    SFTDataset,
+    build_train_val_samples,
+    create_sft_dataset,
+    sft_collate_fn,
+)
 from training.validation_metrics import ValidationSampleCollector
 
 logger = logging.getLogger(__name__)
@@ -101,67 +105,6 @@ def collect_run_metadata(config: SFTConfig) -> dict[str, Any]:
         },
         "config": config.to_dict(),
     }
-
-
-class SFTDataset(JevDataset):
-    """評価・集計用のメタデータ(質問タイプ、合成ネガティブフラグ)を保持する Dataset。"""
-
-    def __getitem__(self, index: int) -> dict[str, Any]:
-        """指定インデックスのサンプルをトークナイズし、評価用メタデータを付与して返却する。
-
-        Args:
-            index (int): サンプルインデックス。
-
-        Returns:
-            dict[str, Any]: トークンテンソルおよびメタデータを含む辞書。
-        """
-        item: dict[str, Any] = super().__getitem__(index)
-        sample = self.samples[index]
-        item["question_type"] = sample.question_type.value
-        item["is_negative"] = bool(sample.metadata.get("is_synthetic_negative", False))
-        return item
-
-
-def sft_collate_fn(
-    batch: list[dict[str, Any]],
-    pad_token_id: int,
-) -> dict[str, Any]:
-    """可変候補数・系列長のパディングを行い、評価用メタデータを保持してバッチ化する。
-
-    Args:
-        batch (list[dict[str, Any]]): 単一サンプルの辞書リスト。
-        pad_token_id (int): パディングトークン ID。
-
-    Returns:
-        dict[str, Any]: パディング済みテンソルおよびメタデータリスト。
-    """
-    tensor_batch: list[dict[str, Tensor]] = []
-    for item in batch:
-        tensor_batch.append(
-            {
-                "input_ids": item["input_ids"],
-                "attention_mask": item["attention_mask"],
-                "op_indices": item["op_indices"],
-                "label": item["label"],
-            }
-        )
-
-    collated: dict[str, Any] = dict(
-        pad_jev_collate_fn(tensor_batch, pad_token_id=pad_token_id)
-    )
-    # 説明文の有無は、全サンプルが持つ場合だけ、候補数の不足分を False で埋めて渡す。
-    if all("has_description" in item for item in batch):
-        max_options = collated["op_mask"].size(1)
-        has_description = torch.zeros((len(batch), max_options), dtype=torch.bool)
-        for row, item in enumerate(batch):
-            flags = item["has_description"]
-            has_description[row, : flags.size(0)] = flags
-        collated["has_description"] = has_description
-    collated["question_types"] = [item.get("question_type", "") for item in batch]
-    collated["is_negatives"] = torch.tensor(
-        [item.get("is_negative", False) for item in batch], dtype=torch.bool
-    )
-    return collated
 
 
 def get_optimizer_grouped_parameters(
@@ -394,28 +337,7 @@ class SFTTrainer:
                 - 検証用 DataLoader。
                 - 訓練用 SFTDataset (エポック連動シャッフル呼び出し用)。
         """
-        builder = UnifiedDatasetBuilder(
-            seed=self.config.seed,
-            negative_ratio=self.config.negative_ratio,
-        )
-
-        train_samples = list(
-            builder.stream_samples(
-                dataset_names=self.config.dataset_names,
-                split="train",
-                max_samples_per_dataset=self.config.max_samples_per_dataset,
-            )
-        )
-        # 訓練スプリットへの合成ネガティブ注入
-        train_samples = builder.negative_injector.inject(train_samples, split="train")
-
-        val_samples = list(
-            builder.stream_samples(
-                dataset_names=self.config.dataset_names,
-                split="validation",
-                max_samples_per_dataset=self.config.max_samples_per_dataset,
-            )
-        )
+        train_samples, val_samples = build_train_val_samples(self.config)
         self.val_samples = val_samples
 
         pad_id = (
@@ -424,22 +346,11 @@ class SFTTrainer:
             else 0
         )
 
-        train_dataset = SFTDataset(
-            samples=train_samples,
-            tokenizer=self.tokenizer,
-            op_token_id=self.op_token_id,
-            max_length=self.config.max_sequence_length,
-            is_train=True,
-            base_seed=self.config.seed,
+        train_dataset = create_sft_dataset(
+            train_samples, self.tokenizer, self.op_token_id, self.config, is_train=True
         )
-
-        val_dataset = SFTDataset(
-            samples=val_samples,
-            tokenizer=self.tokenizer,
-            op_token_id=self.op_token_id,
-            max_length=self.config.max_sequence_length,
-            is_train=False,
-            base_seed=self.config.seed,
+        val_dataset = create_sft_dataset(
+            val_samples, self.tokenizer, self.op_token_id, self.config, is_train=False
         )
 
         # 型の抽出確率を件数の α 乗に比例させる。合成負例は Choice の件数に入る。

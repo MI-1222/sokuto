@@ -1,7 +1,8 @@
-"""SFT 学習モジュール (config, loss, metrics, trainer) の単体テスト。
+"""SFT のトレーナー (`training/trainer.py`) のテスト。
 
-設定シリアライズ、マスク付き損失計算の数値妥当性、
-多面的メトリクス集計、および小規模学習ループの統合動作を検証する。
+設定から損失への受け渡し、不正な設定の拒否、データの準備、型ごとの抽出と長さ順のバッチ化、
+型ごとの診断、位置バイアスの評価、最良のチェックポイントの選び方と保存、要約と実行の記録、
+小規模な学習ループの動作を確かめる。
 """
 
 import dataclasses
@@ -30,77 +31,13 @@ from testing.training_doubles import (
     DummyTokenizer,
 )
 from training import trainer
-from training.choice_losses import LabelSmoothedFocalLoss, MaskedCrossEntropyLoss
+from training.choice_losses import LabelSmoothedFocalLoss
 from training.config import SFTConfig
 from training.loss import JevMultiTaskLoss
-from training.metrics import MetricsTracker
 from training.noul_losses import AsymmetricBCELoss, AsymmetricLoss
 from training.score_losses import EarthMoverDistanceLoss, RankedProbabilityScoreLoss
 from training.sft_data import SFTDataset
 from training.trainer import SFTTrainer
-
-
-def test_sft_config_yaml_json_serialization(tmp_path: Path) -> None:
-    """SFTConfig の YAML および JSON 双方向シリアライズの検証。"""
-    config = SFTConfig(
-        model_name_or_path="test/model-id",
-        batch_size=8,
-        learning_rate_backbone=1e-5,
-        learning_rate_embed=3e-5,
-        learning_rate_head=5e-4,
-        num_epochs=5,
-        early_stopping_patience=2,
-        eval_metric="choice_accuracy",
-        seed=123,
-        output_dir=str(tmp_path / "runs"),
-    )
-
-    # 1. YAML の検証
-    yaml_path = tmp_path / "config.yaml"
-    config.save_yaml(yaml_path)
-    loaded_yaml = SFTConfig.from_yaml(yaml_path)
-    assert loaded_yaml.model_name_or_path == "test/model-id"
-    assert loaded_yaml.batch_size == 8
-    assert loaded_yaml.learning_rate_embed == 3e-5
-    assert loaded_yaml.learning_rate_head == 5e-4
-    assert loaded_yaml.early_stopping_patience == 2
-    assert loaded_yaml.eval_metric == "choice_accuracy"
-    assert loaded_yaml.seed == 123
-
-    # 2. JSON の検証
-    json_path = tmp_path / "config.json"
-    config.save_json(json_path)
-    loaded_json = SFTConfig.from_json(json_path)
-    assert loaded_json.num_epochs == 5
-    assert loaded_json.learning_rate_embed == 3e-5
-    assert loaded_json.output_dir == str(tmp_path / "runs")
-
-    # 3. 自動判別 save() の検証
-    auto_yaml = tmp_path / "auto.yml"
-    config.save(auto_yaml)
-    assert auto_yaml.exists()
-    assert SFTConfig.from_yaml(auto_yaml).batch_size == 8
-
-
-def test_sft_config_score_loss_type_defaults_to_rps_and_roundtrips(
-    tmp_path: Path,
-) -> None:
-    """`score_loss_type` の既定が `rps` で、YAML と JSON を経由しても保たれることを確かめる。
-
-    旧い設定ファイル (キー無し) は既定の `rps` として読み込まれる。
-    """
-    assert SFTConfig().score_loss_type == "rps"
-
-    config = SFTConfig(score_loss_type="emd")
-    yaml_path = tmp_path / "config.yaml"
-    config.save_yaml(yaml_path)
-    assert SFTConfig.from_yaml(yaml_path).score_loss_type == "emd"
-    json_path = tmp_path / "config.json"
-    config.save_json(json_path)
-    assert SFTConfig.from_json(json_path).score_loss_type == "emd"
-
-    legacy = SFTConfig.from_dict({"batch_size": 8})
-    assert legacy.score_loss_type == "rps"
 
 
 @pytest.mark.parametrize(
@@ -129,24 +66,6 @@ def test_sft_trainer_passes_score_loss_type_to_loss_fn(
     assert type(trainer.loss_fn.score_loss_fn) is expected_class
 
 
-def test_sft_config_label_smoothing_default_and_roundtrip(tmp_path: Path) -> None:
-    """`label_smoothing` の既定と、YAML、JSON を経由した保持を確かめる。
-
-    既定は平滑化の無い CE である。旧い設定ファイル (キー無し) は既定で読み込まれる。
-    """
-    assert SFTConfig().label_smoothing == 0.0
-
-    config = SFTConfig(label_smoothing=0.01)
-    yaml_path = tmp_path / "config.yaml"
-    config.save_yaml(yaml_path)
-    assert SFTConfig.from_yaml(yaml_path).label_smoothing == 0.01
-    json_path = tmp_path / "config.json"
-    config.save_json(json_path)
-    assert SFTConfig.from_json(json_path).label_smoothing == 0.01
-
-    assert SFTConfig.from_dict({"batch_size": 8}).label_smoothing == 0.0
-
-
 @pytest.mark.parametrize("label_smoothing", [0.0, 0.01], ids=["e0", "e001"])
 def test_sft_trainer_passes_label_smoothing_to_choice_loss_fn(
     tmp_path: Path, label_smoothing: float
@@ -170,32 +89,6 @@ def test_sft_trainer_passes_label_smoothing_to_choice_loss_fn(
     choice_loss_fn = trainer.loss_fn.choice_loss_fn
     assert isinstance(choice_loss_fn, LabelSmoothedFocalLoss)
     assert choice_loss_fn.label_smoothing == label_smoothing
-
-
-def test_sft_config_noul_loss_fields_default_and_roundtrip(tmp_path: Path) -> None:
-    """`noul_loss_type` と `noul_label_smoothing` の既定と、YAML、JSON を経由した保持を確かめる。
-
-    既定は平滑化の無い BCE である。旧い設定ファイル (キー無し) は既定で読み込まれる。
-    """
-    default = SFTConfig()
-    assert default.noul_loss_type == "bce"
-    assert default.noul_label_smoothing == 0.0
-
-    config = SFTConfig(noul_loss_type="asl", noul_label_smoothing=0.05)
-    yaml_path = tmp_path / "config.yaml"
-    config.save_yaml(yaml_path)
-    loaded_yaml = SFTConfig.from_yaml(yaml_path)
-    assert loaded_yaml.noul_loss_type == "asl"
-    assert loaded_yaml.noul_label_smoothing == 0.05
-    json_path = tmp_path / "config.json"
-    config.save_json(json_path)
-    loaded_json = SFTConfig.from_json(json_path)
-    assert loaded_json.noul_loss_type == "asl"
-    assert loaded_json.noul_label_smoothing == 0.05
-
-    legacy = SFTConfig.from_dict({"batch_size": 8})
-    assert legacy.noul_loss_type == "bce"
-    assert legacy.noul_label_smoothing == 0.0
 
 
 @pytest.mark.parametrize(
@@ -244,103 +137,6 @@ def test_sft_trainer_passes_noul_label_smoothing_to_loss_fn(tmp_path: Path) -> N
     noul_loss_fn = trainer.loss_fn.noul_loss_fn
     assert isinstance(noul_loss_fn, AsymmetricBCELoss)
     assert noul_loss_fn.label_smoothing == 0.05
-
-
-def test_masked_cross_entropy_loss_padding_immunity() -> None:
-    """パディング候補のロジットが損失計算に影響を与えないことの検証。
-
-    有効候補のみの損失値と、パディング候補に極端な値(巨大な正の値)を
-    代入したマスク付き損失値が一致することを確認する。
-    """
-    # サンプル0は2択、サンプル1は3択
-    op_mask = torch.tensor(
-        [
-            [True, True, False, False],
-            [True, True, True, False],
-        ],
-        dtype=torch.bool,
-    )
-    labels = torch.tensor([1, 0], dtype=torch.long)
-
-    # 基準ロジット
-    logits_base = torch.tensor(
-        [
-            [1.0, 2.0, -100.0, -100.0],
-            [3.0, 1.0, 0.5, -100.0],
-        ],
-        dtype=torch.float32,
-    )
-
-    # 無効候補にノイズや極端に大きなロジットを入れたテンソル
-    logits_noisy = logits_base.clone()
-    logits_noisy[0, 2:] = 999.0  # 本来なら Softmax を歪ませる巨大な値
-    logits_noisy[1, 3] = 999.0
-
-    loss_fn = MaskedCrossEntropyLoss(mask_value=-1e4)
-
-    loss_base = loss_fn(logits_base, labels, op_mask)
-    loss_noisy = loss_fn(logits_noisy, labels, op_mask)
-
-    # マスクにより無効候補の値が遮断され、損失が完全に一致すること
-    assert torch.isclose(loss_base, loss_noisy, atol=1e-5), (
-        f"損失が一致しません: base={loss_base.item()}, noisy={loss_noisy.item()}。"
-    )
-
-
-def test_metrics_tracker_aggregation() -> None:
-    """MetricsTracker の多面的集計(Choice, Score MAE, Noul, 合成ネガティブ)の検証。"""
-    tracker = MetricsTracker()
-
-    logits = torch.tensor(
-        [
-            [2.0, 0.5, -10.0],  # sample 0: pred=0, label=0 (正解), 2択
-            [0.1, 1.8, 0.2],  # sample 1: pred=1, label=2 (不正解), 3択
-            [3.0, 0.1, -10.0],  # sample 2: pred=0 (true), label=0, 2択
-        ],
-        dtype=torch.float32,
-    )
-    labels = torch.tensor([0, 2, 0], dtype=torch.long)
-    op_mask = torch.tensor(
-        [
-            [True, True, False],
-            [True, True, True],
-            [True, True, False],
-        ],
-        dtype=torch.bool,
-    )
-    question_types = [
-        QuestionType.CHOICE.value,
-        QuestionType.SCORE.value,
-        QuestionType.NOUL.value,
-    ]
-    is_negatives = [False, True, False]
-
-    tracker.update(
-        loss=0.5,
-        logits=logits,
-        labels=labels,
-        op_mask=op_mask,
-        question_types=question_types,
-        is_negatives=is_negatives,
-    )
-
-    metrics = tracker.compute()
-
-    # 全体精度: 3サンプル中2正解 -> 2/3 = 0.6667
-    assert metrics["total_samples"] == 3
-    assert metrics["accuracy"] == pytest.approx(0.6667, abs=1e-3)
-
-    # タイプ別
-    assert metrics["choice_accuracy"] == 1.0
-    assert metrics["score_accuracy"] == 0.0
-    assert "score_mae" in metrics
-    assert metrics["noul_accuracy"] == 1.0
-
-    # バケット別 (2択が2件、3択が1件)
-    assert metrics["bucket_2_total"] == 2
-    assert metrics["bucket_2_accuracy"] == 1.0
-    assert metrics["bucket_3_5_total"] == 1
-    assert metrics["bucket_3_5_accuracy"] == 0.0
 
 
 def test_sft_trainer_dry_run(tmp_path: Path) -> None:
@@ -425,50 +221,6 @@ def test_sft_trainer_dry_run(tmp_path: Path) -> None:
     assert (test_trainer.run_dir / "run_metadata.json").exists()
     assert (test_trainer.run_dir / "metrics_history.json").exists()
     assert (test_trainer.run_dir / "final_summary.md").exists()
-
-
-def test_composite_metric_calculation() -> None:
-    """MetricsTracker における複合評価指標 (composite_metric) 算出の検証。"""
-    tracker = MetricsTracker()
-
-    # Choice, Score, Noul の3サンプルを投入
-    # sample 0: Choice 正解 (acc=1.0)
-    # sample 1: Score 誤差 0.5 (mae=0.5 -> score_component = 1.0 - 0.5 = 0.5)
-    # sample 2: Noul 正解 (acc=1.0)
-    logits = torch.tensor(
-        [
-            [2.0, 0.0],
-            [0.0, 2.0],
-            [2.0, 0.0],
-        ],
-        dtype=torch.float32,
-    )
-    labels = torch.tensor([0, 1, 0], dtype=torch.long)
-    op_mask = torch.tensor([[True, True], [True, True], [True, True]], dtype=torch.bool)
-    question_types = [
-        QuestionType.CHOICE.value,
-        QuestionType.SCORE.value,
-        QuestionType.NOUL.value,
-    ]
-
-    tracker.update(
-        loss=0.3,
-        logits=logits,
-        labels=labels,
-        op_mask=op_mask,
-        question_types=question_types,
-    )
-
-    metrics = tracker.compute()
-    assert "composite_metric" in metrics
-    # composite_score = 0.50 * 1.0 + 0.25 * (1.0 - 0.5) + 0.25 * 1.0
-    # 期待値: 0.50 + 0.125 + 0.25 = 0.875 -> 0.875
-    expected_composite = (
-        0.50 * 1.0 + 0.25 * (1.0 - min(metrics["score_mae"], 1.0)) + 0.25 * 1.0
-    )
-    assert metrics["composite_metric"] == pytest.approx(
-        round(expected_composite, 4), abs=1e-3
-    )
 
 
 def test_evaluate_position_bias(tmp_path: Path) -> None:
@@ -677,26 +429,6 @@ def test_save_checkpoint_includes_backbone_config(tmp_path: Path) -> None:
     assert (ckpt_dir / "tokenizer" / "tokenizer.json").exists()
 
 
-def test_sft_config_description_bias_weight_default_and_roundtrip(
-    tmp_path: Path,
-) -> None:
-    """`description_bias_weight` の既定が 0 (無効) で、YAML、JSON を経由しても保たれることを確かめる。
-
-    旧い設定ファイル (キー無し) は既定の 0 として読み込まれる。
-    """
-    assert SFTConfig().description_bias_weight == 0.0
-
-    config = SFTConfig(description_bias_weight=0.03)
-    yaml_path = tmp_path / "config.yaml"
-    config.save_yaml(yaml_path)
-    assert SFTConfig.from_yaml(yaml_path).description_bias_weight == 0.03
-    json_path = tmp_path / "config.json"
-    config.save_json(json_path)
-    assert SFTConfig.from_json(json_path).description_bias_weight == 0.03
-
-    assert SFTConfig.from_dict({"batch_size": 8}).description_bias_weight == 0.0
-
-
 @pytest.mark.parametrize("weight", [0.0, 0.03], ids=["off", "on"])
 def test_sft_trainer_passes_description_bias_weight_to_loss_fn(
     tmp_path: Path, weight: float
@@ -782,20 +514,6 @@ def test_sft_trainer_train_epoch_passes_has_description_to_loss_fn(
     for received in spy.received:
         assert received is not None
         assert received.tolist() == flags.tolist()
-
-
-def test_sft_config_type_sampling_alpha_default_and_roundtrip(tmp_path: Path) -> None:
-    """`type_sampling_alpha` の既定が 0.5 で、YAML、JSON を経由しても保たれることを確かめる。"""
-    assert SFTConfig().type_sampling_alpha == 0.5
-
-    config = SFTConfig(type_sampling_alpha=1.0)
-    yaml_path = config.save_yaml(tmp_path / "config.yaml")
-    assert SFTConfig.from_yaml(yaml_path).type_sampling_alpha == 1.0
-    json_path = config.save_json(tmp_path / "config.json")
-    assert SFTConfig.from_json(json_path).type_sampling_alpha == 1.0
-
-    # キーが無い旧い設定は、既定値で読み込まれる。
-    assert SFTConfig.from_dict({"batch_size": 8}).type_sampling_alpha == 0.5
 
 
 @pytest.mark.parametrize("alpha", [-0.5, float("nan"), float("inf")])
@@ -1012,30 +730,6 @@ def test_accelerate_prepare_drives_type_sampler_epoch_from_iteration_count() -> 
     assert first == order_at(0)
     assert second == order_at(1)
     assert first != second
-
-
-def test_sft_config_type_diagnostics_fields_default_and_roundtrip(
-    tmp_path: Path,
-) -> None:
-    """型ごとの勾配ノルムの間隔と、確信を持った誤りの閾値の既定、保存、旧い設定の読み込みを確かめる。"""
-    default = SFTConfig()
-    assert default.type_grad_norm_interval == 100
-    assert default.confident_wrong_threshold == 0.05
-
-    config = SFTConfig(type_grad_norm_interval=7, confident_wrong_threshold=0.2)
-    yaml_path = config.save_yaml(tmp_path / "config.yaml")
-    restored_yaml = SFTConfig.from_yaml(yaml_path)
-    assert restored_yaml.type_grad_norm_interval == 7
-    assert restored_yaml.confident_wrong_threshold == 0.2
-    json_path = config.save_json(tmp_path / "config.json")
-    restored_json = SFTConfig.from_json(json_path)
-    assert restored_json.type_grad_norm_interval == 7
-    assert restored_json.confident_wrong_threshold == 0.2
-
-    # キーが無い旧い設定は、既定値で読み込まれる。
-    legacy = SFTConfig.from_dict({"batch_size": 8})
-    assert legacy.type_grad_norm_interval == 100
-    assert legacy.confident_wrong_threshold == 0.05
 
 
 @pytest.mark.parametrize(
@@ -1886,28 +1580,6 @@ def _patch_token_lengths(
 
     monkeypatch.setattr("training.trainer.compute_token_lengths", fake_lengths)
     return calls
-
-
-def test_sft_config_length_grouping_fields_default_and_roundtrip(
-    tmp_path: Path,
-) -> None:
-    """長さ順のバッチ化の設定の既定、保存、旧い設定の読み込みを確かめる。"""
-    default = SFTConfig()
-    assert default.length_grouping is True
-    assert default.length_group_chunk_multiplier == 50
-
-    config = SFTConfig(length_grouping=False, length_group_chunk_multiplier=7)
-    restored_yaml = SFTConfig.from_yaml(config.save_yaml(tmp_path / "config.yaml"))
-    assert restored_yaml.length_grouping is False
-    assert restored_yaml.length_group_chunk_multiplier == 7
-    restored_json = SFTConfig.from_json(config.save_json(tmp_path / "config.json"))
-    assert restored_json.length_grouping is False
-    assert restored_json.length_group_chunk_multiplier == 7
-
-    # キーが無い旧い設定は、既定値で読み込まれる。
-    legacy = SFTConfig.from_dict({"batch_size": 8})
-    assert legacy.length_grouping is True
-    assert legacy.length_group_chunk_multiplier == 50
 
 
 @pytest.mark.parametrize("multiplier", [0, -1])

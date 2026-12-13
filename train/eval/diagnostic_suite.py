@@ -57,6 +57,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from common.git_state import read_git_state
 from eval.choice_diagnostic import (
     CONDITIONS,
     INCLUDE_CATCH_ALL_OPTION,
@@ -1290,26 +1291,8 @@ def _get_ok(url: str) -> bool:
 
 
 def _git_state() -> tuple[str | None, bool | None]:
-    """リポジトリの HEAD と、作業ツリーの変更の有無を返す。取得できなければ None とする。"""
-    cwd = Path(__file__).resolve().parent
-    try:
-        commit = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        status = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-    except (OSError, subprocess.CalledProcessError):
-        return None, None
-    return commit, bool(status.strip())
+    """リポジトリの HEAD と、作業ツリーの変更の有無を返す。どちらかを取得できなければ、両方 None とする。"""
+    return read_git_state(Path(__file__).resolve().parent)
 
 
 def _now() -> str:

@@ -7,7 +7,6 @@
 
 import logging
 import platform
-import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,6 +33,8 @@ from calibration.evaluator import (
     compute_masked_nll,
 )
 from calibration.reporter import CalibrationReporter
+from common.device import describe_device
+from common.git_state import read_git_commit, read_git_dirty
 from contract import CalibrationConfig, TemperatureMap
 from data.schema import QuestionType
 
@@ -156,34 +157,10 @@ def collect_env_metadata(config: CalibrationRunConfig) -> dict[str, Any]:
     Returns:
         dict[str, Any]: 環境メタデータ辞書。
     """
-    git_commit = "unknown"
-    git_dirty = False
-    try:
-        commit_res = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if commit_res.returncode == 0:
-            git_commit = commit_res.stdout.strip()
+    git_commit = read_git_commit() or "unknown"
+    git_dirty = bool(read_git_dirty())
 
-        status_res = subprocess.run(
-            ["git", "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if status_res.returncode == 0:
-            git_dirty = len(status_res.stdout.strip()) > 0
-    except (subprocess.SubprocessError, OSError) as e:
-        logger.warning("Git 情報の取得に失敗しました: %s.", e)
-
-    device_name = "cpu"
-    if torch.cuda.is_available():
-        device_name = torch.cuda.get_device_name(0)
-    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-        device_name = "Apple Silicon MPS"
+    device_name = describe_device()
 
     return {
         "timestamp": datetime.now(tz=UTC).isoformat(),

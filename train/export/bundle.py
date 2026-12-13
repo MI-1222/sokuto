@@ -11,7 +11,6 @@ import json
 import logging
 import platform
 import shutil
-import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +19,7 @@ import onnxruntime
 import torch
 from transformers import PreTrainedModel, PreTrainedTokenizerFast
 
+from common.git_state import read_git_state
 from contract import METADATA_KEY_CONTRACT_VERSION, CalibrationConfig
 
 if TYPE_CHECKING:
@@ -34,25 +34,12 @@ def get_git_info() -> tuple[str, bool]:
 
     Returns:
         tuple[str, bool]: (コミットハッシュ, 変更有無フラグ)。
+            どちらかを取得できなければ、`unknown` と False。
     """
-    try:
-        commit = (
-            subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL
-            )
-            .decode("utf-8")
-            .strip()
-        )
-        status = (
-            subprocess.check_output(
-                ["git", "status", "--porcelain"], stderr=subprocess.DEVNULL
-            )
-            .decode("utf-8")
-            .strip()
-        )
-        return commit, len(status) > 0
-    except (subprocess.SubprocessError, OSError):
+    commit, dirty = read_git_state()
+    if commit is None or dirty is None:
         return "unknown", False
+    return commit, dirty
 
 
 def write_bundle_calibration(

@@ -15,7 +15,12 @@ from onnx import TensorProto, helper
 from transformers import PreTrainedTokenizerFast
 
 from contract import CalibrationConfig
-from export.bundle import create_artifact_bundle, write_bundle_calibration
+from export import bundle
+from export.bundle import (
+    create_artifact_bundle,
+    get_git_info,
+    write_bundle_calibration,
+)
 from export.exporter import export_onnx_model
 from export.validator import validate_onnx_parity
 from models.decision_head import JevDecisionModel
@@ -274,3 +279,23 @@ def test_artifact_bundle_creation(
     assert "git_commit" in metadata
     assert "environment" in metadata
     assert metadata["validation_summary"]["passed"] is True
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (("abc123", True), ("abc123", True)),
+        (("abc123", False), ("abc123", False)),
+        ((None, None), ("unknown", False)),
+    ],
+    ids=["dirty", "clean", "unavailable"],
+)
+def test_get_git_info_falls_back_to_unknown(
+    state: tuple[str | None, bool | None],
+    expected: tuple[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Git の情報を取得できなければ、`unknown` と False を記録に使う。"""
+    monkeypatch.setattr(bundle, "read_git_state", lambda: state)
+
+    assert get_git_info() == expected

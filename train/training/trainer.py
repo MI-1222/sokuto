@@ -11,8 +11,6 @@ import json
 import logging
 import os
 import platform
-import random
-import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,6 +31,9 @@ from transformers import (
     get_cosine_schedule_with_warmup,
 )
 
+from common.device import describe_device
+from common.git_state import read_git_commit, read_git_dirty
+from common.seed import set_seed
 from data.builders import UnifiedDatasetBuilder
 from data.dataset import JevDataset, pad_jev_collate_fn
 from data.formatter import format_prompt, tokenize_sample
@@ -69,20 +70,6 @@ from training.validation_metrics import ValidationSampleCollector
 logger = logging.getLogger(__name__)
 
 
-def set_seed(seed: int) -> None:
-    """全乱数生成器のシードを一括初期化し、厳密な再現性を確保する。
-
-    Args:
-        seed (int): 乱数シード。
-    """
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-    logger.info("乱数シードを %d に固定しました。", seed)
-
-
 def collect_run_metadata(config: SFTConfig) -> dict[str, Any]:
     """実行環境の情報(Git コミット、ライブラリバージョン、ハードウェア情報)を収集する。
 
@@ -92,37 +79,13 @@ def collect_run_metadata(config: SFTConfig) -> dict[str, Any]:
     Returns:
         dict[str, Any]: 環境メタデータ辞書。
     """
-    git_commit = "unknown"
-    git_dirty = False
-    try:
-        commit_res = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if commit_res.returncode == 0:
-            git_commit = commit_res.stdout.strip()
-
-        status_res = subprocess.run(
-            ["git", "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if status_res.returncode == 0:
-            git_dirty = len(status_res.stdout.strip()) > 0
-    except (subprocess.SubprocessError, OSError) as e:
-        logger.warning("Git 情報の取得に失敗しました: %s。", e)
+    git_commit = read_git_commit() or "unknown"
+    git_dirty = bool(read_git_dirty())
 
     import accelerate
     import transformers
 
-    device_name = "cpu"
-    if torch.cuda.is_available():
-        device_name = torch.cuda.get_device_name(0)
-    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-        device_name = "Apple Silicon MPS"
+    device_name = describe_device()
 
     return {
         "timestamp": datetime.now(tz=UTC).isoformat(),

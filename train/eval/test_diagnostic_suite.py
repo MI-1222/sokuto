@@ -1946,3 +1946,19 @@ def test_main_run_passes_and_records_catch_all_option(
     ]
     manifest = json.loads((output_dir / "suite.json").read_text(encoding="utf-8"))
     assert manifest["include_catch_all"] is expected
+
+
+def test_git_state_reads_repository_of_this_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """実行したディレクトリによらず、このモジュールのあるリポジトリの状態を読む。"""
+    seen: list[Path | None] = []
+
+    def fake_read_git_state(cwd: Path | None = None) -> tuple[str, bool]:
+        seen.append(cwd)
+        return "abc123", False
+
+    monkeypatch.setattr(diagnostic_suite, "read_git_state", fake_read_git_state)
+
+    assert diagnostic_suite._git_state() == ("abc123", False)
+    assert seen == [Path(diagnostic_suite.__file__).resolve().parent]

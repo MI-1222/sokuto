@@ -18,6 +18,7 @@ from transformers import ModernBertConfig, ModernBertModel
 from contract import DEFAULT_MASK_VALUE
 from data.schema import QuestionType
 from models.decision_head import FiLMTypedDecisionHead, JevDecisionModel
+from training import rlcd_trainer
 from training.rlcd_config import RLCDConfig
 from training.rlcd_loss import (
     RLCDLoss,
@@ -810,3 +811,30 @@ def test_rlcd_trainer_copies_base_config_to_checkpoints() -> None:
         for name in ("best_checkpoint", "final_checkpoint"):
             copied = output_dir / name / "config.json"
             assert copied.read_text(encoding="utf-8") == base_config_text
+
+
+@pytest.mark.parametrize(
+    ("commit", "dirty", "expected"),
+    [
+        ("abc123", True, ("abc123", True)),
+        ("abc123", False, ("abc123", False)),
+        (None, True, ("unknown", True)),
+        (None, None, ("unknown", False)),
+    ],
+    ids=["dirty", "clean", "commit_unavailable", "unavailable"],
+)
+def test_collect_rlcd_run_metadata_records_git_state(
+    commit: str | None,
+    dirty: bool | None,
+    expected: tuple[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Git の情報を項目ごとに記録する。取得できない項目は、コミットを `unknown`、変更の有無を False とする。"""
+    monkeypatch.setattr(rlcd_trainer, "read_git_commit", lambda: commit)
+    monkeypatch.setattr(rlcd_trainer, "read_git_dirty", lambda: dirty)
+    monkeypatch.setattr(rlcd_trainer, "describe_device", lambda: "Fake GPU")
+
+    metadata = rlcd_trainer.collect_rlcd_run_metadata(RLCDConfig())
+
+    assert (metadata["git_commit"], metadata["git_dirty"]) == expected
+    assert metadata["device_name"] == "Fake GPU"

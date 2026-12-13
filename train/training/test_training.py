@@ -26,6 +26,7 @@ from data.schema import QuestionType, UnifiedSample
 from data.type_sampler import TypeTemperatureSampler
 from models.backbone import DEFAULT_MODERNBERT_MODEL_ID, prepare_backbone_and_tokenizer
 from models.decision_head import FiLMTypedDecisionHead, JevDecisionModel
+from training import trainer
 from training.config import SFTConfig
 from training.loss import (
     AsymmetricBCELoss,
@@ -2544,3 +2545,30 @@ def test_sft_trainer_train_summary_has_no_padding_plan_without_grouping(
     assert summary["padding_plan"] is None
     text = (trainer.run_dir / "final_summary.md").read_text(encoding="utf-8")
     assert "Padding" not in text
+
+
+@pytest.mark.parametrize(
+    ("commit", "dirty", "expected"),
+    [
+        ("abc123", True, ("abc123", True)),
+        ("abc123", False, ("abc123", False)),
+        (None, True, ("unknown", True)),
+        (None, None, ("unknown", False)),
+    ],
+    ids=["dirty", "clean", "commit_unavailable", "unavailable"],
+)
+def test_collect_run_metadata_records_git_state(
+    commit: str | None,
+    dirty: bool | None,
+    expected: tuple[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Git の情報を項目ごとに記録する。取得できない項目は、コミットを `unknown`、変更の有無を False とする。"""
+    monkeypatch.setattr(trainer, "read_git_commit", lambda: commit)
+    monkeypatch.setattr(trainer, "read_git_dirty", lambda: dirty)
+    monkeypatch.setattr(trainer, "describe_device", lambda: "Fake GPU")
+
+    metadata = trainer.collect_run_metadata(SFTConfig())
+
+    assert (metadata["git_commit"], metadata["git_dirty"]) == expected
+    assert metadata["device"] == "Fake GPU"

@@ -14,6 +14,7 @@ from torch import Tensor, nn
 from transformers import PreTrainedModel
 
 from contract import (
+    DEFAULT_MASK_VALUE,
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
     TENSOR_LOGITS,
@@ -26,7 +27,6 @@ from contract import (
 )
 from data.schema import QuestionType
 from models.decision_head import (
-    DEFAULT_MASK_VALUE,
     FiLMTypedDecisionHead,
     OptionGatherLayer,
     build_question_type_ids,
@@ -104,7 +104,7 @@ class CrossAttentionBlock(nn.Module):
         1. Query を線形変換し [B, num_heads, L_q, head_dim] に展開する。
         2. Key および Value を線形変換し [B, num_heads, L_s, head_dim] に展開する。
         3. Scaled Dot-Product 注意スコア [B, num_heads, L_q, L_s] を計算する。
-        4. `key_mask` が提供されている場合、State 無効位置を -1e4 でマスクする。
+        4. `key_mask` が提供されている場合、State 無効位置を `DEFAULT_MASK_VALUE` でマスクする。
         5. Softmax と Dropout を経て Value と内積し、出力線形射影を行う。
         6. 残差接続と LayerNorm、および FFN と LayerNorm を適用する。
 

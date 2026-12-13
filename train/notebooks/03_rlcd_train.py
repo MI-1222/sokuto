@@ -97,8 +97,8 @@ def _():
     import torch
     from torch import nn
 
+    from contract import DEFAULT_MASK_VALUE
     from data.schema import QuestionType
-    from training.loss import DEFAULT_MASK_VALUE
     from training.rlcd_config import RLCDConfig
     from training.rlcd_loss import (
         RLCDLoss,

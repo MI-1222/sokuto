@@ -15,10 +15,10 @@ import torch
 from torch import Tensor, nn
 from transformers import AutoConfig, AutoModel, ModernBertConfig, ModernBertModel
 
+from contract import DEFAULT_MASK_VALUE
 from data.schema import QuestionType
 from export.exporter import DEFAULT_OPSET_VERSION
 from models.decision_head import (
-    DEFAULT_MASK_VALUE,
     NUM_QUESTION_TYPES,
     QUESTION_TYPE_IDS,
     ChoiceHead,

@@ -10,9 +10,8 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from contract import DEFAULT_MASK_VALUE
 from pipeline.self_evolution.config import DistillationConfig
-
-DEFAULT_MASK_VALUE = -1e4
 
 
 def compute_odir_penalty(logits: Tensor, op_mask: Tensor | None = None) -> Tensor:

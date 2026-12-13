@@ -9,8 +9,8 @@ import math
 import torch
 from transformers import ModernBertConfig, ModernBertModel
 
+from contract import DEFAULT_MASK_VALUE
 from models.long_context import (
-    DEFAULT_MASK_VALUE,
     LateChunkingPooling,
     ParallelClauseNoulScanner,
     TopKChunkCrossAttention,

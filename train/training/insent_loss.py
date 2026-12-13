@@ -17,6 +17,8 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from contract import DEFAULT_MASK_VALUE
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_TEMPERATURE = 0.05
@@ -130,7 +132,7 @@ class InSeNTLoss(nn.Module):
             # 同一文書内の全チャンクとのコサイン類似度
             sim_b = torch.matmul(c_norm[b], q_norm[b]) / self.temperature  # [N]
             # 無効チャンクをマスク
-            sim_b = sim_b.masked_fill(~valid_mask_b, -1e4)
+            sim_b = sim_b.masked_fill(~valid_mask_b, DEFAULT_MASK_VALUE)
 
             # 有効チャンク数が 2 以上のときのみ対照損失を計算 (他チャンクが存在する)
             num_valid = int(valid_mask_b.sum().item())

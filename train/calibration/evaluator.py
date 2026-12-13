@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from scipy import stats
 from torch import Tensor
 
-from training.loss import DEFAULT_MASK_VALUE
+from contract import DEFAULT_MASK_VALUE
 from training.scoring import compute_rps_loss
 
 

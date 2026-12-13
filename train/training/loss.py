@@ -13,11 +13,9 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from contract import DEFAULT_MASK_VALUE
 from data.schema import QuestionType
 from training.insent_loss import InSeNTLoss
-
-DEFAULT_MASK_VALUE = -1e4
-"""無効候補に適用する負の無限大代替値。半精度アンダーフローや NaN を防止する。"""
 
 CHOICE_TYPE_KEY = QuestionType.CHOICE.value
 """Choice の型名。損失の型別の内訳 (`TypeLosses`) のキーに使う。"""
@@ -100,7 +98,7 @@ def compute_masked_loss(
         logits (Tensor): 未マスクのロジットテンソル `[batch_size, num_options]`。
         labels (Tensor): 正解候補インデックス `[batch_size]`。
         op_mask (Tensor): 有効候補マスク `[batch_size, num_options]` (有効: True, 無効: False)。
-        mask_value (float): 無効候補に代入する値 (デフォルト: -1e4)。
+        mask_value (float): 無効候補に代入する値 (既定は `DEFAULT_MASK_VALUE`)。
 
     Returns:
         Tensor: スカラー損失テンソル。
@@ -818,8 +816,12 @@ class SymmetryRegularizationLoss(nn.Module):
         Returns:
             Tensor: スカラー対称性正則化損失。
         """
-        orig_probs = F.softmax(orig_logits.masked_fill(~op_mask, -1e4), dim=-1)
-        perm_probs = F.softmax(perm_logits.masked_fill(~op_mask, -1e4), dim=-1)
+        orig_probs = F.softmax(
+            orig_logits.masked_fill(~op_mask, DEFAULT_MASK_VALUE), dim=-1
+        )
+        perm_probs = F.softmax(
+            perm_logits.masked_fill(~op_mask, DEFAULT_MASK_VALUE), dim=-1
+        )
 
         # orig_probs を perm_indices で並び替えて perm_probs と比較
         permuted_orig_probs = torch.gather(orig_probs, dim=1, index=perm_indices)

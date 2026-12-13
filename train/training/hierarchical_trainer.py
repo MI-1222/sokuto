@@ -22,6 +22,7 @@ from transformers import (
     get_cosine_schedule_with_warmup,
 )
 
+from contract import DEFAULT_MASK_VALUE
 from data.hierarchical import HierarchicalMapping
 from data.hierarchical_dataset import (
     HierarchicalJevDataset,
@@ -418,7 +419,9 @@ class HierarchicalSFTTrainer:
                 question_type=QuestionType.CHOICE,
             )
             coarse_logits = _extract_logits(coarse_output)
-            masked_coarse_logits = coarse_logits.masked_fill(~coarse_op_mask, -1e4)
+            masked_coarse_logits = coarse_logits.masked_fill(
+                ~coarse_op_mask, DEFAULT_MASK_VALUE
+            )
             coarse_probs = F.softmax(masked_coarse_logits, dim=-1)
             pred_coarse = coarse_probs.argmax(dim=-1)
 
@@ -435,7 +438,9 @@ class HierarchicalSFTTrainer:
                 question_type=QuestionType.CHOICE,
             )
             fine_logits = _extract_logits(fine_output)
-            masked_fine_logits = fine_logits.masked_fill(~fine_op_mask, -1e4)
+            masked_fine_logits = fine_logits.masked_fill(
+                ~fine_op_mask, DEFAULT_MASK_VALUE
+            )
             fine_probs = F.softmax(masked_fine_logits, dim=-1)
             pred_fine = fine_probs.argmax(dim=-1)
 

@@ -15,6 +15,7 @@ from torch import Tensor, nn
 from transformers import PreTrainedModel
 
 from contract import (
+    DEFAULT_MASK_VALUE,
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
     TENSOR_LOGITS,
@@ -24,9 +25,6 @@ from contract import (
 from data.schema import QuestionType
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_MASK_VALUE = -1e4
-"""無効候補に適用する負の無限大代替値。半精度アンダーフローや NaN を防止する。"""
 
 QUESTION_TYPE_IDS: dict[QuestionType, int] = {
     QuestionType.CHOICE: 0,
@@ -217,7 +215,7 @@ class SetAttentionBlock(nn.Module):
         内部ロジック:
         1. Q, K, V を線形変換し、[B, num_heads, K, head_dim] に転置する。
         2. Scaled Dot-Product Attention を計算する: scores = Q K^T / sqrt(d_k)。
-        3. `op_mask` が提供されている場合、無効候補位置の注意重みを -1e4 で遮断する。
+        3. `op_mask` が提供されている場合、無効候補位置の注意重みを `DEFAULT_MASK_VALUE` で遮断する。
         4. Softmax 正規化および V との内積により集約表現を得る。
         5. 出力線形変換、残差加算、および LayerNorm 正規化を施す。
 
@@ -279,7 +277,7 @@ class ChoiceHead(nn.Module):
 
     数理仕様:
     $$z_i = W_2 \\cdot \\text{GELU}(W_1 h_i + b_1) + b_2$$
-    無効候補スロットに対しては負のマスク値 (デフォルト: -1e4) を付与する。
+    無効候補スロットに対しては負のマスク値 (既定は `DEFAULT_MASK_VALUE`) を付与する。
     """
 
     def __init__(

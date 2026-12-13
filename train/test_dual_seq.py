@@ -17,6 +17,7 @@ import torch
 from transformers import AutoConfig, AutoModel, AutoTokenizer, PreTrainedTokenizerFast
 
 from contract import (
+    DEFAULT_MASK_VALUE,
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
     TENSOR_OP_INDICES,
@@ -28,7 +29,7 @@ from contract import (
     TOKEN_OPTION_MARKER,
 )
 from export.export_dual import export_dual_models
-from models.decision_head import DEFAULT_MASK_VALUE, FiLMTypedDecisionHead
+from models.decision_head import FiLMTypedDecisionHead
 from models.dual_seq import (
     AnchorPoolingLayer,
     ContextAwareGating,

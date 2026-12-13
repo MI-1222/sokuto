@@ -16,9 +16,9 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 from transformers import PreTrainedModel
 
-logger = logging.getLogger(__name__)
+from contract import DEFAULT_MASK_VALUE
 
-DEFAULT_MASK_VALUE = -1e4
+logger = logging.getLogger(__name__)
 
 
 class YaRNScaledRotaryEmbedding(nn.Module):

@@ -27,6 +27,7 @@ import torch
 from numpy.typing import NDArray
 from torch import Tensor
 
+from contract import DEFAULT_MASK_VALUE
 from eval.metrics import (
     adaptive_bin_count,
     adaptive_ece,
@@ -38,7 +39,6 @@ from eval.metrics import (
 )
 from training.loss import (
     CHOICE_TYPE_KEY,
-    DEFAULT_MASK_VALUE,
     NOUL_TYPE_KEY,
     SCORE_TYPE_KEY,
     resolve_question_type_key,

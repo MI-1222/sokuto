@@ -11,8 +11,8 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from contract import DEFAULT_MASK_VALUE
 from data.schema import QuestionType
-from training.loss import DEFAULT_MASK_VALUE
 from training.rlcd_config import RLCDConfig
 from training.scoring import compute_composite_scores, get_normalized_probabilities
 

@@ -19,8 +19,8 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from contract import DEFAULT_MASK_VALUE
 from data.schema import QuestionType
-from training.loss import DEFAULT_MASK_VALUE
 from training.scoring_config import ScoringConfig
 
 

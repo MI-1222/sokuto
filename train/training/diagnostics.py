@@ -10,8 +10,8 @@ from typing import Any
 import torch
 from torch import Tensor, nn
 
+from contract import DEFAULT_MASK_VALUE
 from training.loss import (
-    DEFAULT_MASK_VALUE,
     SCORE_TYPE_KEY,
     TypeLosses,
     resolve_question_type_key,

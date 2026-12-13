@@ -15,9 +15,9 @@ from torch import nn
 from torch.utils.data import DataLoader
 from transformers import ModernBertConfig, ModernBertModel
 
+from contract import DEFAULT_MASK_VALUE
 from data.schema import QuestionType
 from models.decision_head import FiLMTypedDecisionHead, JevDecisionModel
-from training.loss import DEFAULT_MASK_VALUE
 from training.rlcd_config import RLCDConfig
 from training.rlcd_loss import (
     RLCDLoss,

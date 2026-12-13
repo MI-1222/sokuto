@@ -17,6 +17,8 @@ SFT と粗密の SFT が使う損失です。型が混ざったバッチの複�
 
 矢印は import の向きです (主なものだけ)。
 
+各要素は、このディレクトリのファイルを青の太い枠、ほかの場所を灰色の点線の枠で表します。
+
 ```mermaid
 flowchart LR
   loss["loss"] --> parts["choice_losses、score_losses、noul_losses、auxiliary_losses"]
@@ -24,6 +26,10 @@ flowchart LR
   sft["training/sft"] -->|"trainer、diagnostics"| loss
   sft -->|"diagnostics、validation_metrics"| type_keys
   hierarchical["training/hierarchical（hierarchical_loss）"] -->|"Choice の損失"| parts
+  classDef own fill:#dbe7f7,stroke:#3f6aa8,stroke-width:2px,color:#1b2430
+  classDef ext fill:#f4f4f2,stroke:#9a9a96,stroke-width:1px,stroke-dasharray:4 3,color:#4a4a48
+  class loss,parts,type_keys own
+  class sft,hierarchical ext
 ```
 
 ## 担当する範囲

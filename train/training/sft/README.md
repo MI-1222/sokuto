@@ -36,6 +36,8 @@ SFT の設定、データ、学習ループ、学習中の指標と診断です�
 
 矢印は import の向きです (主なものだけ)。
 
+各要素は、このディレクトリのファイルを青の太い枠、ほかの場所を灰色の点線の枠で表します。
+
 ```mermaid
 flowchart LR
   run_sft["run_sft"] --> trainer["trainer"]
@@ -53,6 +55,10 @@ flowchart LR
   validation -.->|"validation_metrics だけ"| harness["eval/harness/metrics"]
   sft_data --> data["data（変換器、Dataset、サンプラー）"]
   trainer --> models["models"]
+  classDef own fill:#dbe7f7,stroke:#3f6aa8,stroke-width:2px,color:#1b2430
+  classDef ext fill:#f4f4f2,stroke:#9a9a96,stroke-width:1px,stroke-dasharray:4 3,color:#4a4a48
+  class run_sft,trainer,config,sft_data,optim,summary,validation,diagnostics own
+  class losses,harness,data,models ext
 ```
 
 `config` は、診断の既定値 (確信を持った誤りの閾値、勾配ノルムの間隔) を `diagnostics` から読みます。そのため、`SFTConfig` を読み込むと、`diagnostics` を経て損失 (`training/losses`) も読み込まれます。

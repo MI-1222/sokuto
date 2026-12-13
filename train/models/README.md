@@ -18,6 +18,8 @@
 
 矢印は import の向きです。
 
+各要素は、このディレクトリのファイルを青の太い枠、ほかの場所を灰色の点線の枠で表します。
+
 ```mermaid
 flowchart LR
   decision_head["decision_head（JevDecisionModel）"] --> contract["contract.py（テンソルの名前、マスク値）"]
@@ -39,6 +41,10 @@ flowchart LR
   notebooks --> decision_head
   testing["testing"] --> dual_seq
   testing --> decision_head
+  classDef own fill:#dbe7f7,stroke:#3f6aa8,stroke-width:2px,color:#1b2430
+  classDef ext fill:#f4f4f2,stroke:#9a9a96,stroke-width:1px,stroke-dasharray:4 3,color:#4a4a48
+  class decision_head,backbone,dual_seq,long_context own
+  class contract,schema,training,export,calibration,eval_system,notebooks,testing ext
 ```
 
 `models` から `data` への依存は、質問の型 (`QuestionType`、`data/schema.py`) だけです。`QuestionType` は、`data`、`models`、`training`、`calibration`、`eval`、`export`、`pipeline`、`notebooks` の 40 を超えるファイル (テストを除く) が `data.schema` から読み込むため、`models` や `contract.py` には移さず、今の場所に置いています。

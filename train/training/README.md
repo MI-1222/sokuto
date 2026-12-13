@@ -27,6 +27,8 @@ SFT、RLCD、粗密の階層の SFT の学習ループ、損失、指標、設�
 
 矢印は import の向きです (主なものだけ)。
 
+各要素は、下のディレクトリを緑、ほかの場所を灰色の点線の枠で表します。
+
 ```mermaid
 flowchart LR
   sft["sft"] --> losses["losses"]
@@ -36,6 +38,10 @@ flowchart LR
   sft --> models["models"]
   hierarchical --> data
   sft -.->|"validation_metrics だけ"| harness["eval/harness/metrics"]
+  classDef sub fill:#e6efe3,stroke:#6a8a5f,stroke-width:1px,color:#1b2430
+  classDef ext fill:#f4f4f2,stroke:#9a9a96,stroke-width:1px,stroke-dasharray:4 3,color:#4a4a48
+  class sft,losses,rlcd,hierarchical sub
+  class data,models,harness ext
 ```
 
 `rlcd` は、SFT の設定 (`SFTConfig`) とデータ (`sft_data`) をそのまま使います。

@@ -31,6 +31,8 @@ uv run python -m eval.choice.choice_diagnostic --base-url http://127.0.0.1:18080
 
 矢印は import の向きです。`suite` は、各評価をモジュールの名前で呼び出して実行します (点線)。
 
+各要素は、下のディレクトリを緑、ほかの場所を灰色の点線の枠で表します。
+
 ```mermaid
 flowchart LR
   harness["harness（呼び出し、記録、指標）"]
@@ -66,6 +68,10 @@ flowchart LR
   system --> sdk
   suite --> sdk
   sdk -->|"HTTP"| server
+  classDef sub fill:#e6efe3,stroke:#6a8a5f,stroke-width:1px,color:#1b2430
+  classDef ext fill:#f4f4f2,stroke:#9a9a96,stroke-width:1px,stroke-dasharray:4 3,color:#4a4a48
+  class harness,choice,score,noul,ood,robustness,external,suite,counterfactual,system sub
+  class server,sdk ext
 ```
 
 `eval` の外では、`data` (評価セットの元のデータと識別子の規則)、`calibration` (バケットの式と、多クラスの評価の較正の指標)、`contract.py` (候補数の上限と `[OP]` の記号)、`models` (長文の検証のモデル)、`pipeline/self_evolution` (自己進化の基準) と、`common` (Git の状態、合否の文言、終了コード) を使います。

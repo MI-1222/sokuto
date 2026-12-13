@@ -24,6 +24,8 @@ SFT のチェックポイントから始める RLCD の設定、損失、学習�
 
 矢印は import の向きです (主なものだけ)。
 
+各要素は、このディレクトリのファイルを青の太い枠、ほかの場所を灰色の点線の枠で表します。
+
 ```mermaid
 flowchart LR
   run_rlcd["run_rlcd"] --> rlcd_trainer["rlcd_trainer"]
@@ -36,6 +38,10 @@ flowchart LR
   run_rlcd -->|"SFTConfig、sft_data"| sft["training/sft"]
   rlcd_trainer -->|"MetricsTracker"| sft
   rlcd_trainer --> models["models"]
+  classDef own fill:#dbe7f7,stroke:#3f6aa8,stroke-width:2px,color:#1b2430
+  classDef ext fill:#f4f4f2,stroke:#9a9a96,stroke-width:1px,stroke-dasharray:4 3,color:#4a4a48
+  class run_rlcd,rlcd_trainer,rlcd_config,rlcd_loss,scoring,scoring_config own
+  class sft,models ext
 ```
 
 `run_rlcd` は、SFT の設定とデータの組み立てを、そのまま使います。

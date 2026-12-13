@@ -44,6 +44,8 @@
 
 矢印は import の向きです。
 
+各要素は、このディレクトリのファイルを青の太い枠、ほかの場所を灰色の点線の枠で表します。
+
 ```mermaid
 flowchart LR
   builders["data/builders.py（登録表）"] --> converters["各変換器（massive を除く）"]
@@ -63,6 +65,10 @@ flowchart LR
   niah["niah"] --> benchmarks["data/benchmarks"]
   score_diag["eval/score/score_diagnostic"] -->|"取得元とリビジョン"| jglue
   score_diag -->|"jglue_jsts の尺度、基準、サブセットの名前"| jglue_each
+  classDef own fill:#dbe7f7,stroke:#3f6aa8,stroke-width:2px,color:#1b2430
+  classDef ext fill:#f4f4f2,stroke:#9a9a96,stroke-width:1px,stroke-dasharray:4 3,color:#4a4a48
+  class converters,base,jglue_each,jglue,jbe_qa,hash_split,local,public,synthetic_long,massive,niah own
+  class builders,schema,prompt_pool,long_context,hierarchical,benchmarks,score_diag ext
 ```
 
 次の 2 つは、変換器どうしや、評価から変換器へ、定数などを借りる依存です。学習データの作り直しで変換器の構成を見直すため、今は変えていません。

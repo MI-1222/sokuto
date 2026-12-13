@@ -38,6 +38,8 @@
 
 矢印は import の向きです (主なものだけ)。検証 (`validator`) はゲート (`behavior_gate`) を経てバンドルの生成と量子化 (`bundle`、`quantize`) を読み込むため、バンドルが要約を書き出す検証の結果の型は `validation_result` に分けて、循環を避けています。
 
+各要素は、このディレクトリのファイルを青の太い枠、ほかの場所を灰色の点線の枠で表します。
+
 ```mermaid
 flowchart LR
   run_export["run_export"] --> exporter["exporter"]
@@ -68,6 +70,10 @@ flowchart LR
   fixture_gate --> robustness["eval/robustness（バッチのずれ）"]
   exporter --> contract["contract.py（テンソルの名前と形）"]
   bundle --> contract
+  classDef own fill:#dbe7f7,stroke:#3f6aa8,stroke-width:2px,color:#1b2430
+  classDef ext fill:#f4f4f2,stroke:#9a9a96,stroke-width:1px,stroke-dasharray:4 3,color:#4a4a48
+  class run_export,exporter,validator,bundle,result,quantize,graph_audit,head_nodes,parity_gate,behavior_gate,type_switch,padding,generate,fixture_gate,contract_fixtures,train_loop own
+  class training,harness,suite,robustness,contract ext
 ```
 
 ## 担当する範囲

@@ -17,6 +17,8 @@
 
 矢印は import の向きです (主なものだけ)。ラベルの付いた矢印は、読み書きや通信を表します。
 
+各要素は、このディレクトリのファイルを青の太い枠、ほかの場所を灰色の点線の枠で表します。
+
 ```mermaid
 flowchart LR
   collect["collect_model_outputs"] --> query["query"]
@@ -39,6 +41,10 @@ flowchart LR
   export --> server_py["server"]
   suite --> server_py
   server_py -->|"起動と停止"| server
+  classDef own fill:#dbe7f7,stroke:#3f6aa8,stroke-width:2px,color:#1b2430
+  classDef ext fill:#f4f4f2,stroke:#9a9a96,stroke-width:1px,stroke-dasharray:4 3,color:#4a4a48
+  class collect,query,common,metrics,significance,server_py own
+  class diag,robustness,suite,external,training,export,server ext
 ```
 
 ## 担当する範囲

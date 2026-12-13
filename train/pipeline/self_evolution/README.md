@@ -27,6 +27,8 @@
 
 矢印は import の向きです (主なものだけ)。
 
+各要素は、このディレクトリのファイルを青の太い枠、ほかの場所を灰色の点線の枠で表します。
+
 ```mermaid
 flowchart LR
   runner["runner"] --> log_store["log_store"]
@@ -49,6 +51,10 @@ flowchart LR
   exit["eval/system/verify_system_criteria"] --> quality_gate
   exit --> log_store
   exit --> config
+  classDef own fill:#dbe7f7,stroke:#3f6aa8,stroke-width:2px,color:#1b2430
+  classDef ext fill:#f4f4f2,stroke:#9a9a96,stroke-width:1px,stroke-dasharray:4 3,color:#4a4a48
+  class runner,log_store,anonymizer,verifier,cot,replay,trainer,clients,loss,quality_gate,config own
+  class data,exit ext
 ```
 
 ## 担当する範囲

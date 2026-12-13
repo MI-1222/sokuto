@@ -24,6 +24,8 @@ uv run marimo edit notebooks/01_sft_train.py
 
 矢印は import の向きです。
 
+各要素は、このディレクトリのファイルを青の太い枠、ほかの場所を灰色の点線の枠で表します。
+
 ```mermaid
 flowchart LR
   nb01["01_sft_train"] --> training["training（SFTTrainer、設定）"]
@@ -38,6 +40,10 @@ flowchart LR
   nb04 --> training
   nb04 --> data
   nb04 --> models
+  classDef own fill:#dbe7f7,stroke:#3f6aa8,stroke-width:2px,color:#1b2430
+  classDef ext fill:#f4f4f2,stroke:#9a9a96,stroke-width:1px,stroke-dasharray:4 3,color:#4a4a48
+  class nb01,nb02,nb03,nb04 own
+  class training,models,data,contract,calibration ext
 ```
 
 ## 担当する範囲

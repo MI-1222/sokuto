@@ -20,6 +20,8 @@
 
 矢印は import の向きです。`common/` への矢印は省きます。
 
+各要素は、このディレクトリのファイルを青の太い枠、ほかの場所を灰色の点線の枠で表します。
+
 ```mermaid
 flowchart LR
   run_eval["run_eval（コマンド）"] --> reporter["reporter"]
@@ -37,6 +39,10 @@ flowchart LR
   evaluator --> contract
   exit --> training["training（検証データの準備）"]
   exit --> models["models"]
+  classDef own fill:#dbe7f7,stroke:#3f6aa8,stroke-width:2px,color:#1b2430
+  classDef ext fill:#f4f4f2,stroke:#9a9a96,stroke-width:1px,stroke-dasharray:4 3,color:#4a4a48
+  class run_eval,reporter,diagram,exit,optimizer,config,evaluator own
+  class notebook,contract,schema,training,models ext
 ```
 
 `eval/ood/virtual_none.py` は `config.matches_bucket_expr` を、`eval/system/bench_multiclass.py` は `CalibrationEvaluator` を使います。

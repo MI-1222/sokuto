@@ -15,6 +15,8 @@
 
 矢印は import の向きです (主なものだけ)。ラベルの付いた矢印は、読み書きや通信を表します。
 
+各要素は、このディレクトリのファイルを青の太い枠、下のディレクトリを緑、ほかの場所を灰色の点線の枠で表します。
+
 ```mermaid
 flowchart LR
   adversarial["bench_adversarial"] --> harness["eval/harness"]
@@ -22,6 +24,12 @@ flowchart LR
   drift["batch_drift"] --> cases["batch_drift_cases"]
   drift --> harness
   fixture_gate["export/fixture_gate.py"] --> drift
+  classDef own fill:#dbe7f7,stroke:#3f6aa8,stroke-width:2px,color:#1b2430
+  classDef sub fill:#e6efe3,stroke:#6a8a5f,stroke-width:1px,color:#1b2430
+  classDef ext fill:#f4f4f2,stroke:#9a9a96,stroke-width:1px,stroke-dasharray:4 3,color:#4a4a48
+  class adversarial,drift,cases own
+  class sets sub
+  class harness,fixture_gate ext
 ```
 
 ## 担当する範囲

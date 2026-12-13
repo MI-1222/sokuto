@@ -32,6 +32,8 @@ uv run python -m data.synthetic.run_synthetic --mock --num-samples 30 --output-d
 
 矢印は import の向きです。`data/schema.py` への矢印は、`pipeline` のほかに `client`、`taxonomy`、`prompt_templates`、`validator` からもありますが、省きます。`common/` への矢印も省きます。点線は、生成したファイルを読む関係です。
 
+各要素は、このディレクトリのファイルを青の太い枠、ほかの場所を灰色の点線の枠で表します。
+
 ```mermaid
 flowchart LR
   run["run_synthetic（コマンド）"] --> pipeline["pipeline"]
@@ -55,6 +57,10 @@ flowchart LR
   run --> config
   pipeline --> schema["data/schema.py"]
   converter["data/converters/synthetic.py"] -.->|"生成した JSONL を読む"| pipeline
+  classDef own fill:#dbe7f7,stroke:#3f6aa8,stroke-width:2px,color:#1b2430
+  classDef ext fill:#f4f4f2,stroke:#9a9a96,stroke-width:1px,stroke-dasharray:4 3,color:#4a4a48
+  class run,pipeline,client,evolver,validator,deduplicator,taxonomy,prompt_templates,config own
+  class schema,converter ext
 ```
 
 ## 担当する範囲

@@ -7,7 +7,6 @@
 import json
 from collections.abc import Mapping
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -18,7 +17,7 @@ import torch
 from onnx import helper
 
 from contract import TENSOR_ATTENTION_MASK, TENSOR_LOGITS
-from export import behavior_gate, parity_gate, validator
+from export import parity_gate, validator
 from export.behavior_gate import BehaviorCheckReport, LogitsRunner
 from export.exporter import export_onnx_model
 from export.parity_gate import (
@@ -208,7 +207,7 @@ def test_validate_export_runs_behavior_checks_on_the_exported_graph(
             failures=("代用の失敗。",),
         )
 
-    monkeypatch.setattr(behavior_gate, function_name, failing_check)
+    monkeypatch.setattr(validator, function_name, failing_check)
 
     result = validate_export(model, onnx_path, seed=7)
 
@@ -232,10 +231,9 @@ def test_validate_export_runs_behavior_checks_on_the_exported_graph(
 
 
 @pytest.mark.parametrize(
-    ("module", "function_name", "failing_report", "gate_name"),
+    ("function_name", "failing_report", "gate_name"),
     [
         (
-            parity_gate,
             "run_torch_onnx_parity",
             TorchOnnxParityReport(
                 num_batches=1,
@@ -248,7 +246,6 @@ def test_validate_export_runs_behavior_checks_on_the_exported_graph(
             "torch_onnx_parity",
         ),
         (
-            behavior_gate,
             "check_permutation_equivariance",
             BehaviorCheckReport(
                 num_comparisons=1,
@@ -259,7 +256,6 @@ def test_validate_export_runs_behavior_checks_on_the_exported_graph(
             "permutation",
         ),
         (
-            behavior_gate,
             "check_padding_invariance",
             BehaviorCheckReport(
                 num_comparisons=1,
@@ -273,7 +269,6 @@ def test_validate_export_runs_behavior_checks_on_the_exported_graph(
     ids=["torch_onnx_parity", "permutation", "padding"],
 )
 def test_validate_export_fails_when_only_one_gate_fails(
-    module: ModuleType,
     function_name: str,
     failing_report: object,
     gate_name: str,
@@ -285,7 +280,7 @@ def test_validate_export_fails_when_only_one_gate_fails(
 
     監査だけが不合格になる場合は、`test_validate_export_fails_when_audit_finds_a_violation` で扱う。
     """
-    monkeypatch.setattr(module, function_name, lambda *_, **__: failing_report)
+    monkeypatch.setattr(validator, function_name, lambda *_, **__: failing_report)
 
     result = validate_export(model, onnx_path)
 
@@ -331,7 +326,7 @@ def test_validate_export_forwards_the_seed_to_every_comparison(
         return original_parity(*args, **kwargs)
 
     monkeypatch.setattr(validator, "validate_onnx_parity", recording_matrix)
-    monkeypatch.setattr(parity_gate, "run_torch_onnx_parity", recording_parity)
+    monkeypatch.setattr(validator, "run_torch_onnx_parity", recording_parity)
 
     validate_export(model, onnx_path, seed=7)
 

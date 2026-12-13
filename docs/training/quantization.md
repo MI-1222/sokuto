@@ -74,7 +74,7 @@ Transformer エンコーダ層の行列積(Linear / MatMul)を INT8 化し、
 
 ### 3.2 保護対象ノードの同定ロジック (`find_nodes_to_exclude`)
 
-`train/export/quantize.py` の `find_nodes_to_exclude` は、ノード名を使わず、グラフの接続と初期化子の名前から保護するノードを決めます。
+`train/export/head_nodes.py` の `find_nodes_to_exclude` は、ノード名を使わず、グラフの接続と初期化子の名前から保護するノードを決めます。
 ノード名は、エクスポートの方式で付け方が変わるため、判定に使いません。
 
 `logits` の計算に使われるノード (出力から入力へ遡って集めたもの) のうち、次のいずれかを満たすものを除外します。

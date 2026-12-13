@@ -29,6 +29,7 @@ from contract import (
     TOKEN_OPTION_MARKER,
 )
 from export.exporter import export_onnx_model
+from export.head_nodes import find_nodes_to_exclude
 from export.parity_gate import QuantizationGateCriteria
 from export.quantize import (
     PARITY_DECISION_MARGIN,
@@ -36,7 +37,6 @@ from export.quantize import (
     QuantizeResult,
     audit_quantized_bundle,
     create_quantized_bundle,
-    find_nodes_to_exclude,
     load_decision_head,
     main,
     quantize_onnx_model,

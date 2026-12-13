@@ -21,7 +21,7 @@ from contract import (
     TENSOR_OP_INDICES,
     TENSOR_QUESTION_TYPE,
 )
-from export.quantize import (
+from export.head_nodes import (
     QUANTIZED_OP_TYPES,
     collect_downstream,
     collect_upstream,

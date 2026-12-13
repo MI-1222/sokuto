@@ -33,6 +33,17 @@ from contract import (
     TENSOR_OP_INDICES,
     TENSOR_QUESTION_TYPE,
 )
+from export.behavior_gate import (
+    check_padding_invariance,
+    check_permutation_equivariance,
+    onnx_logits_runner,
+)
+from export.graph_audit import audit_exported_graph
+from export.parity_gate import (
+    DEFAULT_MIXED_BATCHES,
+    build_mixed_type_batch,
+    run_torch_onnx_parity,
+)
 from models.decision_head import NUM_QUESTION_TYPES, JevDecisionModel
 
 logger = logging.getLogger(__name__)
@@ -388,20 +399,6 @@ def run_export_gates(
         FileNotFoundError: `onnx_path` が無い場合。
         ValueError: グラフの接続をたどれない場合。
     """
-    # 各ゲートのモジュールは、`export.bundle` を経て本モジュールを読み込み、単体の CLI としても起動する。
-    # 読み込みの循環と、起動時の二重読み込みの警告を避けるため、ここで読み込む。
-    from export.behavior_gate import (
-        check_padding_invariance,
-        check_permutation_equivariance,
-        onnx_logits_runner,
-    )
-    from export.graph_audit import audit_exported_graph
-    from export.parity_gate import (
-        DEFAULT_MIXED_BATCHES,
-        build_mixed_type_batch,
-        run_torch_onnx_parity,
-    )
-
     onnx_file = Path(onnx_path)
     if not onnx_file.is_file():
         raise FileNotFoundError(f"ONNX ファイルが見つかりません: {onnx_file}。")

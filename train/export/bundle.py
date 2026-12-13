@@ -6,7 +6,6 @@ ONNX モデル、トークナイザー、モデル設定、温度較正設定、
 """
 
 import datetime
-import hashlib
 import json
 import logging
 import platform
@@ -19,6 +18,7 @@ import onnxruntime
 import torch
 from transformers import PreTrainedModel, PreTrainedTokenizerFast
 
+from common.file_hash import file_sha256
 from common.git_state import read_git_state
 from contract import METADATA_KEY_CONTRACT_VERSION, CalibrationConfig
 
@@ -74,8 +74,7 @@ def write_bundle_calibration(
                 f"calibration.json は JSON のオブジェクトである必要があります: {source_path}。"
             )
 
-    with open(model_path, "rb") as f:
-        model_sha256 = hashlib.file_digest(f, "sha256").hexdigest()
+    model_sha256 = file_sha256(Path(model_path))
     model = onnx.load(model_path, load_external_data=False)
     contract_version = next(
         (

@@ -14,9 +14,10 @@ import pytest
 import torch
 from transformers import PreTrainedTokenizerFast
 
+from common.file_hash import file_sha256
 from data.schema import QuestionType, UnifiedSample
 from eval.harness.query import QueryFn
-from eval.suite.diagnostic_suite import ReferenceTimeSettings, file_sha256
+from eval.harness.server import ReferenceTimeSettings
 from export import behavior_gate
 from export.behavior_gate import (
     LogitsRunner,

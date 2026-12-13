@@ -11,6 +11,7 @@
 | `diagnostic_common.py`     | 診断用評価の共通の処理。進捗を表示しながらの収集、項目と記録と集計の保存、OOD の項目の組み立て                             |
 | `metrics.py`               | 型ごとの指標 (正解率、ECE、Brier、RPS、AUC など) と選択的分類の指標。Noul を真と判定する確率の下限 (`NOUL_TRUE_THRESHOLD`) |
 | `significance.py`          | ブートストラップの信頼区間と McNemar の検定                                                                                |
+| `server.py`                | 評価用のサーバー (`sokuto serve`) の起動と停止 (`managed_server`)、起動のコマンド、基準時刻と旧構成の互換フラグの設定      |
 
 ## 関係図
 
@@ -34,12 +35,16 @@ flowchart LR
   external --> query
   external --> significance["significance"]
   training["training/validation_metrics.py"] --> metrics
-  export["export の確認（behavior_gate など）"] --> query
+  export["export の確認（behavior_gate、fixture_gate）"] --> query
+  export --> server_py["server"]
+  suite --> server_py
+  server_py -->|"起動と停止"| server
 ```
 
 ## 担当する範囲
 
 - サーバーへの問い合わせと、記録の形と保存
+- 評価用のサーバーの起動と停止
 - 型ごとの指標と、不確かさの計算
 
 ## 担当しない範囲

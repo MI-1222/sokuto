@@ -51,9 +51,9 @@ from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
 from common.verdict import format_verdict
 from eval.harness.collect_model_outputs import DEFAULT_TIMEOUT_SEC
 from eval.harness.query import QueryFn, http_query_fn
+from eval.harness.server import ReferenceTimeSettings, managed_server
 from eval.robustness.batch_drift import BatchDriftReport, format_reports, run_drift_test
 from eval.robustness.batch_drift_cases import build_drift_items
-from eval.suite.diagnostic_suite import ReferenceTimeSettings, managed_server
 from export.generate_parity_fixtures import generate_all_fixtures
 from export.graph_audit import QUANTIZATION_OP_TYPES
 

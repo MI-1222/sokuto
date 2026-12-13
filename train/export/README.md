@@ -49,15 +49,17 @@ flowchart LR
   validator --> behavior_gate["behavior_gate"]
   behavior_gate --> type_switch["type_switch_task"]
   behavior_gate --> quantize
+  behavior_gate -->|"混在バッチの組み立て"| parity_gate
   parity_gate --> padding["sequence_padding"]
   generate["generate_parity_fixtures"] --> padding
   fixture_gate["fixture_gate"] --> generate
   contract_fixtures["contract_fixtures"] --> behavior_gate
   train_loop["train_loop_parity"] --> run_export
   train_loop --> training["training"]
-  behavior_gate --> eval["eval/harness、eval/suite"]
-  parity_gate --> eval
-  fixture_gate --> eval
+  behavior_gate --> harness["eval/harness（問い合わせ、サーバーの起動）"]
+  fixture_gate --> harness
+  parity_gate --> suite["eval/suite（一式の記録の形）"]
+  parity_gate --> harness
   fixture_gate --> robustness["eval/robustness（バッチのずれ）"]
   exporter --> contract["contract.py（テンソルの名前と形）"]
   bundle --> contract

@@ -65,7 +65,7 @@ from data.formatter import tokenize_sample
 from data.schema import QuestionType, UnifiedSample
 from eval.harness.collect_model_outputs import EvalItem, collect_outputs
 from eval.harness.query import QueryFn, http_query_fn
-from eval.suite.diagnostic_suite import ReferenceTimeSettings, managed_server
+from eval.harness.server import ReferenceTimeSettings, managed_server
 from export.bundle import create_artifact_bundle
 from export.exporter import export_onnx_model
 from export.graph_audit import audit_exported_graph, audit_quantized_graph

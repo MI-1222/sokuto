@@ -16,7 +16,7 @@ uv run python -m eval.suite.diagnostic_suite compare runs/eval/<A> runs/eval/<B>
 | `diagnostic_suite.py` | コマンド。サブコマンドは `run` (一式の実行。`--model-dir` でサーバーを起動する)、`derive` (派生の指標の作り直し)、`compare` (2 つの一式のずれ)、`list` (評価の名前) |
 | `suite_metrics.py`    | 一式の記録から、派生の指標と、モデル間のずれを求める                                                                                                                |
 
-各評価は、モジュールの名前で `main` を同じプロセスで呼びます。0 以外の終了コードは、その評価の失敗として記録します。反事実の対照セットだけは `main` を通さず、`run_counterfactual` が評価のクラスを直接呼びます。
+サーバーの起動と停止は `eval/harness/server.py` の関数を使います。各評価は、モジュールの名前で `main` を同じプロセスで呼びます。0 以外の終了コードは、その評価の失敗として記録します。反事実の対照セットだけは `main` を通さず、`run_counterfactual` が評価のクラスを直接呼びます。
 
 ## 関係図
 
@@ -30,6 +30,7 @@ flowchart LR
   suite -.->|"main を呼ぶ"| others["eval/score、eval/noul、eval/ood"]
   metrics --> score["eval/score"]
   metrics --> harness["eval/harness"]
+  suite --> harness
   parity_gate["export/parity_gate.py"] --> suite
 ```
 

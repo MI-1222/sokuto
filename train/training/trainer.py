@@ -19,9 +19,7 @@ from typing import Any
 # マルチワーカー実行時の Hugging Face Tokenizers デッドロックを防止
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
-import numpy as np
 import torch
-import torch.nn.functional as F
 from accelerate import Accelerator
 from torch import nn
 from torch.optim import AdamW
@@ -34,18 +32,18 @@ from transformers import (
 from common.device import describe_device
 from common.git_state import read_git_commit, read_git_dirty
 from common.seed import set_seed
-from data.formatter import format_prompt, tokenize_sample
 from data.length_grouping import (
     LengthGroupedBatchSampler,
     compute_padding_ratio,
     compute_token_lengths,
     validate_length_grouping_settings,
 )
-from data.schema import QuestionType, UnifiedSample
+from data.schema import UnifiedSample
 from data.type_sampler import TypeTemperatureSampler, validate_type_sampling_alpha
 from models.backbone import prepare_backbone_and_tokenizer, save_tokenizer_for_runtime
-from models.decision_head import FILM_PARAMETER_NAME, JevDecisionModel
+from models.decision_head import JevDecisionModel
 from models.long_context import apply_yarn_to_modernbert
+from training import position_bias
 from training.config import SFTConfig
 from training.diagnostics import (
     TypeDiagnosticsTracker,
@@ -63,12 +61,15 @@ from training.metric_selection import (
     resolve_metric_direction,
 )
 from training.metrics import MetricsTracker
+from training.optim import get_optimizer_grouped_parameters
+from training.position_bias import measure_position_bias
 from training.sft_data import (
     SFTDataset,
     build_train_val_samples,
     create_sft_dataset,
     sft_collate_fn,
 )
+from training.summary import render_sft_summary
 from training.validation_metrics import ValidationSampleCollector
 
 logger = logging.getLogger(__name__)
@@ -105,105 +106,6 @@ def collect_run_metadata(config: SFTConfig) -> dict[str, Any]:
         },
         "config": config.to_dict(),
     }
-
-
-def get_optimizer_grouped_parameters(
-    model: JevDecisionModel,
-    lr_backbone: float,
-    lr_embed: float,
-    lr_head: float,
-    weight_decay: float,
-    head_weight_decay: float = 0.001,
-) -> list[dict[str, Any]]:
-    """バックボーン、埋め込み層、およびデシジョンヘッドの学習率を分離し、重み減衰をグループ化する。
-
-    内部ロジック:
-    1. バイアス項および正規化層(LayerNorm / RMSNorm / norm)の重みは weight_decay=0.0 とする。
-       FiLM の埋め込み (`FILM_PARAMETER_NAME` を名前に含むもの) も weight_decay=0.0 とする。
-    2. 埋め込み層 (embeddings / tok_embeddings) には lr_embed を適用する。
-    3. デシジョンヘッド (decision_head / gather_layer) には lr_head を適用する。
-    4. それ以外のバックボーン Transformer レイヤーには lr_backbone を適用する。
-
-    Args:
-        model (JevDecisionModel): Jev 決定モデル。
-        lr_backbone (float): バックボーン Transformer レイヤーの学習率。
-        lr_embed (float): [OP] を含む入力埋め込み層の学習率。
-        lr_head (float): デシジョンヘッドの学習率。
-        weight_decay (float): バックボーンおよび埋め込み層の重み減衰率。
-        head_weight_decay (float): デシジョンヘッドの重み減衰率(デフォルト: 0.001)。
-
-    Returns:
-        list[dict[str, Any]]: 最適化パラメータグループリスト。
-    """
-    no_decay = [
-        "bias",
-        "LayerNorm.weight",
-        "layer_norm.weight",
-        "norm.weight",
-        "norm.bias",
-        FILM_PARAMETER_NAME,
-    ]
-
-    head_decay = []
-    head_no_decay = []
-    embed_decay = []
-    embed_no_decay = []
-    backbone_decay = []
-    backbone_no_decay = []
-
-    for name, param in model.named_parameters():
-        if not param.requires_grad:
-            continue
-
-        is_no_decay = any(nd in name for nd in no_decay)
-
-        if name.startswith(("decision_head", "gather_layer")):
-            if is_no_decay:
-                head_no_decay.append(param)
-            else:
-                head_decay.append(param)
-        elif "embeddings" in name or "tok_embeddings" in name:
-            if is_no_decay:
-                embed_no_decay.append(param)
-            else:
-                embed_decay.append(param)
-        else:
-            if is_no_decay:
-                backbone_no_decay.append(param)
-            else:
-                backbone_decay.append(param)
-
-    groups: list[dict[str, Any]] = []
-    if backbone_decay:
-        groups.append(
-            {"params": backbone_decay, "lr": lr_backbone, "weight_decay": weight_decay}
-        )
-    if backbone_no_decay:
-        groups.append(
-            {"params": backbone_no_decay, "lr": lr_backbone, "weight_decay": 0.0}
-        )
-    if embed_decay:
-        groups.append(
-            {"params": embed_decay, "lr": lr_embed, "weight_decay": weight_decay}
-        )
-    if embed_no_decay:
-        groups.append({"params": embed_no_decay, "lr": lr_embed, "weight_decay": 0.0})
-    if head_decay:
-        groups.append(
-            {"params": head_decay, "lr": lr_head, "weight_decay": head_weight_decay}
-        )
-    if head_no_decay:
-        groups.append({"params": head_no_decay, "lr": lr_head, "weight_decay": 0.0})
-
-    # パラメータグループの分類漏れを厳格にアサーション検証
-    total_grouped_params = sum(len(g["params"]) for g in groups)
-    trainable_params = [p for p in model.parameters() if p.requires_grad]
-    assert total_grouped_params == len(trainable_params), (
-        f"オプティマイザのパラメータグループ分類漏れが発生しました: "
-        f"grouped={total_grouped_params}, total_trainable={len(trainable_params)}。"
-    )
-
-    return groups
 
 
 class SFTTrainer:
@@ -717,135 +619,36 @@ class SFTTrainer:
 
         return metrics
 
-    @torch.no_grad()
     def evaluate_position_bias(
         self,
         model: nn.Module,
         val_samples: list[UnifiedSample] | None = None,
-        max_samples: int = 200,
-        threshold: float = 0.03,
+        max_samples: int = position_bias.DEFAULT_MAX_SAMPLES,
+        threshold: float = position_bias.DEFAULT_THRESHOLD,
     ) -> dict[str, Any]:
-        """Choice 型候補の選択肢順序シャッフルに対する予測確率の不変性 (位置バイアス) を評価する。
+        """Choice の候補の並べ替えに対する、予測確率の変化 (位置バイアス) を測る。
 
-        内部ロジック:
-        1. Choice 型の検証サンプルを抽出する。
-        2. 元の選択肢順序でモデルに入力し、各候補の Softmax 確率 p_orig を算出する。
-        3. 選択肢を、サンプルごとに決めたシードの乱数で並べ替えた入力を作成し (逆順ではない。
-           1 サンプルにつき 1 通りだけ)、Softmax 確率 p_permuted を算出する。
-        4. 各選択肢について、元の順序と置換後の順序の間で予測確率の絶対差分 |p_orig[k] - p_permuted[k]| を計測する。
-        5. 最大乖離幅 (max_delta)、平均乖離幅 (mean_delta)、および閾値 (デフォルト: 0.03) 以内に収まった割合 (pass_rate) を集計する。
-
-        評価に使うのは、検証サンプルの先頭から数えた `max_samples` 件の Choice (候補が 2 つ以上) であり、
-        候補数 K による層別も、ランダムな抽出もしない。
-        検証データの並びによっては、特定のデータセットと K に偏る。
-        並べ替えは 1 サンプルにつき 1 通りで、可能な順列の一部しか測らない。
-        `position_bias_max_delta` は全サンプルの最大値、`position_bias_mean_delta` は全候補の平均である。
-        `position_bias_pass_rate` は、サンプルごとの最大乖離幅が閾値以下のサンプルの割合である。
+        測り方は `measure_position_bias` を参照する。並べ替えのシードは `config.seed` から決める。
 
         Args:
-            model (nn.Module): 評価対象モデル。
-            val_samples (list[UnifiedSample] | None): 検証サンプルリスト。未指定時は self.val_samples。
-            max_samples (int): 評価に使用する最大サンプル数。先頭から数える。
-            threshold (float): 位置バイアス許容変動閾値。
+            model (nn.Module): 評価するモデル。
+            val_samples (list[UnifiedSample] | None): 検証のサンプル。未指定なら `self.val_samples`。
+            max_samples (int): 測るサンプル数の上限。先頭から数える。
+            threshold (float): 変化の許容幅。
 
         Returns:
-            dict[str, Any]: 位置バイアス評価指標辞書。
+            dict[str, Any]: 位置バイアスの指標。
         """
-        samples = val_samples if val_samples is not None else self.val_samples
-        choice_samples = [
-            s
-            for s in samples
-            if s.question_type == QuestionType.CHOICE and len(s.criteria) >= 2
-        ][:max_samples]
-
-        if not choice_samples:
-            return {
-                "position_bias_max_delta": 0.0,
-                "position_bias_mean_delta": 0.0,
-                "position_bias_pass_rate": 1.0,
-                "position_bias_evaluated_samples": 0,
-            }
-
-        device = next(model.parameters()).device
-        model.eval()
-
-        deltas: list[float] = []
-        max_sample_deltas: list[float] = []
-
-        for sample_idx, sample in enumerate(choice_samples):
-            num_options = len(sample.criteria)
-            # 1. 元の順序での推論
-            _, orig_keys = format_prompt(sample, shuffle_options=False)
-            orig_tokenized = tokenize_sample(
-                sample=sample,
-                tokenizer=self.tokenizer,
-                op_token_id=self.op_token_id,
-                max_length=self.config.max_sequence_length,
-                shuffle_options=False,
-            )
-            input_ids_orig = orig_tokenized["input_ids"].unsqueeze(0).to(device)
-            attention_mask_orig = (
-                orig_tokenized["attention_mask"].unsqueeze(0).to(device)
-            )
-            op_indices_orig = orig_tokenized["op_indices"].unsqueeze(0).to(device)
-
-            logits_orig = model(
-                input_ids_orig,
-                attention_mask_orig,
-                op_indices_orig,
-                QuestionType.CHOICE,
-            )
-            probs_orig = F.softmax(logits_orig[0, :num_options], dim=-1)
-
-            # 2. 選択肢をシャッフルした順序での推論
-            perm_seed = self.config.seed + sample_idx + 1000
-            _, perm_keys = format_prompt(sample, shuffle_options=True, seed=perm_seed)
-            perm_tokenized = tokenize_sample(
-                sample=sample,
-                tokenizer=self.tokenizer,
-                op_token_id=self.op_token_id,
-                max_length=self.config.max_sequence_length,
-                shuffle_options=True,
-                seed=perm_seed,
-            )
-            input_ids_perm = perm_tokenized["input_ids"].unsqueeze(0).to(device)
-            attention_mask_perm = (
-                perm_tokenized["attention_mask"].unsqueeze(0).to(device)
-            )
-            op_indices_perm = perm_tokenized["op_indices"].unsqueeze(0).to(device)
-
-            logits_perm = model(
-                input_ids_perm,
-                attention_mask_perm,
-                op_indices_perm,
-                QuestionType.CHOICE,
-            )
-            probs_perm = F.softmax(logits_perm[0, :num_options], dim=-1)
-
-            # 3. 同一候補キーごとに確率差分を計測
-            sample_diffs: list[float] = []
-            for key in sample.criteria:
-                orig_pos = orig_keys.index(key)
-                perm_pos = perm_keys.index(key)
-                p_orig = float(probs_orig[orig_pos].item())
-                p_perm = float(probs_perm[perm_pos].item())
-                diff = abs(p_orig - p_perm)
-                deltas.append(diff)
-                sample_diffs.append(diff)
-
-            max_sample_deltas.append(max(sample_diffs) if sample_diffs else 0.0)
-
-        mean_delta = float(np.mean(deltas)) if deltas else 0.0
-        max_delta = float(np.max(max_sample_deltas)) if max_sample_deltas else 0.0
-        passed_samples = sum(1 for d in max_sample_deltas if d <= threshold)
-        pass_rate = passed_samples / len(choice_samples) if choice_samples else 1.0
-
-        return {
-            "position_bias_max_delta": round(max_delta, 4),
-            "position_bias_mean_delta": round(mean_delta, 4),
-            "position_bias_pass_rate": round(pass_rate, 4),
-            "position_bias_evaluated_samples": len(choice_samples),
-        }
+        return measure_position_bias(
+            model=model,
+            samples=val_samples if val_samples is not None else self.val_samples,
+            tokenizer=self.tokenizer,
+            op_token_id=self.op_token_id,
+            max_length=self.config.max_sequence_length,
+            seed=self.config.seed,
+            max_samples=max_samples,
+            threshold=threshold,
+        )
 
     def save_checkpoint(
         self,
@@ -1077,24 +880,16 @@ class SFTTrainer:
             if best_epoch < len(self.metrics_history)
             else {}
         )
-        # 長さ順のバッチ化が有効なときだけ、最初のエポックの計画を残す。
-        padding_plan_line = (
-            f"- **Padding Ratio (plan, first epoch)**: "
-            f"{self.padding_plan['before']:.1%} -> {self.padding_plan['after']:.1%}\n"
-            if self.padding_plan is not None
-            else ""
-        )
-        summary_text = (
-            f"# SFT Training Summary\n\n"
-            f"- **Run Directory**: `{self.run_dir}`\n"
-            f"- **Model**: `{self.config.model_name_or_path}`\n"
-            f"- **Epochs Trained**: {min(epoch, self.config.num_epochs)}\n"
-            f"- **Best Epoch**: {best_epoch}\n"
-            f"- **Best {eval_key}**: {best_metric_val:.4f}\n"
-            f"- **Initial Zero-Shot Accuracy**: {initial_val_metrics['accuracy']:.4f}\n"
-            f"{padding_plan_line}\n"
-            f"## Final Validation Metrics (Best Checkpoint)\n\n"
-            f"```json\n{json.dumps(best_val_data, indent=2, ensure_ascii=False)}\n```\n"
+        summary_text = render_sft_summary(
+            run_dir=self.run_dir,
+            model_name_or_path=self.config.model_name_or_path,
+            epochs_trained=min(epoch, self.config.num_epochs),
+            best_epoch=best_epoch,
+            eval_metric=eval_key,
+            best_metric=best_metric_val,
+            initial_accuracy=initial_val_metrics["accuracy"],
+            padding_plan=self.padding_plan,
+            best_val_metrics=best_val_data,
         )
         (self.run_dir / "final_summary.md").write_text(summary_text, encoding="utf-8")
         logger.info(

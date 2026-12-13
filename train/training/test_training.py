@@ -24,7 +24,11 @@ from data.length_grouping import (
 from data.schema import QuestionType, UnifiedSample
 from data.type_sampler import TypeTemperatureSampler
 from models.backbone import DEFAULT_MODERNBERT_MODEL_ID, prepare_backbone_and_tokenizer
-from models.decision_head import FiLMTypedDecisionHead, JevDecisionModel
+from models.decision_head import JevDecisionModel
+from testing.training_doubles import (
+    DummyBackbone,
+    DummyTokenizer,
+)
 from training import trainer
 from training.config import SFTConfig
 from training.loss import (
@@ -38,10 +42,7 @@ from training.loss import (
 )
 from training.metrics import MetricsTracker
 from training.sft_data import SFTDataset
-from training.trainer import (
-    SFTTrainer,
-    get_optimizer_grouped_parameters,
-)
+from training.trainer import SFTTrainer
 
 
 def test_sft_config_yaml_json_serialization(tmp_path: Path) -> None:
@@ -250,57 +251,6 @@ def test_sft_trainer_passes_noul_label_smoothing_to_loss_fn(tmp_path: Path) -> N
     assert noul_loss_fn.label_smoothing == 0.05
 
 
-def test_get_optimizer_grouped_parameters_differential_lr() -> None:
-    """3系統 Differential LR (Backbone, Embed, Head) および Weight Decay 分離の検証。"""
-
-    class MockEmbeddings(nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.tok_embeddings = nn.Embedding(50, 16)
-
-    class MockLayer(nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.linear = nn.Linear(16, 16)
-            self.norm = nn.LayerNorm(16)
-
-    class MockBackbone(nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.config = DummyBackboneConfig()
-            self.embeddings = MockEmbeddings()
-            self.layer = MockLayer()
-
-    backbone = MockBackbone()
-    model = JevDecisionModel(backbone=backbone, mlp_hidden_size=16)  # type: ignore[arg-type]
-
-    lr_backbone = 2e-5
-    lr_embed = 5e-5
-    lr_head = 2e-4
-    weight_decay = 0.01
-    head_weight_decay = 0.001
-
-    groups = get_optimizer_grouped_parameters(
-        model=model,
-        lr_backbone=lr_backbone,
-        lr_embed=lr_embed,
-        lr_head=lr_head,
-        weight_decay=weight_decay,
-        head_weight_decay=head_weight_decay,
-    )
-
-    # 少なくとも backbone, embed, head の各グループが存在すること
-    lrs = {g["lr"] for g in groups}
-    assert lrs == {lr_backbone, lr_embed, lr_head}, (
-        f"期待される学習率 {lr_backbone, lr_embed, lr_head} に対し、{lrs} が返されました。"
-    )
-
-    # weight_decay の値が 0.0 または指定された減衰率であること
-    for g in groups:
-        assert g["weight_decay"] in {0.0, weight_decay, head_weight_decay}
-        assert len(g["params"]) > 0
-
-
 def test_masked_cross_entropy_loss_padding_immunity() -> None:
     """パディング候補のロジットが損失計算に影響を与えないことの検証。
 
@@ -396,40 +346,6 @@ def test_metrics_tracker_aggregation() -> None:
     assert metrics["bucket_2_accuracy"] == 1.0
     assert metrics["bucket_3_5_total"] == 1
     assert metrics["bucket_3_5_accuracy"] == 0.0
-
-
-class DummyBackboneConfig:
-    """ダミーのバックボーン設定。"""
-
-    hidden_size: int = 16
-
-
-class DummyBackbone(nn.Module):
-    """単体テスト用の軽量ダミーバックボーン。"""
-
-    def __init__(self, vocab_size: int = 100, hidden_size: int = 16) -> None:
-        super().__init__()
-        self.config = DummyBackboneConfig()
-        self.embedding = nn.Embedding(vocab_size, hidden_size)
-
-    def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> Any:
-        class Output:
-            def __init__(self, hidden_state: torch.Tensor) -> None:
-                self.last_hidden_state = hidden_state
-
-        emb = self.embedding(input_ids)
-        return Output(emb)
-
-
-class DummyTokenizer:
-    """単体テスト用のモックトークナイザー。"""
-
-    pad_token_id: int = 0
-
-    def save_pretrained(self, output_dir: Path | str) -> None:
-        p = Path(output_dir)
-        p.mkdir(parents=True, exist_ok=True)
-        (p / "tokenizer.json").write_text("{}", encoding="utf-8")
 
 
 def test_sft_trainer_dry_run(tmp_path: Path) -> None:
@@ -560,91 +476,6 @@ def test_composite_metric_calculation() -> None:
     )
 
 
-def test_optimizer_parameter_assertion() -> None:
-    """get_optimizer_grouped_parameters で全可変パラメータが分類されることの検証。"""
-
-    class DummyModel(nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.backbone_layer = nn.Linear(4, 4)
-            self.embeddings = nn.Embedding(10, 4)
-            self.decision_head = nn.Linear(4, 1)
-
-    model = DummyModel()
-    groups = get_optimizer_grouped_parameters(
-        model=cast(JevDecisionModel, model),
-        lr_backbone=1e-5,
-        lr_embed=3e-5,
-        lr_head=1e-4,
-        weight_decay=0.01,
-    )
-    total_grouped = sum(len(g["params"]) for g in groups)
-    trainable_params = [p for p in model.parameters() if p.requires_grad]
-    assert total_grouped == len(trainable_params)
-
-
-def test_optimizer_parameter_groups_exclude_film_from_weight_decay() -> None:
-    """FiLM の埋め込みがヘッドの学習率で重み減衰 0 のグループに入り、ヘッドのほかの重みは減衰することの検証。"""
-
-    class ModelWithFiLMHead(nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.backbone_layer = nn.Linear(16, 16)
-            self.decision_head = FiLMTypedDecisionHead(hidden_size=16)
-
-    model = ModelWithFiLMHead()
-    lr_head = 1e-4
-    head_weight_decay = 0.001
-    groups = get_optimizer_grouped_parameters(
-        model=cast(JevDecisionModel, model),
-        lr_backbone=1e-5,
-        lr_embed=3e-5,
-        lr_head=lr_head,
-        weight_decay=0.01,
-        head_weight_decay=head_weight_decay,
-    )
-
-    def group_of(param: torch.Tensor) -> dict[str, Any]:
-        matched = [g for g in groups if any(p is param for p in g["params"])]
-        assert len(matched) == 1
-        return matched[0]
-
-    head = model.decision_head
-    film_group = group_of(head.type_film.weight)
-    assert film_group["weight_decay"] == 0.0
-    assert film_group["lr"] == lr_head
-    scorer_group = group_of(head.option_scorer.dense.weight)
-    assert scorer_group["weight_decay"] == head_weight_decay
-    assert scorer_group["lr"] == lr_head
-
-
-def test_optimizer_parameter_groups_give_jev_model_head_the_head_learning_rate() -> (
-    None
-):
-    """`JevDecisionModel` のヘッドの全パラメータが、ヘッドの学習率のグループに入ることの検証。"""
-    config = ModernBertConfig(
-        num_hidden_layers=1,
-        hidden_size=32,
-        intermediate_size=64,
-        num_attention_heads=4,
-    )
-    model = JevDecisionModel(backbone=ModernBertModel(config), mlp_hidden_size=16)
-    lr_head = 1e-4
-    groups = get_optimizer_grouped_parameters(
-        model=model,
-        lr_backbone=1e-5,
-        lr_embed=3e-5,
-        lr_head=lr_head,
-        weight_decay=0.01,
-    )
-    lr_by_param = {id(p): g["lr"] for g in groups for p in g["params"]}
-
-    head_params = list(model.decision_head.parameters())
-    assert head_params
-    assert all(lr_by_param[id(p)] == lr_head for p in head_params)
-    assert all(lr_by_param[id(p)] != lr_head for p in model.backbone.parameters())
-
-
 def test_evaluate_position_bias(tmp_path: Path) -> None:
     """SFTTrainer.evaluate_position_bias による選択肢順序シャッフル不変性の検証。"""
     config = SFTConfig(
@@ -707,6 +538,107 @@ def test_evaluate_position_bias(tmp_path: Path) -> None:
     assert "position_bias_mean_delta" in bias_result
     assert "position_bias_pass_rate" in bias_result
     assert bias_result["position_bias_evaluated_samples"] == 1
+
+
+def test_sft_trainer_train_passes_run_results_to_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """要約には、学習したエポック数、最良のエポックと指標、ゼロショットの正解率、最良の検証の指標を渡す。"""
+    config = SFTConfig(
+        num_epochs=2, batch_size=2, seed=42, output_dir=str(tmp_path / "runs")
+    )
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    test_trainer = SFTTrainer(
+        config=config,
+        model=model,
+        tokenizer=cast(PreTrainedTokenizerFast, DummyTokenizer()),
+        op_token_id=99,
+    )
+    sample_dataset = SFTDataset(
+        samples=[], tokenizer=test_trainer.tokenizer, op_token_id=99
+    )
+    batches = [
+        {
+            "input_ids": torch.randint(1, 40, (2, 8), dtype=torch.long),
+            "attention_mask": torch.ones((2, 8), dtype=torch.long),
+            "op_indices": torch.tensor([[2, 5], [1, 4]], dtype=torch.long),
+            "op_mask": torch.ones((2, 2), dtype=torch.bool),
+            "labels": torch.tensor([0, 1], dtype=torch.long),
+            "question_types": ["choice", "choice"],
+            "is_negatives": torch.tensor([False, False], dtype=torch.bool),
+        }
+    ]
+    monkeypatch.setattr(
+        test_trainer,
+        "prepare_data",
+        lambda: (batches, batches, sample_dataset),
+    )
+    received: dict[str, Any] = {}
+
+    def fake_render(**kwargs: Any) -> str:
+        received.update(kwargs)
+        return "summary"
+
+    monkeypatch.setattr(trainer, "render_sft_summary", fake_render)
+
+    result = test_trainer.train()
+
+    history = test_trainer.metrics_history
+    best_epoch = result["best_epoch"]
+    assert received["run_dir"] == test_trainer.run_dir
+    assert received["model_name_or_path"] == config.model_name_or_path
+    assert received["epochs_trained"] == 2
+    assert received["best_epoch"] == best_epoch
+    assert received["eval_metric"] == config.eval_metric
+    assert received["best_metric"] == result["best_metric"]
+    assert received["initial_accuracy"] == history[0]["metrics"]["accuracy"]
+    assert received["padding_plan"] is None
+    assert received["best_val_metrics"] == history[best_epoch].get("val", {})
+    assert (test_trainer.run_dir / "final_summary.md").read_text(
+        encoding="utf-8"
+    ) == "summary"
+
+
+def test_evaluate_position_bias_passes_trainer_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """トレーナーの位置バイアスの評価は、設定の系列長とシード、保持した検証サンプルを渡す。"""
+    config = SFTConfig(
+        output_dir=str(tmp_path / "runs"), max_sequence_length=321, seed=17
+    )
+    model = JevDecisionModel(
+        backbone=DummyBackbone(vocab_size=50, hidden_size=16),  # type: ignore[arg-type]
+        mlp_hidden_size=16,
+    )
+    tokenizer = cast(PreTrainedTokenizerFast, DummyTokenizer())
+    test_trainer = SFTTrainer(
+        config=config, model=model, tokenizer=tokenizer, op_token_id=99
+    )
+    held_samples = [_typed_sample(0, QuestionType.CHOICE)]
+    test_trainer.val_samples = held_samples
+    received: dict[str, Any] = {}
+
+    def fake_measure(**kwargs: Any) -> dict[str, Any]:
+        received.update(kwargs)
+        return {"position_bias_evaluated_samples": 0}
+
+    monkeypatch.setattr(trainer, "measure_position_bias", fake_measure)
+
+    # 評価には、トレーナーが持つモデルではなく、引数のモデル (Accelerate で包んだもの) を使う。
+    other_model = nn.Linear(1, 1)
+    test_trainer.evaluate_position_bias(model=other_model, max_samples=5, threshold=0.1)
+
+    assert received["model"] is other_model
+    assert received["samples"] is held_samples
+    assert received["tokenizer"] is tokenizer
+    assert received["op_token_id"] == 99
+    assert received["max_length"] == 321
+    assert received["seed"] == 17
+    assert received["max_samples"] == 5
+    assert received["threshold"] == 0.1
 
 
 def test_save_checkpoint_includes_backbone_config(tmp_path: Path) -> None:

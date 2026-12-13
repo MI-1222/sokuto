@@ -227,8 +227,8 @@ class JevMultiTaskLoss(nn.Module):
            無効候補はマスクで遮断し、有効候補が 0 のサンプルと、その型でない行は平均から除く。
         3. `contrastive_weight > 0` かつ特徴量が提供されている場合、有効候補マーカーとの InfoNCE 類似度損失を算出する。
         4. タスクごとに平均損失を求め、タスク重みで合算する (ゼロ除算ガード適用)。
-        5. `description_bias_weight > 0` の場合、説明文の有無による偏りの罰則
-           (`description_bias_penalty`) を係数倍して加算する。型では除外せず、フラグだけで対象を決める。
+        5. `description_bias_weight > 0` の場合、説明文の有無による偏りの罰則を加算する。
+           罰則は `description_bias_penalty` で求め、係数を掛ける。型では除外せず、フラグだけで対象を決める。
            Noul の候補は常に説明文ありのため、Noul のサンプルは罰則に寄与しない。
            Score は、空の説明文の候補と空でない候補が混在するサンプルだけが寄与する。
         6. `return_dict=True` の場合はメトリクス内訳辞書を併せて返却する。

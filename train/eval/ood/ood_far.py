@@ -233,8 +233,8 @@ def build_far_ood_items(
 
     項目の識別子は `<シナリオ>-<シード>-<発話のドメイン>-<発話の添字>-<id または ood>` とする。
     `label` は ID で正解の識別子 (`jsquad_in_symbols` では記号)、OOD で `None` とする。
-    `meta` の内容は `eval.ood.ood_mid` と同じである。`jsquad_in_symbols` の `target` は
-    元の意図名で、記号への対応は `label` と候補の説明文から分かる。
+    `meta` の内容は `eval.ood.ood_mid` と同じである。
+    `jsquad_in_symbols` の `target` は元の意図名である。記号への対応は `label` と候補の説明文から分かる。
 
     Args:
         jsquad_samples (Sequence[Mapping[str, Any]]): JSQuAD の文。`sample_id`、`state`、`target` を持つ。

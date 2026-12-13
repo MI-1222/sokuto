@@ -14,7 +14,7 @@ import pytest
 import torch
 from transformers import AutoConfig, AutoModel, PreTrainedModel
 
-from eval.metrics import (
+from eval.harness.metrics import (
     compute_choice_metrics,
     compute_noul_metrics,
     compute_score_metrics,

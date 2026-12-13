@@ -4,7 +4,7 @@
 
     - PyTorch と FP32 ONNX: 型と長さと候補数が混ざったバッチを両方に通し、
       有効な候補のロジットの最大絶対誤差が上限 (既定 1e-4) 未満であることを求める。
-    - FP32 と量子化後のモデル: 同じ評価一式 (`eval.diagnostic_suite`) を両方のモデルのサーバーで実行した記録を
+    - FP32 と量子化後のモデル: 同じ評価一式 (`eval.suite.diagnostic_suite`) を両方のモデルのサーバーで実行した記録を
       突き合わせ、型ごとに確率の差、判定の一致、正解率、ECE、Score の期待値の差を基準と比べる。
       サーバーは系列長を 4 の倍数にそろえて推論するため、記録はサーバーの実行条件の値になる。
 
@@ -15,9 +15,9 @@ FP32 側の確率の上位 2 候補の差 (Noul は `|2p - 1|`) が `decision_ma
 両側の評価一式は、同じ入力と同じ基準時刻で実行する。基準時刻を固定しないと、同じモデルでも
 State に付く日時がずれ、確率が変わる。使い方 (`train/` で実行する) は次のとおり。
     ```bash
-    uv run python -m eval.diagnostic_suite run --model-dir <FP32 のモデル> \
+    uv run python -m eval.suite.diagnostic_suite run --model-dir <FP32 のモデル> \
         --reference-time 2026-01-01T00:00:00Z ... --output-dir <FP32 の一式の出力先>
-    uv run python -m eval.diagnostic_suite run --model-dir <量子化後のモデル> \
+    uv run python -m eval.suite.diagnostic_suite run --model-dir <量子化後のモデル> \
         --reference-time 2026-01-01T00:00:00Z ... --output-dir <量子化後の一式の出力先>
     uv run python -m export.parity_gate <FP32 の一式の出力先> <量子化後の一式の出力先> [--steps ...]
     ```
@@ -45,18 +45,18 @@ from contract import (
     TENSOR_OP_INDICES,
     TENSOR_QUESTION_TYPE,
 )
-from eval.diagnostic_suite import (
-    DRIFT_STEPS_EXCLUDED,
-    MANIFEST_FILE,
-    SuiteInputs,
-    build_steps,
-)
-from eval.metrics import (
+from eval.harness.metrics import (
     NOUL_TRUE_THRESHOLD,
     compute_choice_metrics,
     compute_noul_metrics,
     compute_score_metrics,
     load_records,
+)
+from eval.suite.diagnostic_suite import (
+    DRIFT_STEPS_EXCLUDED,
+    MANIFEST_FILE,
+    SuiteInputs,
+    build_steps,
 )
 from export.sequence_padding import PADDING_TOKEN_ID, padded_sequence_length
 from models.decision_head import NUM_QUESTION_TYPES, JevDecisionModel
@@ -672,7 +672,7 @@ def compare_quantized_records(
 ) -> QuantizationGateReport:
     """FP32 (基準) と量子化後のモデルの記録を `id` で突き合わせ、型ごとに基準と比べる。
 
-    記録は `eval.collect_model_outputs` の形とする。`status` が無い記録は成功とみなす。
+    記録は `eval.harness.collect_model_outputs` の形とする。`status` が無い記録は成功とみなす。
     判定は Choice と Score が最大確率の添字、Noul が `probability >= 0.5` である。
     確率の分布は Choice と Score が `probabilities`、Noul が `[1 - p, p]` である。
     正解率と ECE は、正解 (`label`) のある記録だけで求める。
@@ -774,7 +774,7 @@ def load_suite_records(
     `label_excluded_steps` の評価の記録は、正解 (`label`) を None にして、正解率と ECE から外す。
 
     Args:
-        output_dir (Path): `eval.diagnostic_suite run` の出力先。
+        output_dir (Path): `eval.suite.diagnostic_suite run` の出力先。
         names (Sequence[str]): 読む評価の名前。
         label_excluded_steps (Collection[str]): 正解を外す評価の名前。
 

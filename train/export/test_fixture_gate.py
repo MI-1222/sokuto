@@ -13,7 +13,7 @@ import httpx
 import onnx
 import pytest
 
-from eval.batch_drift import DEFAULT_BATCH_SIZES
+from eval.robustness.batch_drift import DEFAULT_BATCH_SIZES
 from export import fixture_gate
 from export.fixture_gate import (
     DEFAULT_LOGIT_MAX_ABS_ERROR,

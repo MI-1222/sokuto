@@ -6,7 +6,7 @@
       生ロジット、確率、Noul の確率、Score の期待値を比べる。差が上限以下であることを求める。
       上限は、生ロジットが FP32 で 1e-4、動的 INT8 で 1e-3、確率などの値が 1e-5 である。
       動的 INT8 かどうかは、`model.onnx` のグラフが量子化の演算を含むかで決める。
-    - 同じサーバーで `eval.batch_drift` を実行し、バッチの組み方で値がずれないことを確かめる。
+    - 同じサーバーで `eval.robustness.batch_drift` を実行し、バッチの組み方で値がずれないことを確かめる。
       その基準には、バッチの組み方による `route` と OOD 判定の反転も含む。
 
 期待値の生成とサーバーの推論は、同じ機械で実行する。INT8 の計算は CPU の命令セットでカーネルが変わるため、
@@ -47,11 +47,11 @@ import onnx
 from google.protobuf.message import DecodeError
 
 from common.verdict import format_verdict
-from eval.batch_drift import BatchDriftReport, format_reports, run_drift_test
-from eval.batch_drift_cases import build_drift_items
-from eval.collect_model_outputs import DEFAULT_TIMEOUT_SEC
-from eval.diagnostic_suite import ReferenceTimeSettings, managed_server
-from eval.query import QueryFn, http_query_fn
+from eval.harness.collect_model_outputs import DEFAULT_TIMEOUT_SEC
+from eval.harness.query import QueryFn, http_query_fn
+from eval.robustness.batch_drift import BatchDriftReport, format_reports, run_drift_test
+from eval.robustness.batch_drift_cases import build_drift_items
+from eval.suite.diagnostic_suite import ReferenceTimeSettings, managed_server
 from export.generate_parity_fixtures import generate_all_fixtures
 from export.graph_audit import QUANTIZATION_OP_TYPES
 

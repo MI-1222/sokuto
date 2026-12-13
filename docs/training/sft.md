@@ -226,7 +226,7 @@ uv run python main.py \
 $$\text{composite\_metric} = 0.50 \times \text{Acc}_{\text{choice}} + 0.25 \times \max(0.0, 1.0 - \min(\text{MAE}_{\text{score}}, 1.0)) + 0.25 \times \text{Acc}_{\text{noul}}$$
 
 検証の指標には、型ごとの較正と順序の指標も含まれます。Choice の `choice_ece`、Score の `score_qwk`・`score_mae_normalized`(段階数 K − 1 で割った MAE)・`score_normalized_rps`・`score_ece`、Noul の `noul_auc`・`noul_ece` です。
-定義は評価ハーネス([`train/eval/metrics.py`](../../train/eval/metrics.py))と同じで、ECE の区間の数は件数に合わせて決まります(1 区間あたり 20 件を下限とし、最大 10 区間)。これらは検証の終わりにまとめて計算し、訓練のステップでは計算しません。
+定義は評価ハーネス([`train/eval/harness/metrics.py`](../../train/eval/harness/metrics.py))と同じで、ECE の区間の数は件数に合わせて決まります(1 区間あたり 20 件を下限とし、最大 10 区間)。これらは検証の終わりにまとめて計算し、訓練のステップでは計算しません。
 
 Score の二峰性を調べる診断値として、予測分布の標準偏差の平均 `score_predictive_std` と、最大確率の段階と期待値の絶対差の平均 `score_argmax_expectation_gap` も出ます(どちらも段階の幅の単位)。期待値が「山と山の間」に落ちる二峰の予測では、後者が大きくなります。また、正解の段階の確率が `confident_wrong_threshold` 未満の Score の件数 `score_confident_wrong`、Score の件数 `score_samples`、その割合 `score_confident_wrong_rate` も、訓練と同じ名前で出ます。
 

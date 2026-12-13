@@ -1,6 +1,6 @@
 """検証の分布指標 (`training.validation_metrics`) のユニットテスト。
 
-手計算で求めた値、評価ハーネス (`eval.metrics`) との一致、バッチの分け方への不変性、
+手計算で求めた値、評価ハーネス (`eval.harness.metrics`) との一致、バッチの分け方への不変性、
 不正な入力の拒否、ホストへの転送回数を確かめる。
 """
 
@@ -13,7 +13,7 @@ import pytest
 import torch
 from torch import Tensor
 
-from eval.metrics import (
+from eval.harness.metrics import (
     adaptive_bin_count,
     compute_choice_metrics,
     compute_noul_metrics,

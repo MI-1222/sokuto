@@ -65,7 +65,7 @@ uv run ty check
 | 較正の評価      | `calibration.eval_exit_criteria`、`calibration.run_eval`     | [calibration.md](../docs/training/calibration.md)                                                  |
 | ONNX の書き出し | `export.run_export`                                          | [quantization.md](../docs/training/quantization.md)                                                |
 | INT8 量子化     | `export.quantize`                                            | [quantization.md](../docs/training/quantization.md)                                                |
-| 診断用評価      | `eval.diagnostic_suite`                                      | モジュールの docstring                                                                             |
+| 診断用評価      | `eval.suite.diagnostic_suite`                                | [eval/README.md](eval/README.md)                                                                   |
 
 ## 注意
 

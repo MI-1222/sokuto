@@ -77,7 +77,7 @@ JGLUE の 4 種以外 (MASSIVE、Banking77-ja、JSQuAD など) は学習に使�
 
 #### 診断用評価 (サーバー経由)
 
-- Banking77-ja の発話から、正解 1 件と不正解の候補を混ぜた Choice の質問を作り、説明文の有無と識別子の種類を変えた 5 つの条件で測ります ([`train/eval/choice_diagnostic.py`](../../train/eval/choice_diagnostic.py))
+- Banking77-ja の発話から、正解 1 件と不正解の候補を混ぜた Choice の質問を作り、説明文の有無と識別子の種類を変えた 5 つの条件で測ります ([`train/eval/choice/choice_diagnostic.py`](../../train/eval/choice/choice_diagnostic.py))
   - `full`: 識別子は意図名で、説明文がすべて有る。基準
   - `none`: 識別子は意図名で、説明文がすべて無い
   - `half`: 候補の半数の説明文が無い
@@ -181,7 +181,7 @@ $$\text{ECE} = \sum_{m=1}^{M} \frac{|B_m|}{N} \left| \text{acc}(B_m) - \text{con
 
 このリポジトリには、ECE の定義が複数あります。互いに比べられません。
 
-- 診断用評価 (このページの値): 等頻度ビンの Adaptive ECE ([`train/eval/metrics.py`](../../train/eval/metrics.py))
+- 診断用評価 (このページの値): 等頻度ビンの Adaptive ECE ([`train/eval/harness/metrics.py`](../../train/eval/harness/metrics.py))
 - 較正の最適化 (`train/calibration/optimizer.py`): バケットごとの ECE の、件数による加重平均
 - 学習ループと RLCD: それぞれ別の集計
 
@@ -253,4 +253,4 @@ uv run pytest training/test_scoring.py -v
 ```
 
 配布モデルの診断用評価は、`sokuto serve` を起動して `train/eval/` のモジュールを実行します
-(例: `uv run python -m eval.choice_diagnostic --base-url http://127.0.0.1:18080 --output-dir <出力先>`)。
+(例: `uv run python -m eval.choice.choice_diagnostic --base-url http://127.0.0.1:18080 --output-dir <出力先>`)。

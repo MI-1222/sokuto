@@ -184,7 +184,7 @@ Rust ランタイム統合テストスイート ([`crates/sokuto-runtime/tests/o
 
 ## 6. 診断用評価 (件数の多い評価)
 
-手作りの 26 件とは別に、公開データセットから作った件数の多い評価を、サーバー経由で測っています (2026-12-04、系列長のパディング導入後のバイナリ、Apple M4 Pro、`train/eval/ood_near.py`、`ood_mid.py`、`ood_far.py`)。
+手作りの 26 件とは別に、公開データセットから作った件数の多い評価を、サーバー経由で測っています (2026-12-04、系列長のパディング導入後のバイナリ、Apple M4 Pro、`train/eval/ood/ood_near.py`、`ood_mid.py`、`ood_far.py`)。
 ID は、発話に対応する候補群を組み合わせた質問です。OOD は、正解の候補を除いた質問 (Near)、または別のデータセットの発話に候補群を組み合わせた質問 (Mid、Far) です。
 使うデータセットは、Banking77-ja、MASSIVE ja、JSQuAD、CLINC です。各シナリオの ID は 300〜696 件、OOD は 162〜696 件です。
 

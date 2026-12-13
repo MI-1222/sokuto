@@ -15,8 +15,8 @@ import torch
 from transformers import PreTrainedTokenizerFast
 
 from data.schema import QuestionType, UnifiedSample
-from eval.diagnostic_suite import ReferenceTimeSettings, file_sha256
-from eval.query import QueryFn
+from eval.harness.query import QueryFn
+from eval.suite.diagnostic_suite import ReferenceTimeSettings, file_sha256
 from export import behavior_gate
 from export.behavior_gate import (
     LogitsRunner,

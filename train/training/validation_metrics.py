@@ -3,7 +3,7 @@
 検証のバッチごとに、サンプルの確率と正解を型別に集め、`compute` で型ごとの指標にまとめる。
 訓練のステップでは使わない。
 
-指標の定義は、評価ハーネス (`eval.metrics`) と同じである。
+指標の定義は、評価ハーネス (`eval.harness.metrics`) と同じである。
 
     - Choice: 最大確率に対する Adaptive ECE (`choice_ece`)。
     - Score: 最大確率の段階の QWK (`score_qwk`)、期待値の絶対誤差を K - 1 で割った平均
@@ -17,7 +17,7 @@
 確率は、有効候補だけの softmax である。Noul の真は、先頭の候補 (ラベル 0) とする。
 Score は段階数 K ごとに値の意味が変わるため、K ごとに計算し、件数で重みを付けて平均する。
 K が 1 種類の場合は、評価ハーネスの値と一致する。
-ECE の区間の数は、型ごと (Score は K ごと) の件数から `eval.metrics.adaptive_bin_count` で決める。
+ECE の区間の数は、型ごと (Score は K ごと) の件数から `eval.harness.metrics.adaptive_bin_count` で決める。
 """
 
 from dataclasses import dataclass
@@ -28,7 +28,7 @@ from numpy.typing import NDArray
 from torch import Tensor
 
 from contract import DEFAULT_MASK_VALUE
-from eval.metrics import (
+from eval.harness.metrics import (
     adaptive_bin_count,
     adaptive_ece,
     mean_argmax_expectation_gap,

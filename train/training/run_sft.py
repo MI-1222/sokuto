@@ -7,7 +7,7 @@ Jev アーキテクチャの SFT 学習ループを実行して再現性のあ�
 import argparse
 import logging
 import os
-import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -17,11 +17,6 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 from training.config import SFTConfig
 from training.trainer import SFTTrainer
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
 logger = logging.getLogger("run_sft")
 
 
@@ -52,11 +47,11 @@ CLI_CONFIG_FIELDS: dict[str, str] = {
 """
 
 
-def parse_args(args: list[str] | None = None) -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """コマンドライン引数を解析する。
 
     Args:
-        args (list[str] | None): 引数リスト。None の場合は sys.argv[1:] を解析。
+        argv (Sequence[str] | None): 引数の列。None の場合は sys.argv[1:] を解析。
 
     Returns:
         argparse.Namespace: 解析済み引数オブジェクト。
@@ -188,7 +183,7 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
         help="勾配チェックポインティングを有効化して VRAM/メモリ消費を抑制するかどうか。",
     )
 
-    return parser.parse_args(args)
+    return parser.parse_args(argv)
 
 
 def build_config_from_args(parsed_args: argparse.Namespace) -> SFTConfig:
@@ -252,9 +247,18 @@ def run_sft_pipeline(config: SFTConfig) -> dict[str, Any]:
     return result
 
 
-def main() -> None:
-    """CLI メインエントリーポイント。"""
-    args = parse_args(sys.argv[1:])
+def main(argv: Sequence[str] | None = None) -> None:
+    """CLI メインエントリーポイント。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+    """
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    args = parse_args(argv)
     config = build_config_from_args(args)
     run_sft_pipeline(config)
 

@@ -38,7 +38,11 @@ from contract import (
     TENSOR_QUESTION_TYPE,
 )
 from export.behavior_gate import onnx_logits_runner
-from export.run_export import load_model_from_checkpoint
+from export.run_export import (
+    LOG_DATE_FORMAT,
+    LOG_FORMAT,
+    load_model_from_checkpoint,
+)
 from export.sequence_padding import PADDING_TOKEN_ID, padded_sequence_length
 from models.decision_head import build_question_type_ids
 from training.config import SFTConfig
@@ -773,7 +777,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     recorded = json.loads(metrics_path.read_text(encoding="utf-8"))
     config = load_parity_config(config_path, args.output_dir)
 
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
     args.output_dir.mkdir(parents=True)
     model, tokenizer = load_model_from_checkpoint(
         checkpoint, backbone_name_or_path=config.model_name_or_path

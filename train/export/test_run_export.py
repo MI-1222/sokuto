@@ -18,6 +18,10 @@ from export.exporter import DEFAULT_OPSET_VERSION, export_onnx_model
 from export.run_export import load_model_from_checkpoint, run_pipeline
 from export.validator import DEFAULT_ATOL, DEFAULT_RTOL, ValidationResult
 from models.decision_head import JevDecisionModel
+from testing.cli import (
+    assert_import_leaves_root_logger_unconfigured,
+    assert_main_configures_logging_and_reads_argv,
+)
 
 
 def _write_checkpoint(
@@ -227,3 +231,23 @@ def test_run_pipeline_skips_gates_with_skip_validation(
         (tmp_path / "bundle" / "export_metadata.json").read_text(encoding="utf-8")
     )
     assert metadata["validation_summary"] is None
+
+
+def test_run_export_import_leaves_root_logger_unconfigured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """読み込んだだけでは、ルートのロガーの設定を変えない。"""
+    assert_import_leaves_root_logger_unconfigured("export.run_export", monkeypatch)
+
+
+def test_run_export_main_configures_logging_and_reads_argv(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`main` は、引数を解析する前に、ログの出力を設定する。"""
+    assert_main_configures_logging_and_reads_argv(
+        "export.run_export",
+        "[%(asctime)s] [%(levelname)s] %(name)s: %(message)s",
+        "%Y-%m-%d %H:%M:%S",
+        monkeypatch,
+        capsys,
+    )

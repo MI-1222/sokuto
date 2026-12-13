@@ -9,6 +9,7 @@ import argparse
 import copy
 import logging
 import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -30,16 +31,14 @@ from training.sft_data import (
 # マルチワーカー実行時の Hugging Face Tokenizers デッドロックを防止
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
 logger = logging.getLogger("run_rlcd")
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """コマンドライン引数を解析する。
+
+    Args:
+        argv (Sequence[str] | None): 引数の列。None の場合は sys.argv[1:] を解析。
 
     Returns:
         argparse.Namespace: 解析済み引数オブジェクト。
@@ -122,12 +121,21 @@ def parse_args() -> argparse.Namespace:
         default=42,
         help="乱数シード。",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> None:
-    """RLCD 実行メインルーチン。"""
-    args = parse_args()
+def main(argv: Sequence[str] | None = None) -> None:
+    """RLCD 実行メインルーチン。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+    """
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    args = parse_args(argv)
     checkpoint_dir = Path(args.checkpoint_dir).resolve()
     logger.info("=== RLCD 学習パイプライン開始: %s ===", checkpoint_dir)
 

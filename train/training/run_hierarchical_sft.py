@@ -9,6 +9,7 @@ import argparse
 import logging
 import os
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 # マルチワーカー実行時の Hugging Face Tokenizers デッドロックを防止
@@ -21,19 +22,14 @@ from models.decision_head import JevDecisionModel
 from training.hierarchical_config import HierarchicalSFTConfig
 from training.hierarchical_trainer import HierarchicalSFTTrainer
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
 logger = logging.getLogger("run_hierarchical_sft")
 
 
-def parse_args(args: list[str] | None = None) -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """コマンドライン引数を解析する。
 
     Args:
-        args (list[str] | None): 引数リスト。None の場合は sys.argv[1:] を解析。
+        argv (Sequence[str] | None): 引数の列。None の場合は sys.argv[1:] を解析。
 
     Returns:
         argparse.Namespace: 解析済み引数オブジェクト。
@@ -128,19 +124,24 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
         help="決定ヘッド (SAB) の学習率。",
     )
 
-    return parser.parse_args(args)
+    return parser.parse_args(argv)
 
 
-def main(args: list[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """粗密マルチタスク SFT の実行メイン関数。
 
     Args:
-        args (list[str] | None): コマンドライン引数。
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
 
     Returns:
         int: 終了コード (0: 成功, 1: 異常終了)。
     """
-    parsed = parse_args(args)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    parsed = parse_args(argv)
 
     if parsed.config is not None:
         config_path = Path(parsed.config)

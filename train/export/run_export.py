@@ -8,6 +8,7 @@ import argparse
 import json
 import logging
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -28,11 +29,12 @@ from models.backbone import (
 )
 from models.decision_head import JevDecisionModel
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] [%(levelname)s] %(name)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
+LOG_FORMAT = "[%(asctime)s] [%(levelname)s] %(name)s: %(message)s"
+"""エクスポートのコマンドが使うログの形式。"""
+
+LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+"""ログの時刻の書式。"""
+
 logger = logging.getLogger("run_export")
 
 
@@ -319,8 +321,13 @@ def run_pipeline(args: argparse.Namespace) -> int:
     return 0
 
 
-def main() -> None:
-    """CLI エントリーポイント関数。"""
+def main(argv: Sequence[str] | None = None) -> None:
+    """CLI エントリーポイント関数。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+    """
+    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
     parser = argparse.ArgumentParser(
         description="Jev 決定モデルの ONNX エクスポートおよび配布バンドル生成"
     )
@@ -378,7 +385,7 @@ def main() -> None:
         help="ONNX Runtime による数値整合性検証と検証ゲートをスキップする",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     sys.exit(run_pipeline(args))
 
 

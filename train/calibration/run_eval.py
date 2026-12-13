@@ -9,6 +9,7 @@ import argparse
 import json
 import logging
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,10 +21,6 @@ if str(project_root) not in sys.path:
 from calibration.diagram import export_all_diagrams
 from calibration.reporter import CalibrationReporter, evaluate_exit_criteria
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] %(levelname)s - %(name)s: %(message)s",
-)
 logger = logging.getLogger("run_eval")
 
 
@@ -82,8 +79,16 @@ def run_evaluation_from_metrics(
     return 0 if is_pass else 1
 
 
-def main() -> None:
-    """CLI エントリーポイント。"""
+def main(argv: Sequence[str] | None = None) -> None:
+    """CLI エントリーポイント。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+    """
+    logging.basicConfig(
+        level=logging.INFO,
+        format="[%(asctime)s] %(levelname)s - %(name)s: %(message)s",
+    )
     parser = argparse.ArgumentParser(
         description="Sokuto キャリブレーション信頼性評価 CLI"
     )
@@ -100,7 +105,7 @@ def main() -> None:
         help="成果物出力先ディレクトリ",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if not args.metrics:
         logger.error("--metrics 引数が指定されていません。")

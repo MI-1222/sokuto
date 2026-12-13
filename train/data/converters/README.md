@@ -59,11 +59,16 @@ flowchart LR
   massive --> base
   massive --> schema
   massive --> prompt_pool
-  synthetic_long --> local
+  synthetic_long -->|"同梱の文書を借りる"| local
   niah["niah"] --> benchmarks["data/benchmarks"]
-  score_diag["eval/score/score_diagnostic"] --> jglue
-  score_diag --> jglue_each
+  score_diag["eval/score/score_diagnostic"] -->|"取得元とリビジョン"| jglue
+  score_diag -->|"jglue_jsts の尺度、基準、サブセットの名前"| jglue_each
 ```
+
+次の 2 つは、変換器どうしや、評価から変換器へ、定数などを借りる依存です。学習データの作り直しで変換器の構成を見直すため、今は変えていません。
+
+- `synthetic_long` は、長文の合成の元にする同梱の文書 (`BUILTIN_WORK_RULES_TEXT`、`BUILTIN_LEGAL_CONTRACT_NDA`、`BUILTIN_LEGAL_TERMS_SAAS`) を、`compliance_ja` と `legal_rikai` から読み込みます
+- 評価の `eval/score/score_diagnostic` は、JSTS の取得元とリビジョン、尺度と基準、サブセットの名前 (`JGlueJSTSConverter.subset`) を、`jglue` と `jglue_jsts` から読み込みます。取得元、尺度、基準を学習データと同じにするためです (指示文は別です)
 
 ## 担当する範囲
 

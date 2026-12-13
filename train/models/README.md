@@ -21,11 +21,11 @@
 ```mermaid
 flowchart LR
   decision_head["decision_head（JevDecisionModel）"] --> contract["contract.py（テンソルの名前、マスク値）"]
-  decision_head --> schema["data/schema.py（質問の型）"]
+  decision_head -->|"QuestionType だけ"| schema["data/schema.py（質問の型）"]
   backbone["backbone"] --> contract
   dual_seq["dual_seq"] --> decision_head
   dual_seq --> contract
-  dual_seq --> schema
+  dual_seq -->|"QuestionType だけ"| schema
   training["training"] --> decision_head
   training --> backbone
   training --> long_context["long_context"]
@@ -40,6 +40,8 @@ flowchart LR
   testing["testing"] --> dual_seq
   testing --> decision_head
 ```
+
+`models` から `data` への依存は、質問の型 (`QuestionType`、`data/schema.py`) だけです。`QuestionType` は、`data`、`models`、`training`、`calibration`、`eval`、`export`、`pipeline`、`notebooks` の 40 を超えるファイル (テストを除く) が `data.schema` から読み込むため、`models` や `contract.py` には移さず、今の場所に置いています。
 
 ## 担当する範囲
 

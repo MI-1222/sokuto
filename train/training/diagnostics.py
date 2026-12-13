@@ -11,11 +11,8 @@ import torch
 from torch import Tensor, nn
 
 from contract import DEFAULT_MASK_VALUE
-from training.loss import (
-    SCORE_TYPE_KEY,
-    TypeLosses,
-    resolve_question_type_key,
-)
+from training.loss import TypeLosses
+from training.type_keys import SCORE_TYPE_KEY, resolve_question_type_key
 
 DEFAULT_CONFIDENT_WRONG_THRESHOLD = 0.05
 """確信を持って誤ったとみなす、正解の段階の確率の閾値の既定値。"""

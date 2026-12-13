@@ -22,17 +22,13 @@ import torch
 from torch import Tensor
 
 from data.schema import QuestionType
-from training.loss import (
-    AsymmetricBCELoss,
-    AsymmetricLoss,
-    EarthMoverDistanceLoss,
-    JevMultiTaskLoss,
-    LabelSmoothedFocalLoss,
-    RankedProbabilityScoreLoss,
-    description_bias_penalty,
-    resolve_question_type_key,
-)
+from training.auxiliary_losses import description_bias_penalty
+from training.choice_losses import LabelSmoothedFocalLoss
+from training.loss import JevMultiTaskLoss
 from training.metrics import MetricsTracker
+from training.noul_losses import AsymmetricBCELoss, AsymmetricLoss
+from training.score_losses import EarthMoverDistanceLoss, RankedProbabilityScoreLoss
+from training.type_keys import resolve_question_type_key
 
 VALUE_RTOL = 1e-5
 """損失の値の相対許容誤差 (float32)。"""

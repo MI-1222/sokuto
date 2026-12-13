@@ -37,7 +37,7 @@ from eval.metrics import (
     quadratic_weighted_kappa,
     roc_auc,
 )
-from training.loss import (
+from training.type_keys import (
     CHOICE_TYPE_KEY,
     NOUL_TYPE_KEY,
     SCORE_TYPE_KEY,

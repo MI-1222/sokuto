@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from contract import DEFAULT_MASK_VALUE
-from training.loss import LabelSmoothedFocalLoss
+from training.choice_losses import LabelSmoothedFocalLoss
 
 
 class HierarchicalConsistencyLoss(nn.Module):

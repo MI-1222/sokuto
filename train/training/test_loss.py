@@ -13,19 +13,16 @@ from torch import nn
 
 from data.schema import QuestionType
 from models.decision_head import JevDecisionModel
-from training.loss import (
-    AsymmetricBCELoss,
-    AsymmetricLoss,
-    EarthMoverDistanceLoss,
+from training.auxiliary_losses import (
     InfoNCEContrastiveLoss,
-    JevMultiTaskLoss,
-    LabelSmoothedFocalLoss,
-    RankedProbabilityScoreLoss,
     SymmetryRegularizationLoss,
-    TypeLosses,
     description_bias_penalty,
-    resolve_question_type_key,
 )
+from training.choice_losses import LabelSmoothedFocalLoss
+from training.loss import JevMultiTaskLoss, TypeLosses
+from training.noul_losses import AsymmetricBCELoss, AsymmetricLoss
+from training.score_losses import EarthMoverDistanceLoss, RankedProbabilityScoreLoss
+from training.type_keys import resolve_question_type_key
 
 
 class DummyConfig:

@@ -30,17 +30,12 @@ from testing.training_doubles import (
     DummyTokenizer,
 )
 from training import trainer
+from training.choice_losses import LabelSmoothedFocalLoss, MaskedCrossEntropyLoss
 from training.config import SFTConfig
-from training.loss import (
-    AsymmetricBCELoss,
-    AsymmetricLoss,
-    EarthMoverDistanceLoss,
-    JevMultiTaskLoss,
-    LabelSmoothedFocalLoss,
-    MaskedCrossEntropyLoss,
-    RankedProbabilityScoreLoss,
-)
+from training.loss import JevMultiTaskLoss
 from training.metrics import MetricsTracker
+from training.noul_losses import AsymmetricBCELoss, AsymmetricLoss
+from training.score_losses import EarthMoverDistanceLoss, RankedProbabilityScoreLoss
 from training.sft_data import SFTDataset
 from training.trainer import SFTTrainer
 

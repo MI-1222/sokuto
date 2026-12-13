@@ -730,19 +730,22 @@ def test_main_saves_items_records_and_summary(
     monkeypatch.setattr(virtual_none, "http_query_fn", lambda *_: server)
     output_dir = tmp_path / "out"
 
-    main(
-        [
-            "--input",
-            str(input_path),
-            "--model-dir",
-            str(model_dir),
-            "--output-dir",
-            str(output_dir),
-            "--wording",
-            "unknown",
-            "--position",
-            "start",
-        ]
+    assert (
+        main(
+            [
+                "--input",
+                str(input_path),
+                "--model-dir",
+                str(model_dir),
+                "--output-dir",
+                str(output_dir),
+                "--wording",
+                "unknown",
+                "--position",
+                "start",
+            ]
+        )
+        == 0
     )
 
     [sent] = load_items(output_dir / "items.jsonl")
@@ -781,7 +784,7 @@ def test_main_rejects_existing_output_dir_before_inference(
     output_dir = tmp_path / "out"
     output_dir.mkdir()
 
-    with pytest.raises(SystemExit, match="保存先"):
+    with pytest.raises(SystemExit, match="保存先") as raised:
         main(
             [
                 "--input",
@@ -792,6 +795,7 @@ def test_main_rejects_existing_output_dir_before_inference(
                 str(output_dir),
             ]
         )
+    assert raised.value.code == 2
     assert server.requests == []
 
 
@@ -804,7 +808,7 @@ def test_main_rejects_input_without_single_pass_items(
     monkeypatch.setattr(virtual_none, "http_query_fn", lambda *_: server)
     output_dir = tmp_path / "out"
 
-    with pytest.raises(SystemExit, match="送れる項目"):
+    with pytest.raises(SystemExit, match="送れる項目") as raised:
         main(
             [
                 "--input",
@@ -815,6 +819,7 @@ def test_main_rejects_input_without_single_pass_items(
                 str(output_dir),
             ]
         )
+    assert raised.value.code == 2
     assert not output_dir.exists()
 
 
@@ -832,6 +837,32 @@ def test_parse_args_requires_paths(
     argv = ["--input", "i.jsonl", "--model-dir", "m", "--output-dir", "o"]
     index = argv.index(missing)
     del argv[index : index + 2]
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as raised:
         parse_args(argv)
+    assert raised.value.code == 2
     assert missing in capsys.readouterr().err
+
+
+def test_main_exits_with_usage_error_without_calibration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """モデルのディレクトリに較正の設定が無い場合は、推論せずに終了コード 2 で止まる。"""
+    input_path, model_dir = write_inputs(tmp_path, [eval_item()])
+    (model_dir / "calibration.json").unlink()
+    server = FakeServer({}, virtual_logit=0.0)
+    monkeypatch.setattr(virtual_none, "http_query_fn", lambda *_: server)
+
+    with pytest.raises(SystemExit, match="較正の設定がありません") as raised:
+        main(
+            [
+                "--input",
+                str(input_path),
+                "--model-dir",
+                str(model_dir),
+                "--output-dir",
+                str(tmp_path / "out"),
+            ]
+        )
+
+    assert raised.value.code == 2
+    assert server.requests == []

@@ -20,6 +20,7 @@ if str(project_root) not in sys.path:
 
 from calibration.diagram import export_all_diagrams
 from calibration.reporter import CalibrationReporter, evaluate_exit_criteria
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, EXIT_USAGE
 
 logger = logging.getLogger("run_eval")
 
@@ -35,12 +36,12 @@ def run_evaluation_from_metrics(
         output_dir (str | Path): 出力ディレクトリ。
 
     Returns:
-        int: 終了コード (0: Exit Criteria PASS, 1: FAIL)。
+        int: 終了コード (`common.exit_codes`)。0 は合格、1 は不合格、2 はメトリクスのファイルが無い場合。
     """
     m_path = Path(metrics_path)
     if not m_path.exists():
         logger.error("メトリクスファイルが見つかりません: %s.", m_path)
-        return 1
+        return EXIT_USAGE
 
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
@@ -76,14 +77,17 @@ def run_evaluation_from_metrics(
         )
     print("=" * 60 + "\n")
 
-    return 0 if is_pass else 1
+    return EXIT_SUCCESS if is_pass else EXIT_FAILURE
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI エントリーポイント。
 
     Args:
         argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     logging.basicConfig(
         level=logging.INFO,
@@ -110,11 +114,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     if not args.metrics:
         logger.error("--metrics 引数が指定されていません。")
         parser.print_help()
-        sys.exit(1)
+        return EXIT_USAGE
 
-    exit_code = run_evaluation_from_metrics(args.metrics, args.output_dir)
-    sys.exit(exit_code)
+    return run_evaluation_from_metrics(args.metrics, args.output_dir)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

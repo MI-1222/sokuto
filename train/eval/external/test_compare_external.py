@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
+from common.exit_codes import CommandExit, UsageError
 from eval.external.compare_external import (
     ChoiceOutcome,
     EndpointSpec,
@@ -155,7 +156,7 @@ class TestEndpointSpec:
     )
     def test_rejects_invalid_specs(self, spec: EndpointSpec) -> None:
         """不正な組み合わせを ValueError にすることを確かめる。"""
-        with pytest.raises(ValueError):
+        with pytest.raises(UsageError):
             spec.validate()
 
 
@@ -208,7 +209,7 @@ class TestRequestAndConnection:
     )
     def test_missing_credentials(self, env: dict[str, str]) -> None:
         """環境変数が無い場合を ValueError にし、値をエラー文に含めないことを確かめる。"""
-        with pytest.raises(ValueError) as error:
+        with pytest.raises(UsageError) as error:
             make_query_fn(EndpointSpec("workers-ai", "clef"), env=env)
         assert API_TOKEN not in str(error.value)
         assert ACCOUNT_ID not in str(error.value)
@@ -352,7 +353,7 @@ class TestQueryWithRetry:
         self, max_retries: int, initial_wait_sec: float
     ) -> None:
         """負の上限と待ち時間を ValueError にすることを確かめる。"""
-        with pytest.raises(ValueError):
+        with pytest.raises(UsageError):
             query_with_retry(
                 self.scripted([200]),
                 {},
@@ -573,7 +574,7 @@ class TestRunItems:
 
     def test_rejects_zero_repeats(self) -> None:
         """送る回数 0 を ValueError にすることを確かめる。"""
-        with pytest.raises(ValueError):
+        with pytest.raises(UsageError):
             run_items(
                 [],
                 EndpointSpec("sokuto", base_url="http://h"),
@@ -1005,7 +1006,7 @@ class TestMeasureLatency:
     )
     def test_rejects_invalid_counts(self, warmup: int, repeats: int) -> None:
         """負のウォームアップと 0 回の測定を ValueError にすることを確かめる。"""
-        with pytest.raises(ValueError):
+        with pytest.raises(UsageError):
             measure_latency(first_position_query, {}, warmup=warmup, repeats=repeats)
 
 
@@ -1051,7 +1052,7 @@ class TestCommands:
         self, set_name: str, variant: str, limit: int | None
     ) -> None:
         """未定義の組み合わせを ValueError にすることを確かめる。"""
-        with pytest.raises(ValueError):
+        with pytest.raises(UsageError):
             build_problems(set_name, variant=variant, limit=limit)
 
     def test_write_items_round_trip(self, tmp_path: Path) -> None:
@@ -1126,7 +1127,7 @@ class TestCommands:
                 str(ids_path),
             ]
         )
-        with pytest.raises(ValueError):
+        with pytest.raises(UsageError):
             run_command(args, query_fn=first_position_query)
 
     def test_latency_command(self, tmp_path: Path) -> None:
@@ -1169,7 +1170,7 @@ class TestCommands:
         bad = parse_args(
             [*argv[:4], "missing", *argv[5:-1], str(tmp_path / "other.json")]
         )
-        with pytest.raises(ValueError):
+        with pytest.raises(UsageError):
             latency_command(bad, query_fn=query)
 
 
@@ -1181,16 +1182,19 @@ class TestMain:
         banking = tmp_path / "banking.jsonl"
         write_banking_samples(banking)
         output = tmp_path / "e2.jsonl"
-        main(
-            [
-                "build",
-                "--set",
-                "e2",
-                "--banking77",
-                str(banking),
-                "--output",
-                str(output),
-            ]
+        assert (
+            main(
+                [
+                    "build",
+                    "--set",
+                    "e2",
+                    "--banking77",
+                    str(banking),
+                    "--output",
+                    str(output),
+                ]
+            )
+            == 0
         )
         items = load_items(output)
         assert len(items) == 9
@@ -1203,20 +1207,23 @@ class TestMain:
         banking = tmp_path / "banking.jsonl"
         write_banking_samples(banking)
         output = tmp_path / "e2.jsonl"
-        main(
-            [
-                "build",
-                "--set",
-                "e2",
-                "--key-style",
-                "label",
-                "--limit",
-                "2",
-                "--banking77",
-                str(banking),
-                "--output",
-                str(output),
-            ]
+        assert (
+            main(
+                [
+                    "build",
+                    "--set",
+                    "e2",
+                    "--key-style",
+                    "label",
+                    "--limit",
+                    "2",
+                    "--banking77",
+                    str(banking),
+                    "--output",
+                    str(output),
+                ]
+            )
+            == 0
         )
         items = load_items(output)
         assert len(items) == 2
@@ -1228,7 +1235,7 @@ class TestMain:
     def test_build_e1_rejects_neutral_keys(self, tmp_path: Path) -> None:
         """`e1` に中立な ID を指定すると、データを読む前に終了することを確かめる。"""
         output = tmp_path / "e1.jsonl"
-        with pytest.raises(SystemExit):
+        with pytest.raises(SystemExit) as raised:
             main(
                 [
                     "build",
@@ -1240,6 +1247,7 @@ class TestMain:
                     str(output),
                 ]
             )
+        assert raised.value.code == 2
         assert not output.exists()
 
     def test_summarize_reads_multiple_files(self, tmp_path: Path) -> None:
@@ -1270,16 +1278,19 @@ class TestMain:
             )
             paths.append(str(path))
         output = tmp_path / "summary.json"
-        main(
-            [
-                "summarize",
-                "--reference",
-                "sokuto",
-                "--output",
-                str(output),
-                "--records",
-                *paths,
-            ]
+        assert (
+            main(
+                [
+                    "summarize",
+                    "--reference",
+                    "sokuto",
+                    "--output",
+                    str(output),
+                    "--records",
+                    *paths,
+                ]
+            )
+            == 0
         )
         summary = json.loads(output.read_text(encoding="utf-8"))
         assert set(summary["endpoints"]) == {"sokuto", "laya:multilingual"}
@@ -1390,6 +1401,67 @@ class TestLoadCommands:
         assert written == result
         with pytest.raises(FileExistsError):
             load_command(parse_args(argv), runner=runner)
+
+    def test_main_load_exits_with_usage_error_on_invalid_long_repeats(
+        self, tmp_path: Path
+    ) -> None:
+        """`--long-repeats` が 1 未満の場合は、サーバーを起動せずに終了コード 2 で止まる。"""
+        from eval.external import compare_external
+
+        first, second, long_items = self._write_sets(tmp_path)
+        argv = self._argv(
+            tmp_path,
+            first,
+            second,
+            long_items,
+            endpoint=["--endpoint", "sokuto", "--base-url", "http://127.0.0.1:9"],
+            extra=["--long-repeats", "0"],
+        )
+
+        with pytest.raises(SystemExit, match="--long-repeats") as raised:
+            compare_external.main(argv)
+
+        assert raised.value.code == 2
+        assert not (tmp_path / "out").exists()
+
+    @pytest.mark.parametrize(
+        ("extra", "base_url", "message"),
+        [
+            (["--warmup", "-1"], "http://127.0.0.1:9", "warmup"),
+            (["--ports", "18090", "18091"], "http://127.0.0.1:9", "{port}"),
+            (["--ports", "18090", "18090"], "http://127.0.0.1:{port}", "重複"),
+            (["--ports", "70000"], "http://127.0.0.1:{port}", "ポート番号は"),
+        ],
+        ids=[
+            "negative-warmup",
+            "ports-without-placeholder",
+            "duplicate-ports",
+            "port-out-of-range",
+        ],
+    )
+    def test_main_load_exits_with_usage_error_on_invalid_plan(
+        self, tmp_path: Path, extra: list[str], base_url: str, message: str
+    ) -> None:
+        """測定の計画とポートの指定の誤りは、サーバーを起動せずに終了コード 2 で止まる。"""
+        from eval.external import compare_external
+
+        first, second, _ = self._write_sets(tmp_path)
+        command = ["server", "--port", "{port}"] if "{port}" in base_url else None
+        argv = self._argv(
+            tmp_path,
+            first,
+            second,
+            None,
+            endpoint=["--endpoint", "sokuto", "--base-url", base_url],
+            extra=extra,
+            command=command,
+        )
+
+        with pytest.raises(SystemExit, match=message) as raised:
+            compare_external.main(argv)
+
+        assert raised.value.code == 2
+        assert not (tmp_path / "out").exists()
 
     def test_load_command_laya_defaults(self, tmp_path: Path) -> None:
         """Laya では `/health` を準備の確認に使い、本文に `model` を入れ、長い入力を省けることを確かめる。"""
@@ -1583,7 +1655,7 @@ class TestLoadCommands:
         def runner(**_kwargs: Any) -> dict[str, Any]:
             raise AssertionError("呼ばれないはずです。")
 
-        with pytest.raises(ValueError):
+        with pytest.raises(UsageError):
             load_command(parse_args(argv), runner=runner)
         assert not (tmp_path / "out").exists()
 
@@ -1597,7 +1669,7 @@ class TestLoadCommands:
             )
             paths.append(str(path))
         output = tmp_path / "summary.json"
-        main(["load-summary", "--results", *paths, "--output", str(output)])
+        assert main(["load-summary", "--results", *paths, "--output", str(output)]) == 0
         summary = json.loads(output.read_text(encoding="utf-8"))
         assert summary["a"]["metrics"]["startup_s"]["median"] == 2.0
         assert summary["b"]["runs"] == 1
@@ -1607,3 +1679,83 @@ class TestLoadCommands:
                     ["load-summary", "--results", *paths, "--output", str(output)]
                 )
             )
+
+
+def test_main_exits_with_usage_error_when_output_exists(tmp_path: Path) -> None:
+    """出力先が既にある場合は、終了コード 2 で止まり、出力先を書き換えない。"""
+    from eval.external import compare_external
+
+    output = tmp_path / "summary.json"
+    output.write_text("{}", encoding="utf-8")
+    result = tmp_path / "result.json"
+    result.write_text("{}", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as raised:
+        compare_external.main(
+            ["load-summary", "--results", str(result), "--output", str(output)]
+        )
+
+    assert raised.value.code == 2
+    assert "既にあります" in str(raised.value)
+    assert output.read_text(encoding="utf-8") == "{}"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["build", "--set", "e2", "--limit", "0"],
+        ["build", "--set", "e1", "--variant", "order"],
+        ["run", "--endpoint", "sokuto", "--items", "x.jsonl"],
+    ],
+    ids=["limit", "e1-order", "sokuto-without-base-url"],
+)
+def test_main_exits_with_usage_error_on_invalid_arguments(
+    tmp_path: Path, argv: list[str]
+) -> None:
+    """引数の値の誤りは、問題セットを読まずに、`UsageError` の理由を示して終了コード 2 で止まる。"""
+    from eval.external import compare_external
+
+    output_args = (
+        ["--output", str(tmp_path / "out.jsonl")] if argv[0] == "build" else []
+    )
+    if argv[0] == "run":
+        output_args = ["--output-dir", str(tmp_path / "out")]
+
+    with pytest.raises(SystemExit) as raised:
+        compare_external.main([*argv, *output_args])
+
+    assert raised.value.code == 2
+    # argparse の誤り (数値のコード) ではなく、値の検査の理由の文で止まったことを確かめる。
+    assert isinstance(raised.value, CommandExit)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [["--repeats", "0"], ["--max-retries", "-1"]],
+    ids=["repeats", "max-retries"],
+)
+def test_main_run_rejects_invalid_counts_before_creating_output(
+    tmp_path: Path, extra: list[str]
+) -> None:
+    """`run` の回数の誤りは、出力先を作る前に、終了コード 2 で止まる。"""
+    from eval.external import compare_external
+
+    output_dir = tmp_path / "out"
+    argv = [
+        "run",
+        "--endpoint",
+        "sokuto",
+        "--base-url",
+        "http://127.0.0.1:9",
+        "--items",
+        str(tmp_path / "items.jsonl"),
+        "--output-dir",
+        str(output_dir),
+        *extra,
+    ]
+
+    with pytest.raises(SystemExit) as raised:
+        compare_external.main(argv)
+
+    assert raised.value.code == 2
+    assert not output_dir.exists()

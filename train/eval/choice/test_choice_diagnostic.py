@@ -724,15 +724,22 @@ def test_main_with_candidate_counts_prints_sections_and_writes_summary(
     _write_samples(samples_path)
     monkeypatch.setattr(choice_diagnostic, "http_query_fn", lambda *_: make_server())
     output_dir = tmp_path / "out"
-    choice_diagnostic.main(
+    assert choice_diagnostic.main(
         [
-            "--samples", str(samples_path),
-            "--seeds", "0",
-            "--conditions", "none", "half",
-            "--candidate-counts", "4", "8",
-            "--output-dir", str(output_dir),
+            "--samples",
+            str(samples_path),
+            "--seeds",
+            "0",
+            "--conditions",
+            "none",
+            "half",
+            "--candidate-counts",
+            "4",
+            "8",
+            "--output-dir",
+            str(output_dir),
         ]
-    )  # fmt: skip
+    ) == 0  # fmt: skip
     out = capsys.readouterr().out
     assert "[K=4]" in out
     assert "[K=8]" in out
@@ -754,16 +761,24 @@ def test_main_with_candidate_counts_and_key_styles_nests_summary(
     _write_samples(samples_path)
     monkeypatch.setattr(choice_diagnostic, "http_query_fn", lambda *_: make_server())
     output_dir = tmp_path / "out"
-    choice_diagnostic.main(
+    assert choice_diagnostic.main(
         [
-            "--samples", str(samples_path),
-            "--seeds", "0",
-            "--conditions", "none",
-            "--candidate-counts", "4", "8",
-            "--key-styles", "snake_case", "camel_case",
-            "--output-dir", str(output_dir),
+            "--samples",
+            str(samples_path),
+            "--seeds",
+            "0",
+            "--conditions",
+            "none",
+            "--candidate-counts",
+            "4",
+            "8",
+            "--key-styles",
+            "snake_case",
+            "camel_case",
+            "--output-dir",
+            str(output_dir),
         ]
-    )  # fmt: skip
+    ) == 0  # fmt: skip
     out = capsys.readouterr().out
     assert "[K=4]" in out
     assert "[camel_case]" in out
@@ -789,15 +804,20 @@ def test_main_without_candidate_counts_keeps_flat_summary(
     _write_samples(samples_path)
     monkeypatch.setattr(choice_diagnostic, "http_query_fn", lambda *_: make_server())
     output_dir = tmp_path / "out"
-    choice_diagnostic.main(
+    assert choice_diagnostic.main(
         [
-            "--samples", str(samples_path),
-            "--seeds", "0",
-            "--conditions", "none",
-            "--num-candidates", "4",
-            "--output-dir", str(output_dir),
+            "--samples",
+            str(samples_path),
+            "--seeds",
+            "0",
+            "--conditions",
+            "none",
+            "--num-candidates",
+            "4",
+            "--output-dir",
+            str(output_dir),
         ]
-    )  # fmt: skip
+    ) == 0  # fmt: skip
     payload = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
     assert list(payload) == ["none"]
 
@@ -1226,16 +1246,22 @@ def test_main_with_permutations_prints_summary_and_saves_outputs(
         choice_diagnostic, "http_query_fn", lambda *_: make_position_biased_server()
     )
     output_dir = tmp_path / "out"
-    choice_diagnostic.main(
+    assert choice_diagnostic.main(
         [
-            "--samples", str(samples_path),
-            "--seeds", "0",
-            "--conditions", "none",
-            "--num-candidates", "4",
-            "--permutations", "2",
-            "--output-dir", str(output_dir),
+            "--samples",
+            str(samples_path),
+            "--seeds",
+            "0",
+            "--conditions",
+            "none",
+            "--num-candidates",
+            "4",
+            "--permutations",
+            "2",
+            "--output-dir",
+            str(output_dir),
         ]
-    )  # fmt: skip
+    ) == 0  # fmt: skip
     out = capsys.readouterr().out
     assert "不合格" in out
     payload = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
@@ -1257,11 +1283,12 @@ def test_main_with_permutations_refuses_existing_output_dir(
     _write_samples(samples_path)
     output_dir = tmp_path / "out"
     output_dir.mkdir()
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as raised:
         choice_diagnostic.main(
             ["--samples", str(samples_path), "--permutations", "1",
              "--output-dir", str(output_dir)]
         )  # fmt: skip
+    assert raised.value.code == 2
 
 
 # --- 空欄の候補の書き方 ---
@@ -1510,8 +1537,9 @@ def test_parse_args_rejects_unknown_blank_style(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """未知の書き方を指定した場合に、選択肢の誤りとして終了することの確認。"""
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as raised:
         parse_args(["--blank-style", "mystery"])
+    assert raised.value.code == 2
     assert "invalid choice" in capsys.readouterr().err
 
 
@@ -1560,17 +1588,22 @@ def test_main_applies_blank_style_to_saved_and_sent_questions(
 
     monkeypatch.setattr(choice_diagnostic, "http_query_fn", lambda *_: recording_query)
     output_dir = tmp_path / "out"
-    choice_diagnostic.main(
+    assert choice_diagnostic.main(
         [
-            "--samples", str(samples_path),
-            "--seeds", "0",
-            "--conditions", "none",
-            "--num-candidates", "4",
-            "--output-dir", str(output_dir),
+            "--samples",
+            str(samples_path),
+            "--seeds",
+            "0",
+            "--conditions",
+            "none",
+            "--num-candidates",
+            "4",
+            "--output-dir",
+            str(output_dir),
             *style_args,
             *extra_args,
         ]
-    )  # fmt: skip
+    ) == 0  # fmt: skip
     lines = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
     rows = [json.loads(line) for line in lines]
     assert rows
@@ -1650,16 +1683,20 @@ def test_main_includes_catch_all_intent_only_when_requested(
     _write_samples_with_catch_all(samples_path)
     monkeypatch.setattr(choice_diagnostic, "http_query_fn", lambda *_: make_server())
     output_dir = tmp_path / "out"
-    choice_diagnostic.main(
+    assert choice_diagnostic.main(
         [
-            "--samples", str(samples_path),
-            "--seeds", "0",
-            "--conditions", "full",
-            "--output-dir", str(output_dir),
+            "--samples",
+            str(samples_path),
+            "--seeds",
+            "0",
+            "--conditions",
+            "full",
+            "--output-dir",
+            str(output_dir),
             *mode,
             *options,
         ]
-    )  # fmt: skip
+    ) == 0  # fmt: skip
     lines = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
     items = [json.loads(line) for line in lines]
     candidates = [set(item["question"]["criteria"]) for item in items]

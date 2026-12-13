@@ -843,11 +843,10 @@ class CliHarness:
         argv += ["--server-bin", str(self.server_bin)]
         argv += ["--output-dir", str(self.output_dir), *extra]
         try:
-            main(argv)
+            return main(argv)
         except SystemExit as error:
             assert isinstance(error.code, int)
             return error.code
-        return 0
 
 
 def test_main_verifies_each_model(
@@ -1189,6 +1188,6 @@ def test_main_rejects_invalid_arguments(
             ]
         )
 
-    assert error.value.code not in (0, None)
+    assert error.value.code == 2
     assert harness.generated == []
     assert not (harness.output_dir / "report.txt").exists()

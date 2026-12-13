@@ -57,6 +57,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from common.exit_codes import (
+    EXIT_FAILURE,
+    EXIT_SUCCESS,
+    exit_usage_error,
+)
 from common.git_state import read_git_state
 from eval.choice.choice_diagnostic import (
     CONDITIONS,
@@ -507,7 +512,8 @@ def run_steps(
                 runner(step, output_dir)
             except SystemExit as error:
                 if error.code not in (0, None):
-                    status, message = "failed", str(error.code)
+                    # 理由の文を持つ終了 (`CommandExit`) は文を、数値だけの終了はコードを残す。
+                    status, message = "failed", str(error)
             except Exception as error:  # noqa: BLE001 - 1 つの評価の失敗で一式を止めないため。
                 status, message = "failed", f"{type(error).__name__}: {error}"
             result = StepResult(
@@ -639,27 +645,31 @@ def make_step_runner(base_url: str, timeout_sec: float) -> StepRunner:
 
 
 def run_module_main(
-    main: Callable[[list[str]], None], argv: list[str], log_path: Path
+    main: Callable[[list[str]], int], argv: list[str], log_path: Path
 ) -> None:
     """評価モジュールの `main` を呼び、標準出力をファイルに書く。
 
     例外が起きた場合は、トレースバックをファイルの末尾に書いてから、例外をそのまま送出する。
+    `main` が 0 以外の終了コードを返した場合は、その値で `SystemExit` を送出し、評価の失敗として扱わせる。
     進捗の表示 (標準エラー出力) はファイルに書かず、端末に流す。
 
     Args:
-        main (Callable[[list[str]], None]): 評価モジュールの `main`。
+        main (Callable[[list[str]], int]): 評価モジュールの `main`。終了コードを返す。
         argv (list[str]): `main` に渡す引数。
         log_path (Path): 標準出力の保存先。
 
     Raises:
+        SystemExit: `main` が 0 以外の終了コードを返した場合。
         BaseException: `main` が送出した例外 (`SystemExit` を含む)。
     """
     with log_path.open("w", encoding="utf-8") as log, contextlib.redirect_stdout(log):
         try:
-            main(argv)
+            code = main(argv)
         except BaseException:
             log.write("\n" + traceback.format_exc())
             raise
+    if code != EXIT_SUCCESS:
+        raise SystemExit(code)
 
 
 def run_counterfactual(
@@ -1059,23 +1069,29 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """サブコマンドを実行する。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """サブコマンドを実行する。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
     args = parse_args(argv)
     if args.command == "list":
         for step in build_steps(SuiteInputs()):
             print(step.name)
-        return
+        return EXIT_SUCCESS
     if args.command == "derive":
         try:
             written = write_derived(args.output_dir)
-        except Exception as error:
-            raise SystemExit(
-                f"派生指標の書き出しに失敗しました: {type(error).__name__}: {error}"
-            ) from error
+        except Exception as error:  # noqa: BLE001 - 失敗の種類によらず、内容を表示して終了コード 1 で終わるため。
+            print(
+                f"エラー: 派生指標の書き出しに失敗しました: {type(error).__name__}: {error}",
+                file=sys.stderr,
+            )
+            return EXIT_FAILURE
         for path in written:
             print(f"書き出し: {path}")
-        return
+        return EXIT_SUCCESS
     if args.command == "compare":
         if args.steps is not None:
             _check_drift_step_names(args.steps)
@@ -1083,12 +1099,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(table)
         if args.output is not None:
             args.output.write_text(table + "\n", encoding="utf-8")
-        return
-    _run_suite(args, list(sys.argv[1:] if argv is None else argv))
+        return EXIT_SUCCESS
+    return _run_suite(args, list(sys.argv[1:] if argv is None else argv))
 
 
-def _run_suite(args: argparse.Namespace, argv: list[str]) -> None:
-    """`run` サブコマンドの本体。"""
+def _run_suite(args: argparse.Namespace, argv: list[str]) -> int:
+    """`run` サブコマンドの本体。
+
+    Returns:
+        int: 終了コード。失敗した評価があるか、派生指標を作れなかった場合は `EXIT_FAILURE`。
+    """
     inputs = SuiteInputs(massive=args.massive, jsquad=args.jsquad, jsts=args.jsts)
     try:
         steps = select_steps(
@@ -1097,7 +1117,7 @@ def _run_suite(args: argparse.Namespace, argv: list[str]) -> None:
             args.skip_steps,
         )
     except ValueError as error:
-        raise SystemExit(str(error)) from error
+        exit_usage_error(str(error))
     problems = missing_inputs(steps, inputs)
     settings: ReferenceTimeSettings | None = None
     allow_contract_v1: bool | None = None
@@ -1130,10 +1150,10 @@ def _run_suite(args: argparse.Namespace, argv: list[str]) -> None:
                 f"{', '.join(given)} は --model-dir と併用してください (起動済みのサーバーには設定を渡せません)。"
             )
     if problems:
-        raise SystemExit("\n".join(problems))
+        exit_usage_error("\n".join(problems))
     output_dir: Path = args.output_dir
     if output_dir.exists() and not args.resume:
-        raise SystemExit(
+        exit_usage_error(
             f"保存先が既に存在します: {output_dir}。続きから実行する場合は --resume を付けてください。"
         )
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1209,7 +1229,8 @@ def _run_suite(args: argparse.Namespace, argv: list[str]) -> None:
         print(f"{result.name}\t{result.status}\t{result.seconds:.0f}\t{result.message}")
     print(f"派生指標: {manifest.derived}")
     if failed or derived_failed:
-        raise SystemExit(1)
+        return EXIT_FAILURE
+    return EXIT_SUCCESS
 
 
 def _check_drift_step_names(names: Sequence[str]) -> None:
@@ -1221,10 +1242,10 @@ def _check_drift_step_names(names: Sequence[str]) -> None:
     known = {step.name for step in build_steps(SuiteInputs())}
     unknown = [name for name in names if name not in known]
     if unknown:
-        raise SystemExit(f"存在しない評価の名前です: {', '.join(unknown)}。")
+        exit_usage_error(f"存在しない評価の名前です: {', '.join(unknown)}。")
     excluded = [name for name in names if name in DRIFT_STEPS_EXCLUDED]
     if excluded:
-        raise SystemExit(f"突き合わせの対象外の評価です: {', '.join(excluded)}。")
+        exit_usage_error(f"突き合わせの対象外の評価です: {', '.join(excluded)}。")
 
 
 def _previous_runs(output_dir: Path) -> list[dict[str, Any]]:
@@ -1308,4 +1329,4 @@ def _now() -> str:
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import math
+import sys
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,6 +50,7 @@ import onnxruntime as ort
 import torch
 from transformers import PreTrainedTokenizerFast
 
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
 from common.verdict import format_verdict
 from contract import (
     TENSOR_ATTENTION_MASK,
@@ -929,18 +931,22 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """人工タスクを過学習させて書き出し、監査と 3 つの確認を実行する。不合格なら終了コード 1 で終わる。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """人工タスクを過学習させて書き出し、監査と 3 つの確認を実行する。不合格なら終了コード 1 で終わる。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
     args = _parse_args(argv)
     output_dir: Path = args.output_dir
     if output_dir.exists() and (not output_dir.is_dir() or any(output_dir.iterdir())):
-        raise SystemExit(f"出力先が空ではありません: {output_dir}。")
+        exit_usage_error(f"出力先が空ではありません: {output_dir}。")
     # `./sokuto` の指定は文字列にすると `sokuto` になり、`PATH` から探されるため、絶対パスにする。
     server_bin: Path | None = (
         None if args.server_bin is None else args.server_bin.resolve()
     )
     if server_bin is not None and not server_bin.is_file():
-        raise SystemExit(f"サーバーの実行ファイルがありません: {server_bin}。")
+        exit_usage_error(f"サーバーの実行ファイルがありません: {server_bin}。")
     output_dir.mkdir(parents=True, exist_ok=True)
 
     passed, lines = _run_gate(
@@ -951,8 +957,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     (output_dir / "report.txt").write_text(report, encoding="utf-8")
     print(report, end="")
     if not passed:
-        raise SystemExit(1)
+        return EXIT_FAILURE
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

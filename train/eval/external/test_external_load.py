@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import pytest
 
+from common.exit_codes import UsageError
 from eval.external.external_load import (
     FootprintSnapshot,
     LoadPlan,
@@ -337,7 +338,7 @@ def test_expand_port_placeholder(
 @pytest.mark.parametrize("port", [0, -1, 65536])
 def test_expand_port_placeholder_rejects_out_of_range(port: int) -> None:
     """ポート番号が 1〜65535 の外なら `ValueError` にすることを確かめる。"""
-    with pytest.raises(ValueError):
+    with pytest.raises(UsageError):
         expand_port_placeholder(["{port}"], port)
 
 
@@ -386,7 +387,7 @@ def test_build_replica_targets_rejects_invalid(
     command: list[str], base_url: str, ports: list[int]
 ) -> None:
     """プレースホルダーとポートの指定が食い違う場合に `ValueError` にすることを確かめる。"""
-    with pytest.raises(ValueError):
+    with pytest.raises(UsageError):
         build_replica_targets(command, base_url, ports)
 
 
@@ -645,7 +646,7 @@ def test_load_plan_rejects_invalid(overrides: dict[str, Any]) -> None:
         "long_payloads": [],
     }
     arguments.update(overrides)
-    with pytest.raises(ValueError):
+    with pytest.raises(UsageError):
         LoadPlan(**arguments).validate()
 
 

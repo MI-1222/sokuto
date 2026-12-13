@@ -36,6 +36,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from common.exit_codes import UsageError
 from eval.external.external_metrics import summarize_latency
 from eval.harness.query import QueryFn
 
@@ -288,7 +289,7 @@ def expand_port_placeholder(values: Sequence[str], port: int) -> list[str]:
         ValueError: ポート番号が範囲外の場合。
     """
     if not MIN_PORT <= port <= MAX_PORT:
-        raise ValueError(
+        raise UsageError(
             f"ポート番号は {MIN_PORT}〜{MAX_PORT} にする必要があります: {port}。"
         )
     return [value.replace(PORT_PLACEHOLDER, str(port)) for value in values]
@@ -315,21 +316,21 @@ def build_replica_targets(
             起動のコマンドかベース URL に `{port}` が無い、ポート番号が重複する、または範囲外の場合。
     """
     if not server_command:
-        raise ValueError("起動のコマンドが空です。")
+        raise UsageError("起動のコマンドが空です。")
     command_has = any(PORT_PLACEHOLDER in value for value in server_command)
     url_has = PORT_PLACEHOLDER in base_url
     if not ports:
         if command_has or url_has:
-            raise ValueError(
+            raise UsageError(
                 f"`{PORT_PLACEHOLDER}` を使う場合は、ポートを指定してください。"
             )
         return [(list(server_command), base_url)]
     if not (command_has and url_has):
-        raise ValueError(
+        raise UsageError(
             f"ポートを指定した場合は、起動のコマンドとベース URL の両方に `{PORT_PLACEHOLDER}` が必要です。"
         )
     if len(set(ports)) != len(ports):
-        raise ValueError(f"ポート番号が重複しています: {list(ports)}。")
+        raise UsageError(f"ポート番号が重複しています: {list(ports)}。")
     return [
         (
             expand_port_placeholder(server_command, port),
@@ -722,22 +723,22 @@ class LoadPlan:
                 `warmup` が負、接続数が空か 1 未満を含む、または待ち時間が負の場合。
         """
         if not self.main_groups:
-            raise ValueError("主な項目の問題セットがありません。")
+            raise UsageError("主な項目の問題セットがありません。")
         names = [name for name, _ in self.main_groups]
         if any(not name for name in names):
-            raise ValueError("名前の無い問題セットがあります。")
+            raise UsageError("名前の無い問題セットがあります。")
         if len(set(names)) != len(names):
-            raise ValueError(f"問題セットの名前が重複しています: {names}。")
+            raise UsageError(f"問題セットの名前が重複しています: {names}。")
         if any(not payloads for _, payloads in self.main_groups):
-            raise ValueError("空の問題セットがあります。")
+            raise UsageError("空の問題セットがあります。")
         if self.warmup < 0:
-            raise ValueError(f"warmup は 0 以上にする必要があります: {self.warmup}。")
+            raise UsageError(f"warmup は 0 以上にする必要があります: {self.warmup}。")
         if not self.concurrency or any(c < 1 for c in self.concurrency):
-            raise ValueError(
+            raise UsageError(
                 f"同時接続数は 1 以上にする必要があります: {self.concurrency}。"
             )
         if self.idle_wait_sec < 0 or self.after_wait_sec < 0:
-            raise ValueError("待ち時間は 0 以上にする必要があります。")
+            raise UsageError("待ち時間は 0 以上にする必要があります。")
 
     def warmup_payloads(self) -> list[dict[str, Any]]:
         """主な項目をつないだ先頭から、ウォームアップの件数の本文を返す。"""

@@ -516,8 +516,9 @@ def test_summarize_business_skips_groups_without_valid_records() -> None:
 
 def test_main_rejects_existing_output_dir_before_inference(tmp_path: Any) -> None:
     """保存先が既に存在する場合に、推論の前に終了することの確認。"""
-    with pytest.raises(SystemExit, match="既に存在"):
+    with pytest.raises(SystemExit, match="既に存在") as raised:
         score_business.main(["--output-dir", str(tmp_path)])
+    assert raised.value.code == 2
 
 
 def test_main_saves_three_output_files(
@@ -528,8 +529,11 @@ def test_main_saves_three_output_files(
         score_business, "http_query_fn", lambda *_: make_oracle_server()
     )
     output_dir = tmp_path / "out"
-    score_business.main(
-        ["--scale-sizes", "3", "--forms", "short", "--output-dir", str(output_dir)]
+    assert (
+        score_business.main(
+            ["--scale-sizes", "3", "--forms", "short", "--output-dir", str(output_dir)]
+        )
+        == 0
     )
     assert sorted(path.name for path in output_dir.iterdir()) == [
         "items.jsonl",
@@ -819,16 +823,19 @@ def test_main_reversal_saves_reversal_summary(
         score_business, "http_query_fn", lambda *_: make_oracle_server()
     )
     output_dir = tmp_path / "out"
-    score_business.main(
-        [
-            "--scale-sizes",
-            "3",
-            "--forms",
-            "short",
-            "--reversal",
-            "--output-dir",
-            str(output_dir),
-        ]
+    assert (
+        score_business.main(
+            [
+                "--scale-sizes",
+                "3",
+                "--forms",
+                "short",
+                "--reversal",
+                "--output-dir",
+                str(output_dir),
+            ]
+        )
+        == 0
     )
     summary = json.loads((output_dir / "summary.json").read_text("utf-8"))
     assert set(summary) == {"M=3", "M=3/short"}
@@ -1120,16 +1127,19 @@ def test_main_sends_criteria_in_selected_element_style(
 
     monkeypatch.setattr(score_business, "http_query_fn", lambda *_: query)
     output_dir = tmp_path / "out"
-    score_business.main(
-        [
-            "--scale-sizes",
-            "3",
-            "--forms",
-            form,
-            "--output-dir",
-            str(output_dir),
-            *extra_args,
-        ]
+    assert (
+        score_business.main(
+            [
+                "--scale-sizes",
+                "3",
+                "--forms",
+                form,
+                "--output-dir",
+                str(output_dir),
+                *extra_args,
+            ]
+        )
+        == 0
     )
     assert len(sent) == 40
     assert all(is_expected(criteria) for criteria in sent)
@@ -1145,7 +1155,7 @@ def test_main_sends_criteria_in_selected_element_style(
 def test_main_reversal_rejects_null_levels_before_inference(
     monkeypatch: pytest.MonkeyPatch, num_levels: int, form: str
 ) -> None:
-    """null を含む説明の逆順を、推論の前に拒否することの確認。
+    """null を含む説明の逆順を、推論の前に引数の誤り (終了コード 2) として拒否することの確認。
 
     サーバーは null を送った位置の添字で補うため、並びを反転しても補った内容は逆順にならない。
     """
@@ -1157,7 +1167,7 @@ def test_main_reversal_rejects_null_levels_before_inference(
         return inner(payload)
 
     monkeypatch.setattr(score_business, "http_query_fn", lambda *_: query)
-    with pytest.raises(ValueError, match="逆順にできません"):
+    with pytest.raises(SystemExit, match="逆順にできません") as raised:
         score_business.main(
             [
                 "--reversal",
@@ -1169,6 +1179,7 @@ def test_main_reversal_rejects_null_levels_before_inference(
                 form,
             ]
         )
+    assert raised.value.code == 2
     assert sent == []
 
 
@@ -1185,18 +1196,21 @@ def test_main_reversal_sends_native_objects(
 
     monkeypatch.setattr(score_business, "http_query_fn", lambda *_: query)
     output_dir = tmp_path / "out"
-    score_business.main(
-        [
-            "--reversal",
-            "--element-style",
-            "native",
-            "--scale-sizes",
-            "3",
-            "--forms",
-            "json",
-            "--output-dir",
-            str(output_dir),
-        ]
+    assert (
+        score_business.main(
+            [
+                "--reversal",
+                "--element-style",
+                "native",
+                "--scale-sizes",
+                "3",
+                "--forms",
+                "json",
+                "--output-dir",
+                str(output_dir),
+            ]
+        )
+        == 0
     )
     assert len(sent) == 80
     for original, flipped in zip(sent[::2], sent[1::2]):
@@ -1211,3 +1225,19 @@ def test_main_reversal_sends_native_objects(
     assert all(record["meta"]["element_style"] == "native" for record in records)
     summary = json.loads((output_dir / "summary.json").read_text("utf-8"))
     assert set(summary) == {"M=3", "M=3/json"}
+
+
+def test_main_fails_with_code_one_for_unreadable_sets(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """評価セットの JSON が壊れている場合は、引数の誤りではなく、処理の失敗 (終了コード 1) になる。"""
+    broken = tmp_path / "sets.json"
+    broken.write_text("{", encoding="utf-8")
+
+    def refuse(*_args: object) -> object:
+        raise AssertionError("推論を始めてはいけません。")
+
+    monkeypatch.setattr(score_business, "http_query_fn", refuse)
+
+    with pytest.raises(json.JSONDecodeError):
+        score_business.main(["--sets", str(broken)])

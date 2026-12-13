@@ -1,5 +1,7 @@
 """学習のコマンドのモジュールの、ログの設定と引数の受け取りのテスト。"""
 
+from pathlib import Path
+
 import pytest
 
 import main as main_entry
@@ -44,11 +46,43 @@ def test_cli_main_configures_logging_and_reads_argv(
 
 
 def test_main_entry_delegates_to_run_sft_main(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`train/main.py` の `main` は、受け取った引数の列で `run_sft.main` を呼ぶ。"""
+    """`train/main.py` の `main` は、受け取った引数の列で `run_sft.main` を呼び、その終了コードを返す。"""
     calls: list[tuple[object, ...]] = []
-    monkeypatch.setattr(run_sft, "main", lambda *args: calls.append(args))
+    monkeypatch.setattr(run_sft, "main", lambda *args: calls.append(args) or 7)
 
-    main_entry.main(["--epochs", "1"])
-    main_entry.main()
+    assert main_entry.main(["--epochs", "1"]) == 7
+    assert main_entry.main() == 7
 
     assert calls == [(["--epochs", "1"],), (None,)]
+
+
+def test_run_rlcd_exits_with_usage_error_without_sft_config(tmp_path: Path) -> None:
+    """チェックポイントに SFT の設定が無い場合は、学習を始めずに終了コード 2 で止まる。"""
+    from training import run_rlcd
+
+    with pytest.raises(SystemExit, match="SFT 設定が見つかりません") as raised:
+        run_rlcd.main(["--checkpoint-dir", str(tmp_path)])
+
+    assert raised.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("module", "option"),
+    [
+        ("training.run_sft", "--config"),
+        ("training.run_hierarchical_sft", "--config"),
+        ("training.run_hierarchical_sft", "--mapping-path"),
+    ],
+)
+def test_training_commands_exit_with_usage_error_for_missing_files(
+    tmp_path: Path, module: str, option: str
+) -> None:
+    """指定した設定やマッピングのファイルが無い場合は、学習を始めずに終了コード 2 で止まる。"""
+    import importlib
+
+    cli = importlib.import_module(module)
+
+    with pytest.raises(SystemExit, match="見つかりません") as raised:
+        cli.main([option, str(tmp_path / "missing.json")])
+
+    assert raised.value.code == 2

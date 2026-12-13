@@ -1099,7 +1099,7 @@ def test_command_refuses_non_empty_output_directory(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as raised:
         main(["--output-dir", str(tmp_path), "--skip-server"])
 
-    assert raised.value.code not in (0, None)
+    assert raised.value.code == 2
     assert marker.read_text(encoding="utf-8") == "keep"
     assert list(tmp_path.iterdir()) == [marker]
 
@@ -1116,7 +1116,7 @@ def test_command_rejects_missing_server_binary(tmp_path: Path) -> None:
             ]
         )
 
-    assert raised.value.code not in (0, None)
+    assert raised.value.code == 2
     assert not (tmp_path / "out").exists()
 
 
@@ -1139,7 +1139,7 @@ def test_command_writes_report_and_succeeds_without_server(
     monkeypatch.setattr(behavior_gate, "onnx_logits_runner", recording_runner)
     output = tmp_path / "out"
 
-    main(["--output-dir", str(output), "--skip-server"])
+    assert main(["--output-dir", str(output), "--skip-server"]) == 0
 
     report = (output / "report.txt").read_text(encoding="utf-8")
     assert "総合判定: 合格" in report
@@ -1252,10 +1252,8 @@ def test_command_fails_when_a_graph_audit_fails(
     )
     output = tmp_path / "out"
 
-    with pytest.raises(SystemExit) as raised:
-        main(["--output-dir", str(output), "--skip-server"])
-
-    assert raised.value.code == 1
+    exit_code = main(["--output-dir", str(output), "--skip-server"])
+    assert exit_code == 1
     report = (output / "report.txt").read_text(encoding="utf-8")
     assert "audit/fp32: 不合格\n  - 代用の違反。" in report
     assert "audit/int8: 不合格" in report
@@ -1277,10 +1275,8 @@ def test_command_exits_with_failure_when_a_check_fails(
     monkeypatch.setattr(behavior_gate, "onnx_logits_runner", type_blind_runner)
     output = tmp_path / "out"
 
-    with pytest.raises(SystemExit) as raised:
-        main(["--output-dir", str(output), "--skip-server"])
-
-    assert raised.value.code == 1
+    exit_code = main(["--output-dir", str(output), "--skip-server"])
+    assert exit_code == 1
     report = (output / "report.txt").read_text(encoding="utf-8")
     assert "総合判定: 不合格" in report
 
@@ -1308,10 +1304,8 @@ def test_command_fails_when_only_a_behavior_check_fails(
     monkeypatch.setattr(behavior_gate, check_name, failing)
     output = tmp_path / "out"
 
-    with pytest.raises(SystemExit) as raised:
-        main(["--output-dir", str(output), "--skip-server"])
-
-    assert raised.value.code == 1
+    exit_code = main(["--output-dir", str(output), "--skip-server"])
+    assert exit_code == 1
     report = (output / "report.txt").read_text(encoding="utf-8")
     assert "代用の不合格" in report
     assert "type_switch: 合格" in report
@@ -1335,10 +1329,8 @@ def test_command_fails_when_only_the_quantized_model_ignores_type(
     monkeypatch.setattr(behavior_gate, "onnx_logits_runner", int8_type_blind)
     output = tmp_path / "out"
 
-    with pytest.raises(SystemExit) as raised:
-        main(["--output-dir", str(output), "--skip-server"])
-
-    assert raised.value.code == 1
+    exit_code = main(["--output-dir", str(output), "--skip-server"])
+    assert exit_code == 1
     report = (output / "report.txt").read_text(encoding="utf-8")
     assert "  - onnx_int8: 型によって判定が変わる State がありません。" in report
     assert "  - onnx: " not in report
@@ -1358,10 +1350,8 @@ def test_command_fails_without_export_when_overfit_does_not_converge(
     monkeypatch.setattr(behavior_gate, "overfit_type_switch", not_converged)
     output = tmp_path / "out"
 
-    with pytest.raises(SystemExit) as raised:
-        main(["--output-dir", str(output), "--skip-server"])
-
-    assert raised.value.code == 1
+    exit_code = main(["--output-dir", str(output), "--skip-server"])
+    assert exit_code == 1
     report = (output / "report.txt").read_text(encoding="utf-8")
     assert "overfit: 不合格" in report
     assert "総合判定: 不合格" in report
@@ -1420,11 +1410,10 @@ def test_command_can_exclude_only_the_int8_padding_check_from_the_verdict(
         arguments.append("--report-only-int8-padding")
 
     if expected_success:
-        main(arguments)
+        assert main(arguments) == 0
     else:
-        with pytest.raises(SystemExit) as raised:
-            main(arguments)
-        assert raised.value.code == 1
+        exit_code = main(arguments)
+        assert exit_code == 1
 
     assert len(targets) == 1
     report = (output / "report.txt").read_text(encoding="utf-8")
@@ -1451,10 +1440,8 @@ def test_command_fails_when_nothing_is_quantized(
     monkeypatch.setattr(behavior_gate, "quantize_onnx_model", nothing_quantized)
     output = tmp_path / "out"
 
-    with pytest.raises(SystemExit) as raised:
-        main(["--output-dir", str(output), "--skip-server"])
-
-    assert raised.value.code == 1
+    exit_code = main(["--output-dir", str(output), "--skip-server"])
+    assert exit_code == 1
     report = (output / "report.txt").read_text(encoding="utf-8")
     assert "quantize: 不合格 (INT8 化したノード 0)" in report
     assert "総合判定: 不合格" in report
@@ -1559,11 +1546,10 @@ def test_command_compares_server_without_reference_time(
     arguments += ["--port", "18111"]
 
     if expected_failure is None:
-        main(arguments)
+        assert main(arguments) == 0
     else:
-        with pytest.raises(SystemExit) as raised:
-            main(arguments)
-        assert raised.value.code == 1
+        exit_code = main(arguments)
+        assert exit_code == 1
 
     settings = ReferenceTimeSettings(reference_time=None, attach_reference_time=False)
     assert started == [

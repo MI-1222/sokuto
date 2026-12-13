@@ -251,3 +251,15 @@ def test_run_export_main_configures_logging_and_reads_argv(
         monkeypatch,
         capsys,
     )
+
+
+def test_main_returns_usage_error_for_missing_checkpoint(tmp_path: Path) -> None:
+    """指定したチェックポイントが無い場合は、終了コード 2 を返し、何も書き出さない。"""
+    output_dir = tmp_path / "out"
+
+    code = run_export.main(
+        ["--checkpoint", str(tmp_path / "missing"), "--output-dir", str(output_dir)]
+    )
+
+    assert code == 2
+    assert not output_dir.exists()

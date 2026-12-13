@@ -182,8 +182,9 @@ def test_run_jsts_diagnostic_counts_failed_records_as_skipped() -> None:
 
 def test_main_rejects_existing_output_dir_before_inference(tmp_path: Path) -> None:
     """保存先が既に存在する場合に、推論の前に終了することの確認。"""
-    with pytest.raises(SystemExit, match="既に存在"):
+    with pytest.raises(SystemExit, match="既に存在") as raised:
         score_diagnostic.main(["--output-dir", str(tmp_path)])
+    assert raised.value.code == 2
 
 
 def test_main_saves_three_output_files(
@@ -199,7 +200,12 @@ def test_main_saves_three_output_files(
         score_diagnostic, "http_query_fn", lambda *_: make_oracle_server()
     )
     output_dir = tmp_path / "out"
-    score_diagnostic.main(["--samples", str(samples), "--output-dir", str(output_dir)])
+    assert (
+        score_diagnostic.main(
+            ["--samples", str(samples), "--output-dir", str(output_dir)]
+        )
+        == 0
+    )
     assert sorted(path.name for path in output_dir.iterdir()) == [
         "items.jsonl",
         "records.jsonl",

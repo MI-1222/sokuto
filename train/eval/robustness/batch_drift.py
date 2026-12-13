@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
@@ -38,6 +39,7 @@ from typing import Any
 
 import numpy as np
 
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
 from common.verdict import format_verdict
 from eval.harness.collect_model_outputs import (
     DEFAULT_BASE_URL,
@@ -350,11 +352,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """質問セットを収集して比較し、結果を表示する。不合格があれば終了コード 1 で終わる。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """質問セットを収集して比較し、結果を表示する。不合格があれば終了コード 1 で終わる。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
     args = parse_args(argv)
     if args.output_dir is not None and args.output_dir.exists():
-        raise SystemExit(f"保存先が既に存在します: {args.output_dir}。")
+        exit_usage_error(f"保存先が既に存在します: {args.output_dir}。")
     query = http_query_fn(args.base_url, args.timeout)
     baseline, runs, reports = run_drift_test(
         query, build_drift_items(), args.batch_sizes
@@ -369,8 +375,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             encoding="utf-8",
         )
     if not all(report.passed for report in reports):
-        raise SystemExit(1)
+        return EXIT_FAILURE
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

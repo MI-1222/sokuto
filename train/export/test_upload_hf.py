@@ -221,3 +221,17 @@ def test_upload_publishes_card_from_template(
         assert readme_path.read_text(encoding="utf-8") == local_card, (
             "手元のカードが書き換えられています。"
         )
+
+
+def test_main_rejects_tag_only_without_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--tag-only` だけで `--tag` が無い場合は、何も公開せずに終了コード 2 で止まる。"""
+    calls: list[object] = []
+    monkeypatch.setattr(
+        upload_hf, "upload_tier", lambda *args, **kwargs: calls.append(args)
+    )
+
+    with pytest.raises(SystemExit) as raised:
+        upload_hf.main(["--tag-only"])
+
+    assert raised.value.code == 2
+    assert calls == []

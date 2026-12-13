@@ -9,6 +9,7 @@ import argparse
 import copy
 import logging
 import os
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -17,6 +18,7 @@ import torch
 from torch.utils.data import DataLoader
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
+from common.exit_codes import EXIT_SUCCESS, exit_usage_error
 from models.backbone import prepare_backbone_and_tokenizer
 from models.decision_head import JevDecisionModel
 from training.config import SFTConfig
@@ -124,11 +126,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """RLCD 実行メインルーチン。
 
     Args:
         argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     logging.basicConfig(
         level=logging.INFO,
@@ -141,7 +146,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     sft_config_path = checkpoint_dir / "config.json"
     if not sft_config_path.exists():
-        raise FileNotFoundError(f"SFT 設定が見つかりません: {sft_config_path}。")
+        exit_usage_error(f"SFT 設定が見つかりません: {sft_config_path}。")
 
     sft_config = SFTConfig.from_json(sft_config_path)
     sft_config.batch_size = args.batch_size
@@ -234,7 +239,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         "=== RLCD 学習完了: 最良 Composite Score = %.4f ===",
         result.get("best_composite_score", 0.0),
     )
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

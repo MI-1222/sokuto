@@ -762,8 +762,9 @@ def test_run_rlcd_parse_args_requires_checkpoint_dir(
 ) -> None:
     """--checkpoint-dir を省いた場合に、引数エラーで終了することの検証。"""
     monkeypatch.setattr("sys.argv", ["run_rlcd"])
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as raised:
         parse_args()
+    assert raised.value.code == 2
 
 
 def test_rlcd_trainer_copies_base_config_to_checkpoints() -> None:

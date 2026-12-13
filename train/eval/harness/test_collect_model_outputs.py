@@ -267,6 +267,7 @@ def test_main_aborts_without_overwriting_existing_output(tmp_path: Path) -> None
     output = tmp_path / "out.jsonl"
     output.write_text("既存。", encoding="utf-8")
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as raised:
         main(["--input", str(cases), "--output", str(output)])
+    assert raised.value.code == 2
     assert output.read_text(encoding="utf-8") == "既存。"

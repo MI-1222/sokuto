@@ -17,6 +17,7 @@ from typing import Any, ClassVar
 
 import pytest
 
+from common.exit_codes import exit_usage_error
 from eval.suite import diagnostic_suite
 from eval.suite.diagnostic_suite import (
     COUNTERFACTUAL_STEP,
@@ -325,7 +326,7 @@ def test_run_steps_continues_after_failure(tmp_path: Path) -> None:
         if step.name == "b":
             raise RuntimeError("通信に失敗")
         if step.name == "c":
-            raise SystemExit("保存先が既に存在します")
+            exit_usage_error("保存先が既に存在します")
 
     results = run_steps(steps, tmp_path, runner)
     assert called == ["a", "b", "c", "d"]
@@ -469,9 +470,10 @@ def test_run_module_main_captures_stdout(tmp_path: Path) -> None:
     """`main` の標準出力をファイルに書き、引数をそのまま渡すことを確かめる。"""
     received: list[list[str]] = []
 
-    def fake_main(argv: list[str]) -> None:
+    def fake_main(argv: list[str]) -> int:
         received.append(argv)
         print("QWK: 0.5")
+        return 0
 
     log_path = tmp_path / "score_jsts.txt"
     run_module_main(fake_main, ["--base-url", "u"], log_path)
@@ -482,7 +484,7 @@ def test_run_module_main_captures_stdout(tmp_path: Path) -> None:
 def test_run_module_main_records_traceback_and_reraises(tmp_path: Path) -> None:
     """例外のトレースバックをファイルに書き、例外を送出し直すことを確かめる。"""
 
-    def fake_main(argv: list[str]) -> None:
+    def fake_main(argv: list[str]) -> int:
         print("途中まで")
         raise RuntimeError("通信に失敗")
 
@@ -492,6 +494,20 @@ def test_run_module_main_records_traceback_and_reraises(tmp_path: Path) -> None:
     text = log_path.read_text(encoding="utf-8")
     assert text.startswith("途中まで\n")
     assert "RuntimeError: 通信に失敗" in text
+
+
+def test_run_module_main_raises_system_exit_on_nonzero_code(tmp_path: Path) -> None:
+    """`main` が 0 以外の終了コードを返すと、その値の `SystemExit` を送出し、出力は残す。"""
+
+    def fake_main(argv: list[str]) -> int:
+        print("不合格")
+        return 1
+
+    log_path = tmp_path / "x.txt"
+    with pytest.raises(SystemExit) as raised:
+        run_module_main(fake_main, [], log_path)
+    assert raised.value.code == 1
+    assert log_path.read_text(encoding="utf-8") == "不合格\n"
 
 
 def test_build_derived_report_sections(tmp_path: Path) -> None:
@@ -601,7 +617,7 @@ def test_build_drift_report_default_names_exclude_counterfactual(
 
 def test_main_list_prints_step_names(capsys: pytest.CaptureFixture[str]) -> None:
     """`list` が評価の名前を実行順に表示することを確かめる。"""
-    main(["list"])
+    assert main(["list"]) == 0
     assert capsys.readouterr().out.splitlines() == EXPECTED_ORDER
 
 
@@ -612,7 +628,8 @@ def test_main_run_rejects_missing_inputs(tmp_path: Path) -> None:
         main(
             ["run", "--base-url", "http://127.0.0.1:1", "--output-dir", str(output_dir)]
         )
-    assert "--massive" in str(error.value.code)
+    assert error.value.code == 2
+    assert "--massive" in str(error.value)
     assert not output_dir.exists()
 
 
@@ -632,7 +649,8 @@ def test_main_run_rejects_existing_output_without_resume(tmp_path: Path) -> None
                 "score_jsts",
             ]
         )
-    assert "--resume" in str(error.value.code)
+    assert error.value.code == 2
+    assert "--resume" in str(error.value)
 
 
 def test_main_run_rejects_missing_model(tmp_path: Path) -> None:
@@ -651,7 +669,8 @@ def test_main_run_rejects_missing_model(tmp_path: Path) -> None:
                 "score_jsts",
             ]
         )
-    message = str(error.value.code)
+    assert error.value.code == 2
+    message = str(error.value)
     assert "model.onnx" in message
     assert "no-bin" in message
 
@@ -689,9 +708,8 @@ def test_main_run_flow_with_fake_runner(
         "--timeout",
         "5",
     ]
-    with pytest.raises(SystemExit) as error:
-        main(argv)
-    assert error.value.code == 1
+    exit_code = main(argv)
+    assert exit_code == 1
     assert called == ["noul_question", "noul_state"]
     manifest = json.loads((output_dir / "suite.json").read_text(encoding="utf-8"))
     assert manifest["base_url"] == "http://127.0.0.1:1"
@@ -714,7 +732,7 @@ def test_main_run_flow_with_fake_runner(
         "make_step_runner",
         lambda base_url, timeout_sec: lambda step, out: called.append(step.name),
     )
-    main([*argv, "--resume"])
+    assert main([*argv, "--resume"]) == 0
     assert called == ["noul_state"]
     manifest = json.loads((output_dir / "suite.json").read_text(encoding="utf-8"))
     assert [(s["name"], s["status"]) for s in manifest["steps"]] == [
@@ -732,7 +750,7 @@ def test_main_run_flow_with_fake_runner(
     assert "previous_runs" not in previous
 
     # 2 回目の続きからの実行では、それまでの実行が古い順に並ぶ。
-    main([*argv, "--resume"])
+    assert main([*argv, "--resume"]) == 0
     manifest = json.loads((output_dir / "suite.json").read_text(encoding="utf-8"))
     assert [run["argv"] for run in manifest["previous_runs"]] == [
         argv,
@@ -766,20 +784,23 @@ def test_main_run_with_model_dir_records_model(
     monkeypatch.setattr(diagnostic_suite, "managed_server", fake_server)
     monkeypatch.setattr(diagnostic_suite, "make_step_runner", fake_make_runner)
     output_dir = tmp_path / "out"
-    main(
-        [
-            "run",
-            "--model-dir",
-            str(model_dir),
-            "--sokuto-bin",
-            str(sokuto_bin),
-            "--port",
-            "18077",
-            "--output-dir",
-            str(output_dir),
-            "--steps",
-            "noul_question",
-        ]
+    assert (
+        main(
+            [
+                "run",
+                "--model-dir",
+                str(model_dir),
+                "--sokuto-bin",
+                str(sokuto_bin),
+                "--port",
+                "18077",
+                "--output-dir",
+                str(output_dir),
+                "--steps",
+                "noul_question",
+            ]
+        )
+        == 0
     )
     assert started == [(sokuto_bin, model_dir, 18077, output_dir / "server.log")]
     assert urls == ["http://127.0.0.1:18077"]
@@ -876,9 +897,10 @@ def test_make_step_runner_calls_module_main(
     received: list[list[str]] = []
     imported: list[str] = []
 
-    def fake_main(argv: list[str]) -> None:
+    def fake_main(argv: list[str]) -> int:
         received.append(argv)
         print("完了")
+        return 0
 
     def fake_import(name: str) -> object:
         imported.append(name)
@@ -1016,7 +1038,7 @@ def test_managed_server_yields_url_and_stops_process(
 def test_main_derive_writes_files(tmp_path: Path) -> None:
     """`derive` が既存の出力先に派生指標を書くことを確かめる。"""
     write_records(tmp_path / "noul_question" / "records.jsonl", noul_records())
-    main(["derive", str(tmp_path)])
+    assert main(["derive", str(tmp_path)]) == 0
     assert "noul_question   n=2" in (tmp_path / "derived_metrics.txt").read_text(
         encoding="utf-8"
     )
@@ -1028,16 +1050,19 @@ def test_main_compare_writes_output(tmp_path: Path) -> None:
     for directory in (dir_a, dir_b):
         write_records(directory / "noul_question" / "records.jsonl", noul_records())
     output = tmp_path / "drift.txt"
-    main(
-        [
-            "compare",
-            str(dir_a),
-            str(dir_b),
-            "--steps",
-            "noul_question",
-            "--output",
-            str(output),
-        ]
+    assert (
+        main(
+            [
+                "compare",
+                str(dir_a),
+                str(dir_b),
+                "--steps",
+                "noul_question",
+                "--output",
+                str(output),
+            ]
+        )
+        == 0
     )
     assert output.read_text(encoding="utf-8").rstrip("\n") == build_drift_report(
         dir_a, dir_b, ["noul_question"]
@@ -1202,33 +1227,35 @@ def test_main_run_exits_with_error_when_derived_fails(
 
     monkeypatch.setattr(diagnostic_suite, "make_step_runner", fake_make_runner)
     output_dir = tmp_path / "out"
-    with pytest.raises(SystemExit) as error:
-        main(
-            [
-                "run",
-                "--base-url",
-                "http://127.0.0.1:1",
-                "--output-dir",
-                str(output_dir),
-                "--steps",
-                "score_business",
-            ]
-        )
-    assert error.value.code == 1
+    exit_code = main(
+        [
+            "run",
+            "--base-url",
+            "http://127.0.0.1:1",
+            "--output-dir",
+            str(output_dir),
+            "--steps",
+            "score_business",
+        ]
+    )
+    assert exit_code == 1
     manifest = json.loads((output_dir / "suite.json").read_text(encoding="utf-8"))
     assert manifest["steps"][0]["status"] == "ok"
     assert manifest["derived"].startswith("failed: ValueError")
 
 
-def test_main_derive_reports_failure_without_traceback(tmp_path: Path) -> None:
-    """`derive` が派生指標を作れない場合、理由を添えて終了することを確かめる。"""
+def test_main_derive_reports_failure_without_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`derive` が派生指標を作れない場合、理由を添えて終了コード 1 を返すことを確かめる。"""
     write_records(
         tmp_path / "score_business" / "records.jsonl", business_only_reversed_records()
     )
-    with pytest.raises(SystemExit) as error:
-        main(["derive", str(tmp_path)])
-    assert "派生指標の書き出しに失敗" in str(error.value.code)
-    assert "元の並びの記録がありません" in str(error.value.code)
+    assert main(["derive", str(tmp_path)]) == 1
+    error = capsys.readouterr().err
+    assert "派生指標の書き出しに失敗" in error
+    assert "元の並びの記録がありません" in error
+    assert "Traceback" not in error
 
 
 @pytest.mark.parametrize(
@@ -1253,7 +1280,8 @@ def test_main_compare_rejects_invalid_step_names(
                 str(output),
             ]
         )
-    assert steps[0] in str(error.value.code)
+    assert error.value.code == 2
+    assert steps[0] in str(error.value)
     assert not output.exists()
 
 
@@ -1368,18 +1396,21 @@ def test_main_run_calls_module_main_through_runner(
 
     monkeypatch.setattr(diagnostic_suite.importlib, "import_module", fake_import)
     output_dir = tmp_path / "out"
-    main(
-        [
-            "run",
-            "--base-url",
-            "http://127.0.0.1:1",
-            "--output-dir",
-            str(output_dir),
-            "--steps",
-            "noul_question",
-            "--timeout",
-            "7",
-        ]
+    assert (
+        main(
+            [
+                "run",
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--output-dir",
+                str(output_dir),
+                "--steps",
+                "noul_question",
+                "--timeout",
+                "7",
+            ]
+        )
+        == 0
     )
     (step,) = select_steps(build_steps(SuiteInputs()), ["noul_question"], [])
     assert received == [
@@ -1569,19 +1600,22 @@ def run_with_fake_server(
         lambda base_url, timeout_sec: lambda step, out: None,
     )
     output_dir = tmp_path / "out"
-    main(
-        [
-            "run",
-            "--model-dir",
-            str(model_dir),
-            "--sokuto-bin",
-            str(sokuto_bin),
-            "--output-dir",
-            str(output_dir),
-            "--steps",
-            "noul_question",
-            *extra,
-        ]
+    assert (
+        main(
+            [
+                "run",
+                "--model-dir",
+                str(model_dir),
+                "--sokuto-bin",
+                str(sokuto_bin),
+                "--output-dir",
+                str(output_dir),
+                "--steps",
+                "noul_question",
+                *extra,
+            ]
+        )
+        == 0
     )
     manifest = json.loads((output_dir / "suite.json").read_text(encoding="utf-8"))
     return passed, manifest
@@ -1647,16 +1681,19 @@ def test_main_run_with_base_url_records_unknown_settings(
         lambda base_url, timeout_sec: lambda step, out: None,
     )
     output_dir = tmp_path / "out"
-    main(
-        [
-            "run",
-            "--base-url",
-            "http://127.0.0.1:1",
-            "--output-dir",
-            str(output_dir),
-            "--steps",
-            "noul_question",
-        ]
+    assert (
+        main(
+            [
+                "run",
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--output-dir",
+                str(output_dir),
+                "--steps",
+                "noul_question",
+            ]
+        )
+        == 0
     )
     manifest = json.loads((output_dir / "suite.json").read_text(encoding="utf-8"))
     assert manifest["reference_time_settings"] is None
@@ -1685,8 +1722,9 @@ def test_main_run_rejects_reference_time_settings_with_base_url(
                 *extra,
             ]
         )
-    assert "--model-dir" in str(error.value.code)
-    assert extra[0] in str(error.value.code)
+    assert error.value.code == 2
+    assert "--model-dir" in str(error.value)
+    assert extra[0] in str(error.value)
     assert not output_dir.exists()
 
 
@@ -1697,7 +1735,8 @@ def test_main_run_rejects_blank_reference_time(
     clear_reference_time_env(monkeypatch)
     with pytest.raises(SystemExit) as error:
         run_with_model_dir(tmp_path, monkeypatch, ["--reference-time", " "])
-    assert "--reference-time" in str(error.value.code)
+    assert error.value.code == 2
+    assert "--reference-time" in str(error.value)
     assert not (tmp_path / "out").exists()
 
 
@@ -1792,16 +1831,19 @@ def test_main_run_with_base_url_records_unknown_allow_contract_v1(
         lambda base_url, timeout_sec: lambda step, out: None,
     )
     output_dir = tmp_path / "out"
-    main(
-        [
-            "run",
-            "--base-url",
-            "http://127.0.0.1:1",
-            "--output-dir",
-            str(output_dir),
-            "--steps",
-            "noul_question",
-        ]
+    assert (
+        main(
+            [
+                "run",
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--output-dir",
+                str(output_dir),
+                "--steps",
+                "noul_question",
+            ]
+        )
+        == 0
     )
     manifest = json.loads((output_dir / "suite.json").read_text(encoding="utf-8"))
     assert manifest["allow_contract_v1"] is None
@@ -1823,8 +1865,9 @@ def test_main_run_rejects_allow_contract_v1_with_base_url(tmp_path: Path) -> Non
                 "--allow-contract-v1",
             ]
         )
-    assert "--model-dir" in str(error.value.code)
-    assert "--allow-contract-v1" in str(error.value.code)
+    assert error.value.code == 2
+    assert "--model-dir" in str(error.value)
+    assert "--allow-contract-v1" in str(error.value)
     assert not output_dir.exists()
 
 
@@ -1932,18 +1975,21 @@ def test_main_run_passes_and_records_catch_all_option(
         lambda base_url, timeout_sec: lambda step, out: received.append(step),
     )
     output_dir = tmp_path / "out"
-    main(
-        [
-            "run",
-            "--base-url",
-            "http://127.0.0.1:1",
-            "--output-dir",
-            str(output_dir),
-            "--steps",
-            "choice_conditions",
-            "noul_question",
-            *options,
-        ]
+    assert (
+        main(
+            [
+                "run",
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--output-dir",
+                str(output_dir),
+                "--steps",
+                "choice_conditions",
+                "noul_question",
+                *options,
+            ]
+        )
+        == 0
     )
     assert [("--include-catch-all" in step.args) for step in received] == [
         expected,

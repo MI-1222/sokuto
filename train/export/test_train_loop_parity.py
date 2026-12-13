@@ -1194,10 +1194,10 @@ def test_main_reproduces_and_writes_report(
     assert "再現: 成功" in capsys.readouterr().out
 
 
-def test_main_returns_two_when_recorded_metrics_differ(
+def test_main_returns_one_when_recorded_metrics_differ(
     cli_run: tuple[Path, Path, Path],
 ) -> None:
-    """記録の検証値が再現できない場合に、終了コード 2 を返し、結果の JSON を書くことを確かめる。"""
+    """記録の検証値が再現できない場合に、終了コード 1 を返し、結果の JSON を書くことを確かめる。"""
     checkpoint, fp32_dir, output = cli_run
     metrics_path = checkpoint / "metrics.json"
     metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
@@ -1215,7 +1215,7 @@ def test_main_returns_two_when_recorded_metrics_differ(
             "cpu",
         ]
     )
-    assert code == 2
+    assert code == 1
     data = json.loads((output / "train_loop_parity.json").read_text(encoding="utf-8"))
     assert data["reproduced"] is False
     assert set(data["stages"]) == {"torch"}
@@ -1236,7 +1236,7 @@ def test_main_passes_tolerance_to_comparison(cli_run: tuple[Path, Path, Path]) -
         "--device",
         "cpu",
     ]
-    assert main([*common, "--output-dir", str(output / "strict")]) == 2
+    assert main([*common, "--output-dir", str(output / "strict")]) == 1
     assert (
         main([*common, "--output-dir", str(output / "loose"), "--tolerance", "0.1"])
         == 0
@@ -1270,19 +1270,22 @@ def test_main_passes_backbone_name_from_explicit_config(
     SFTConfig(output_dir="unused", model_name_or_path="example/explicit").save_json(
         config_path
     )
-    main(
-        [
-            "--checkpoint",
-            str(checkpoint),
-            "--config",
-            str(config_path),
-            "--fp32-dir",
-            str(fp32_dir),
-            "--output-dir",
-            str(output),
-            "--device",
-            "cpu",
-        ]
+    assert (
+        main(
+            [
+                "--checkpoint",
+                str(checkpoint),
+                "--config",
+                str(config_path),
+                "--fp32-dir",
+                str(fp32_dir),
+                "--output-dir",
+                str(output),
+                "--device",
+                "cpu",
+            ]
+        )
+        == 0
     )
     assert backbones == ["example/explicit"]
 
@@ -1298,28 +1301,7 @@ def test_main_prefers_checkpoint_config_over_parent_config(
     SFTConfig(output_dir="unused", model_name_or_path="example/checkpoint").save_json(
         checkpoint / "config.json"
     )
-    main(
-        [
-            "--checkpoint",
-            str(checkpoint),
-            "--fp32-dir",
-            str(fp32_dir),
-            "--output-dir",
-            str(output),
-            "--device",
-            "cpu",
-        ]
-    )
-    assert backbones == ["example/checkpoint"]
-
-
-def test_main_refuses_existing_output_directory(
-    cli_run: tuple[Path, Path, Path],
-) -> None:
-    """出力先が既にある場合に、上書きせず FileExistsError にすることを確かめる。"""
-    checkpoint, fp32_dir, output = cli_run
-    output.mkdir()
-    with pytest.raises(FileExistsError):
+    assert (
         main(
             [
                 "--checkpoint",
@@ -1332,6 +1314,31 @@ def test_main_refuses_existing_output_directory(
                 "cpu",
             ]
         )
+        == 0
+    )
+    assert backbones == ["example/checkpoint"]
+
+
+def test_main_refuses_existing_output_directory(
+    cli_run: tuple[Path, Path, Path],
+) -> None:
+    """出力先が既にある場合に、上書きせず終了コード 2 で止まることを確かめる。"""
+    checkpoint, fp32_dir, output = cli_run
+    output.mkdir()
+    with pytest.raises(SystemExit) as raised:
+        main(
+            [
+                "--checkpoint",
+                str(checkpoint),
+                "--fp32-dir",
+                str(fp32_dir),
+                "--output-dir",
+                str(output),
+                "--device",
+                "cpu",
+            ]
+        )
+    assert raised.value.code == 2
 
 
 def test_main_requires_at_least_one_exported_model(
@@ -1339,6 +1346,51 @@ def test_main_requires_at_least_one_exported_model(
 ) -> None:
     """FP32 と INT8 のどちらも指定しない場合に、引数のエラーで終了することを確かめる。"""
     checkpoint, _, output = cli_run
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as raised:
         main(["--checkpoint", str(checkpoint), "--output-dir", str(output)])
+    assert raised.value.code == 2
+    assert not output.exists()
+
+
+def test_main_exits_with_usage_error_without_recorded_metrics(
+    cli_run: tuple[Path, Path, Path],
+) -> None:
+    """チェックポイントに検証値が無い場合は、終了コード 2 で止まる。"""
+    checkpoint, fp32_dir, output = cli_run
+    (checkpoint / "metrics.json").unlink()
+    with pytest.raises(SystemExit) as raised:
+        main(
+            [
+                "--checkpoint",
+                str(checkpoint),
+                "--fp32-dir",
+                str(fp32_dir),
+                "--output-dir",
+                str(output),
+            ]
+        )
+    assert raised.value.code == 2
+
+
+def test_main_exits_with_usage_error_without_config(
+    cli_run: tuple[Path, Path, Path], tmp_path: Path
+) -> None:
+    """指定した学習の設定のファイルが無い場合は、終了コード 2 で止まる。"""
+    checkpoint, fp32_dir, output = cli_run
+
+    with pytest.raises(SystemExit, match="学習の設定が見つかりません") as raised:
+        main(
+            [
+                "--checkpoint",
+                str(checkpoint),
+                "--config",
+                str(tmp_path / "missing.json"),
+                "--fp32-dir",
+                str(fp32_dir),
+                "--output-dir",
+                str(output),
+            ]
+        )
+
+    assert raised.value.code == 2
     assert not output.exists()

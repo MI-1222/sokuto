@@ -496,7 +496,12 @@ def test_main_runs_with_custom_checklist(
         ),
     )
     output_dir = tmp_path / "out"
-    noul_checklist.main(["--checklist", str(custom), "--output-dir", str(output_dir)])
+    assert (
+        noul_checklist.main(
+            ["--checklist", str(custom), "--output-dir", str(output_dir)]
+        )
+        == 0
+    )
     assert "capability=negation" in capsys.readouterr().out
     for name in ("items.jsonl", "records.jsonl"):
         lines = (output_dir / name).read_text(encoding="utf-8").splitlines()
@@ -508,8 +513,9 @@ def test_main_runs_with_custom_checklist(
 
 def test_main_rejects_existing_output_dir(tmp_path: Path) -> None:
     """保存先が既に存在するとき、推論せずに終了することの確認。"""
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as raised:
         noul_checklist.main(["--output-dir", str(tmp_path)])
+    assert raised.value.code == 2
 
 
 def test_bundled_checklist_marks_unstated_facts_as_uncertain() -> None:

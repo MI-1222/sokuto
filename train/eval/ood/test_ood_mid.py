@@ -386,8 +386,9 @@ def test_run_mid_ood_rejects_duplicate_scenarios() -> None:
 
 def test_parse_args_requires_massive_path() -> None:
     """MASSIVE の parquet の指定が必須で、既定値が定数と一致することの確認。"""
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as raised:
         parse_args([])
+    assert raised.value.code == 2
     args = parse_args(["--massive", "test.parquet"])
     assert args.scenarios == list(SCENARIOS)
     assert args.num_known == DEFAULT_NUM_KNOWN_INTENTS
@@ -417,15 +418,20 @@ def test_main_writes_items_records_and_summary(
     )
     monkeypatch.setattr(ood_mid, "http_query_fn", lambda *_: fake_query)
     output_dir = tmp_path / "out"
-    ood_mid.main(
+    assert ood_mid.main(
         [
-            "--massive", str(massive_path),
-            "--banking-samples", str(banking_path),
-            "--seeds", "0",
-            "--num-candidates", "5",
-            "--output-dir", str(output_dir),
+            "--massive",
+            str(massive_path),
+            "--banking-samples",
+            str(banking_path),
+            "--seeds",
+            "0",
+            "--num-candidates",
+            "5",
+            "--output-dir",
+            str(output_dir),
         ]
-    )  # fmt: skip
+    ) == 0  # fmt: skip
     items = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
     records = (output_dir / "records.jsonl").read_text(encoding="utf-8").splitlines()
     # `split` は MASSIVE の 2 件、交差の 2 シナリオは両ドメインの全発話。
@@ -468,17 +474,23 @@ def test_main_includes_catch_all_intent_only_when_requested(
     )
     monkeypatch.setattr(ood_mid, "http_query_fn", lambda *_: fake_query)
     output_dir = tmp_path / "out"
-    ood_mid.main(
+    assert ood_mid.main(
         [
-            "--massive", str(massive_path),
-            "--scenarios", "massive_in_banking",
-            "--seeds", "0",
-            "--banking-samples", str(banking_path),
-            "--num-candidates", "5",
-            "--output-dir", str(output_dir),
+            "--massive",
+            str(massive_path),
+            "--scenarios",
+            "massive_in_banking",
+            "--seeds",
+            "0",
+            "--banking-samples",
+            str(banking_path),
+            "--num-candidates",
+            "5",
+            "--output-dir",
+            str(output_dir),
             *options,
         ]
-    )  # fmt: skip
+    ) == 0  # fmt: skip
     lines = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
     items = [json.loads(line) for line in lines]
     candidates = [set(item["question"]["criteria"]) for item in items]
@@ -504,3 +516,28 @@ def test_bundled_banking77_mid_ood_items_exclude_catch_all_intent() -> None:
         ):
             assert "other_or_unsupported" not in candidates_of(item), item.item_id
             assert item.meta["target"] != "other_or_unsupported", item.item_id
+
+
+def test_main_exits_with_usage_error_when_output_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """保存先が既にある場合は、推論せずに終了コード 2 で止まる。"""
+
+    def refuse(*_args: object) -> object:
+        raise AssertionError("推論を始めてはいけません。")
+
+    monkeypatch.setattr(ood_mid, "http_query_fn", refuse)
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+
+    with pytest.raises(SystemExit, match="保存先が既に存在します") as raised:
+        ood_mid.main(
+            [
+                "--massive",
+                str(tmp_path / "massive.parquet"),
+                "--output-dir",
+                str(output_dir),
+            ]
+        )
+
+    assert raised.value.code == 2

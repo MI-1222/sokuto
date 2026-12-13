@@ -40,7 +40,7 @@ uv run ty check
 | :------------------------- | :-------------------------------------------------------------------------------------------------- |
 | `main.py`                  | SFT の入口 (`training.run_sft` と同じ)                                                              |
 | `contract.py`              | Rust のランタイムへ渡す成果物の契約 (ONNX のテンソル名と形状、`calibration.json` の形式)            |
-| `common/`                  | 複数の工程が使う、工程に依存しない処理 (Git の情報、計算装置の名前、乱数のシード、合否の文言)       |
+| `common/`                  | 複数の工程が使う、工程に依存しない処理 (Git の情報、計算装置の名前、乱数のシード、合否の文言、終了コード) |
 | `data/`                    | データセットの変換 (`converters/`)、合成データの生成 (`synthetic/`)、ベンチマークのデータ           |
 | `models/`                  | バックボーンの読み込みと、決定ヘッド (FiLM、SAB、スカラー MLP)                                      |
 | `training/`                | SFT、RLCD、粗密マルチタスク SFT の学習ループと損失                                                  |
@@ -66,6 +66,19 @@ uv run ty check
 | ONNX の書き出し | `export.run_export`                                          | [quantization.md](../docs/training/quantization.md)                                                |
 | INT8 量子化     | `export.quantize`                                            | [quantization.md](../docs/training/quantization.md)                                                |
 | 診断用評価      | `eval.suite.diagnostic_suite`                                | [eval/README.md](eval/README.md)                                                                   |
+
+## 終了コード
+
+コマンドは、次の終了コードで終わります (`common/exit_codes.py`)。
+
+| 終了コード | 意味 |
+| :-- | :-- |
+| 0 | 成功。合否を判定するコマンドでは合格 |
+| 1 | 合否の判定が不合格、または実行中の失敗 |
+| 2 | 引数や前提の誤り (保存先が既に有る、必要な引数が足りないなど) |
+
+`main` が実行の前に確かめる前提 (保存先、引数の組、設定のファイル) と、`UsageError` で知らせる引数の値の誤りは 2 です。それ以外の、処理の途中で送出された例外 (入力のファイルが読めない場合を含む) は、Python の既定どおり 1 になります。
+診断用評価 (`eval/` の `choice`、`score` など) が表示する「合格」「不合格」は参考の判定で、終了コードには反映しません。一括実行 (`eval.suite.diagnostic_suite`) で、1 つの判定の不合格を評価の失敗と区別するためです。
 
 ## 注意
 

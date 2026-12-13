@@ -72,6 +72,7 @@ from typing import Any
 import httpx
 import numpy as np
 
+from common.exit_codes import EXIT_SUCCESS, UsageError, exit_usage_error
 from eval.external.external_load import (
     DEFAULT_AFTER_WAIT_SEC,
     DEFAULT_IDLE_WAIT_SEC,
@@ -196,22 +197,22 @@ class EndpointSpec:
                 `workers-ai` のモデルが未知、または `workers-ai` にベース URL を指定した場合。
         """
         if self.kind not in ENDPOINT_KINDS:
-            raise ValueError(f"未知の接続先です: {self.kind}。")
+            raise UsageError(f"未知の接続先です: {self.kind}。")
         if self.kind in ("sokuto", "laya") and not self.base_url:
-            raise ValueError(f"{self.kind} にはベース URL が必要です。")
+            raise UsageError(f"{self.kind} にはベース URL が必要です。")
         if self.kind == "sokuto" and self.model is not None:
-            raise ValueError("sokuto にはモデルを指定しません。")
+            raise UsageError("sokuto にはモデルを指定しません。")
         if self.kind == "laya" and not self.model:
-            raise ValueError(
+            raise UsageError(
                 "laya にはチェックポイント名 (multilingual など) が必要です。"
             )
         if self.kind == "workers-ai":
             if self.model not in WORKERS_AI_MODELS:
-                raise ValueError(
+                raise UsageError(
                     f"workers-ai のモデルは {list(WORKERS_AI_MODELS)} のいずれかです: {self.model}。"
                 )
             if self.base_url is not None:
-                raise ValueError("workers-ai にはベース URL を指定しません。")
+                raise UsageError("workers-ai にはベース URL を指定しません。")
 
     @property
     def name(self) -> str:
@@ -496,9 +497,9 @@ def query_with_retry(
         ValueError: `max_retries` か `initial_wait_sec` が負の場合。
     """
     if max_retries < 0:
-        raise ValueError(f"max_retries は 0 以上にする必要があります: {max_retries}。")
+        raise UsageError(f"max_retries は 0 以上にする必要があります: {max_retries}。")
     if initial_wait_sec < 0:
-        raise ValueError(
+        raise UsageError(
             f"initial_wait_sec は 0 以上にする必要があります: {initial_wait_sec}。"
         )
     attempts = 0
@@ -627,7 +628,7 @@ def run_items(
         ValueError: `repeats` が 1 未満、または項目の `meta` に `option_keys` が無い場合。
     """
     if repeats < 1:
-        raise ValueError(f"repeats は 1 以上にする必要があります: {repeats}。")
+        raise UsageError(f"repeats は 1 以上にする必要があります: {repeats}。")
     for item in items:
         if "option_keys" not in item.meta:
             raise ValueError(
@@ -1076,9 +1077,9 @@ def measure_latency(
         ValueError: `warmup` が負、または `repeats` が 1 未満の場合。
     """
     if warmup < 0:
-        raise ValueError(f"warmup は 0 以上にする必要があります: {warmup}。")
+        raise UsageError(f"warmup は 0 以上にする必要があります: {warmup}。")
     if repeats < 1:
-        raise ValueError(f"repeats は 1 以上にする必要があります: {repeats}。")
+        raise UsageError(f"repeats は 1 以上にする必要があります: {repeats}。")
     option_keys = list(payload["questions"][QUESTION_ID]["criteria"])
     warmup_failures = 0
     for _ in range(warmup):
@@ -1135,14 +1136,14 @@ def build_problems(
         ValueError: 問題セットか種類が未知、`e1` に `order` を指定した、または `limit` が 1 未満の場合。
     """
     if set_name not in SET_NAMES:
-        raise ValueError(f"未知の問題セットです: {set_name}。")
+        raise UsageError(f"未知の問題セットです: {set_name}。")
     if variant not in ("main", "order"):
-        raise ValueError(f"未知の種類です: {variant}。")
+        raise UsageError(f"未知の種類です: {variant}。")
     if limit is not None and limit < 1:
-        raise ValueError(f"limit は 1 以上にする必要があります: {limit}。")
+        raise UsageError(f"limit は 1 以上にする必要があります: {limit}。")
     if set_name == "e1":
         if variant == "order":
-            raise ValueError("e1 には順序の評価がありません。")
+            raise UsageError("e1 には順序の評価がありません。")
         return build_e1_problems(load_massive_rows())[:limit]
     if set_name == "e1-ja":
         problems = build_e1ja_problems(load_massive_rows(), load_massive_descriptions())
@@ -1184,7 +1185,7 @@ def _require_env(env: Mapping[str, str], name: str) -> str:
     """環境変数の値を返す。無いか空ならエラーにする。値はエラー文に含めない。"""
     value = env.get(name, "")
     if not value:
-        raise ValueError(f"環境変数 {name} が設定されていません。")
+        raise UsageError(f"環境変数 {name} が設定されていません。")
     return value
 
 
@@ -1231,7 +1232,7 @@ def _select_items(
         by_id = {item.item_id: item for item in items}
         missing = [item_id for item_id in wanted if item_id not in by_id]
         if missing:
-            raise ValueError(f"項目に無い識別子があります: {missing}。")
+            raise UsageError(f"項目に無い識別子があります: {missing}。")
         selected = [by_id[item_id] for item_id in wanted]
     return selected if limit is None else selected[:limit]
 
@@ -1417,8 +1418,16 @@ def run_command(
 
     Raises:
         FileExistsError: 出力先のディレクトリが既にある場合。
+        UsageError: 繰り返しの回数か、再試行の回数か待ち時間が範囲外の場合。出力先を作る前に検査する。
     """
     spec = _endpoint_from_args(args)
+    if args.repeats < 1:
+        raise UsageError(f"repeats は 1 以上にする必要があります: {args.repeats}。")
+    if args.max_retries < 0 or args.initial_wait < 0:
+        raise UsageError(
+            f"max_retries と initial_wait は 0 以上にする必要があります: "
+            f"{args.max_retries}、{args.initial_wait}。"
+        )
     items = _select_items(load_items(args.items), args.ids_file, args.limit)
     if query_fn is None:
         query_fn = make_query_fn(spec, timeout_sec=args.timeout)
@@ -1477,7 +1486,7 @@ def latency_command(
         raise FileExistsError(f"出力先が既にあります: {args.output}。")
     by_id = {item.item_id: item for item in load_items(args.items)}
     if args.item_id not in by_id:
-        raise ValueError(f"項目に無い識別子です: {args.item_id}。")
+        raise UsageError(f"項目に無い識別子です: {args.item_id}。")
     if query_fn is None:
         query_fn = make_query_fn(spec, timeout_sec=args.timeout)
     result = {
@@ -1522,18 +1531,18 @@ def load_command(
     """
     spec = _endpoint_from_args(args)
     if spec.kind not in LOCAL_ENDPOINT_KINDS:
-        raise ValueError(
+        raise UsageError(
             f"load は手元のサーバー {list(LOCAL_ENDPOINT_KINDS)} だけを測れます: {spec.kind}。"
         )
     server_command = list(args.server_command)
     if server_command and server_command[0] == "--":
         server_command = server_command[1:]
     if not server_command:
-        raise ValueError("サーバーの起動のコマンドを `--` の後に書いてください。")
+        raise UsageError("サーバーの起動のコマンドを `--` の後に書いてください。")
     if (args.long_items is None) != (args.long_item_id is None):
-        raise ValueError("--long-items と --long-item-id は、両方を指定してください。")
+        raise UsageError("--long-items と --long-item-id は、両方を指定してください。")
     if args.long_items is not None and args.long_repeats < 1:
-        raise ValueError(
+        raise UsageError(
             f"--long-repeats は 1 以上にする必要があります: {args.long_repeats}。"
         )
     servers = build_replica_targets(
@@ -1543,7 +1552,7 @@ def load_command(
     if args.long_items is not None:
         by_id = {item.item_id: item for item in load_items(args.long_items)}
         if args.long_item_id not in by_id:
-            raise ValueError(f"長い入力の項目に無い識別子です: {args.long_item_id}。")
+            raise UsageError(f"長い入力の項目に無い識別子です: {args.long_item_id}。")
         long_payloads = [
             build_request(spec, by_id[args.long_item_id])
         ] * args.long_repeats
@@ -1620,13 +1629,33 @@ def load_summary_command(args: argparse.Namespace) -> dict[str, Any]:
     return aggregated
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """コマンドラインの入口。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """コマンドラインの入口。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
     args = parse_args(argv)
+    try:
+        return _run_command(args)
+    except (FileExistsError, UsageError) as error:
+        exit_usage_error(str(error))
+
+
+def _run_command(args: argparse.Namespace) -> int:
+    """サブコマンドを実行する。
+
+    Returns:
+        int: 終了コード。
+
+    Raises:
+        FileExistsError: 出力先が既にある場合。`main` が引数の誤りとして扱う。
+        UsageError: サブコマンドの引数の誤り。`main` が引数の誤りとして扱う。
+    """
     if args.command == "build":
         key_style = args.key_style or ("label" if args.set_name == "e1" else "neutral")
         if args.set_name == "e1" and key_style != "label":
-            raise SystemExit("e1 の候補のキーは label だけを指定できます。")
+            exit_usage_error("e1 の候補のキーは label だけを指定できます。")
         problems = build_problems(
             args.set_name,
             variant=args.variant,
@@ -1656,7 +1685,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     else:
         aggregated = load_summary_command(args)
         print(json.dumps(aggregated, ensure_ascii=False, indent=2))
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

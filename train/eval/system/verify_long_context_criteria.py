@@ -38,6 +38,7 @@ from transformers import (
 WORKSPACE_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(WORKSPACE_ROOT / "train"))
 
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS
 from contract import TOKEN_OPTION_MARKER
 from data.benchmarks.niah_long import (
     DEFAULT_NEEDLE_BANK,
@@ -1136,11 +1137,14 @@ def run_all_long_context_criteria(
     return all_passed, report
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """Exit Criteria 自動検証メインルーチン。
 
     Args:
         argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     args = parse_args(argv)
     print("============================================================")
@@ -1181,8 +1185,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     print(f"レポート出力先ディレクトリ: {args.output_dir}\n")
 
     if not all_passed:
-        sys.exit(1)
+        return EXIT_FAILURE
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

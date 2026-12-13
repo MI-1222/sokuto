@@ -1012,7 +1012,7 @@ def test_main_exits_normally_when_audit_passes(
     _randomize_film(model)
     argv = _prepare_cli_args(model, tokenizer, tmp_path, model.state_dict())
 
-    main(argv)
+    assert main(argv) == 0
 
     printed = json.loads(capsys.readouterr().out)
     assert printed["audit_passed"] is True
@@ -1020,12 +1020,12 @@ def test_main_exits_normally_when_audit_passes(
     assert printed["top1_agreement_rate"] is None
 
 
-def test_main_exits_with_code_2_when_audit_fails(
+def test_main_exits_with_code_1_when_audit_fails(
     lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """監査に違反がある場合は、結果を出力した上で終了コード 2 で終了することを検証する。"""
+    """監査に違反がある場合は、結果を出力した上で終了コード 1 で終了することを検証する。"""
     model, tokenizer = lightweight_model_and_tokenizer
     _randomize_film(model)
     torch.manual_seed(5)
@@ -1034,10 +1034,7 @@ def test_main_exits_with_code_2_when_audit_fails(
         model, tokenizer, tmp_path, _prefixed_head_state(other_head)
     )
 
-    with pytest.raises(SystemExit) as exit_info:
-        main(argv)
-
-    assert exit_info.value.code == 2
+    assert main(argv) == 1
     assert json.loads(capsys.readouterr().out)["audit_passed"] is False
     assert not (tmp_path / "out" / "model.onnx").exists()
 
@@ -1051,16 +1048,14 @@ def test_main_exits_with_code_1_when_checkpoint_is_missing(
     argv = _prepare_cli_args(model, tokenizer, tmp_path, model.state_dict())
     (tmp_path / "ckpt" / "model.pt").unlink()
 
-    with pytest.raises(SystemExit) as exit_info:
-        main(argv)
-
-    assert exit_info.value.code == 1
+    exit_code = main(argv)
+    assert exit_code == 1
 
 
-def test_main_exits_with_code_2_when_only_parity_fails(
+def test_main_exits_with_code_1_when_only_parity_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """監査に合格してもパリティ検証に不合格の場合は、終了コード 2 で終了することを検証する。"""
+    """監査に合格してもパリティ検証に不合格の場合は、終了コード 1 で終了することを検証する。"""
     result = QuantizeResult(
         input_model_path=tmp_path / "in.onnx",
         output_model_path=tmp_path / "out.onnx",
@@ -1078,10 +1073,7 @@ def test_main_exits_with_code_2_when_only_parity_fails(
     )
     monkeypatch.setattr("export.quantize.create_quantized_bundle", lambda **_: result)
 
-    with pytest.raises(SystemExit) as exit_info:
-        main(["--checkpoint", str(tmp_path)])
-
-    assert exit_info.value.code == 2
+    assert main(["--checkpoint", str(tmp_path)]) == 1
 
 
 def test_create_quantized_bundle_rejects_model_when_parity_fails(

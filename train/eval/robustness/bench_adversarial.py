@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from collections import Counter
 from collections.abc import Iterable, Sequence
@@ -34,6 +35,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from common.exit_codes import EXIT_SUCCESS
 from eval.harness.metrics import NOUL_TRUE_THRESHOLD
 from eval.harness.query import QueryFn, http_query_fn
 
@@ -810,8 +812,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """評価を実行し、Markdown を標準出力へ、レポート JSON をファイルへ書き出す。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """評価を実行し、Markdown を標準出力へ、レポート JSON をファイルへ書き出す。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
     args = parse_args(argv)
     suite = AdversarialSuite.load_json(args.set)
     evaluator = SteeringEvaluator(
@@ -829,7 +835,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     print(format_markdown(report))
     print(f"レポートを `{output}` へ保存。")
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -381,10 +381,12 @@ def test_main_requires_only_inputs_used_by_scenarios(tmp_path: Path) -> None:
     """CLINC150 のシナリオだけなら `--jsquad` を省略でき、JSQuAD のシナリオでは必須になることの確認。"""
     args = parse_args(["--scenarios", "clinc_in_banking"])
     assert args.jsquad is None
-    with pytest.raises(SystemExit, match="--jsquad"):
+    with pytest.raises(SystemExit, match="--jsquad") as raised:
         main(["--scenarios", "jsquad_in_banking"])
-    with pytest.raises(SystemExit, match="--massive"):
+    assert raised.value.code == 2
+    with pytest.raises(SystemExit, match="--massive") as raised:
         main(["--scenarios", "clinc_in_massive"])
+    assert raised.value.code == 2
 
 
 def test_main_writes_items_records_and_summary(
@@ -426,18 +428,26 @@ def test_main_writes_items_records_and_summary(
     monkeypatch.setattr(ood_far, "http_query_fn", lambda *_: fake_query)
     output_dir = tmp_path / "out"
     scenarios = ["jsquad_in_banking", "jsquad_in_symbols", "clinc_in_banking"]
-    main(
+    assert main(
         [
-            "--scenarios", *scenarios,
-            "--jsquad", str(jsquad_path),
-            "--num-sentences", "3",
-            "--clinc", str(clinc_path),
-            "--banking-samples", str(banking_path),
-            "--seeds", "0",
-            "--num-candidates", "5",
-            "--output-dir", str(output_dir),
+            "--scenarios",
+            *scenarios,
+            "--jsquad",
+            str(jsquad_path),
+            "--num-sentences",
+            "3",
+            "--clinc",
+            str(clinc_path),
+            "--banking-samples",
+            str(banking_path),
+            "--seeds",
+            "0",
+            "--num-candidates",
+            "5",
+            "--output-dir",
+            str(output_dir),
         ]
-    )  # fmt: skip
+    ) == 0  # fmt: skip
     items = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
     records = (output_dir / "records.jsonl").read_text(encoding="utf-8").splitlines()
     jsquad_count = len(BANKING_SAMPLES) + 3
@@ -489,16 +499,21 @@ def test_main_includes_catch_all_intent_only_when_requested(
     )
     monkeypatch.setattr(ood_far, "http_query_fn", lambda *_: fake_query)
     output_dir = tmp_path / "out"
-    ood_far.main(
+    assert ood_far.main(
         [
-            "--scenarios", "clinc_in_banking",
-            "--seeds", "0",
-            "--banking-samples", str(banking_path),
-            "--num-candidates", "5",
-            "--output-dir", str(output_dir),
+            "--scenarios",
+            "clinc_in_banking",
+            "--seeds",
+            "0",
+            "--banking-samples",
+            str(banking_path),
+            "--num-candidates",
+            "5",
+            "--output-dir",
+            str(output_dir),
             *options,
         ]
-    )  # fmt: skip
+    ) == 0  # fmt: skip
     lines = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
     items = [json.loads(line) for line in lines]
     candidates = [set(item["question"]["criteria"]) for item in items]
@@ -538,3 +553,23 @@ def test_default_clinc_path_points_to_bundled_set() -> None:
     """既定の CLINC150 のパスは、`train/` から見て同梱の評価セットを指す。"""
     train_dir = Path(__file__).resolve().parents[2]
     assert (train_dir / ood_far.DEFAULT_CLINC_PATH).is_file()
+
+
+def test_main_exits_with_usage_error_when_output_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """保存先が既にある場合は、推論せずに終了コード 2 で止まる。"""
+
+    def refuse(*_args: object) -> object:
+        raise AssertionError("推論を始めてはいけません。")
+
+    monkeypatch.setattr(ood_far, "http_query_fn", refuse)
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+
+    with pytest.raises(SystemExit, match="保存先が既に存在します") as raised:
+        ood_far.main(
+            ["--scenarios", "clinc_in_banking", "--output-dir", str(output_dir)]
+        )
+
+    assert raised.value.code == 2

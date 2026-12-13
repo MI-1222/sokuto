@@ -20,6 +20,7 @@ from transformers import (
     PreTrainedTokenizerFast,
 )
 
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, EXIT_USAGE
 from contract import TOKEN_OPTION_MARKER
 from export.bundle import create_artifact_bundle
 from export.exporter import DEFAULT_OPSET_VERSION, export_onnx_model
@@ -188,7 +189,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         args (argparse.Namespace): パース済みコマンドライン引数。
 
     Returns:
-        int: 終了コード (0: 成功, 1: 失敗)。
+        int: 終了コード (0: 成功, 1: 失敗, 2: チェックポイントが無い)。
     """
     train_root = Path(__file__).resolve().parent.parent
     project_root = train_root.parent
@@ -214,7 +215,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         logger.error(
             "有効なチェックポイントが見つかりません。--checkpoint でパスを指定してください。"
         )
-        return 1
+        return EXIT_USAGE
 
     logger.info("使用チェックポイント: %s", checkpoint_dir)
 
@@ -240,7 +241,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         )
     except Exception:
         logger.exception("モデルの復元に失敗しました。")
-        return 1
+        return EXIT_FAILURE
 
     # 4. 出力先ディレクトリの設定
     if args.output_dir:
@@ -260,7 +261,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         )
     except Exception:
         logger.exception("ONNX エクスポートに失敗しました。")
-        return 1
+        return EXIT_FAILURE
 
     # 6. 数値整合性検証と検証ゲート。
     validation_result = None
@@ -291,10 +292,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     failed_cases or "なし",
                     failed_gates or "なし",
                 )
-                return 1
+                return EXIT_FAILURE
         except Exception:
             logger.exception("検証中に例外が発生しました。")
-            return 1
+            return EXIT_FAILURE
     else:
         logger.info("数値整合性検証と検証ゲートをスキップしました。")
 
@@ -312,20 +313,23 @@ def run_pipeline(args: argparse.Namespace) -> int:
         )
     except Exception:
         logger.exception("成果物バンドルの構築に失敗しました。")
-        return 1
+        return EXIT_FAILURE
 
     logger.info("==========================================")
     logger.info("🎉 ONNX エクスポート & バンドル化が完了しました！")
     logger.info("出力成果物ディレクトリ: %s", bundle_path.resolve())
     logger.info("==========================================")
-    return 0
+    return EXIT_SUCCESS
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI エントリーポイント関数。
 
     Args:
         argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
     parser = argparse.ArgumentParser(
@@ -386,8 +390,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
 
     args = parser.parse_args(argv)
-    sys.exit(run_pipeline(args))
+    return run_pipeline(args)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

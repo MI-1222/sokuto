@@ -527,7 +527,7 @@ def test_main_saves_items_records_and_summary(
         noul_diagnostic, "http_query_fn", lambda *_: make_server("reader")
     )
     output_dir = tmp_path / "out"
-    noul_diagnostic.main(["--output-dir", str(output_dir)])
+    assert noul_diagnostic.main(["--output-dir", str(output_dir)]) == 0
     pairs = load_question_pairs()
     lines = (output_dir / "records.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2 * len(pairs)
@@ -541,8 +541,9 @@ def test_main_saves_items_records_and_summary(
 
 def test_main_rejects_existing_output_dir(tmp_path: Path) -> None:
     """保存先が既に存在する場合に SystemExit で止まることの確認。"""
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as raised:
         noul_diagnostic.main(["--output-dir", str(tmp_path)])
+    assert raised.value.code == 2
 
 
 def make_state_pair(
@@ -1020,7 +1021,9 @@ def test_main_state_target_reads_custom_state_pairs_and_prints(
         return 200, {"answers": answers}
 
     monkeypatch.setattr(noul_diagnostic, "http_query_fn", lambda *_: query)
-    noul_diagnostic.main(["--target", "state", "--state-pairs", str(custom)])
+    assert (
+        noul_diagnostic.main(["--target", "state", "--state-pairs", str(custom)]) == 0
+    )
     lines = capsys.readouterr().out.splitlines()
     assert lines[1].split("\t")[:2] == ["all", "1"]
 
@@ -1033,7 +1036,10 @@ def test_main_state_target_saves_items_records_and_summary(
         noul_diagnostic, "http_query_fn", lambda *_: make_state_server("reader")
     )
     output_dir = tmp_path / "out"
-    noul_diagnostic.main(["--target", "state", "--output-dir", str(output_dir)])
+    assert (
+        noul_diagnostic.main(["--target", "state", "--output-dir", str(output_dir)])
+        == 0
+    )
     pairs = load_state_pairs()
     lines = (output_dir / "records.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2 * len(pairs)
@@ -1470,7 +1476,7 @@ def test_main_partial_target_prints_summary(
     monkeypatch.setattr(
         noul_diagnostic, "http_query_fn", lambda *_: make_partial_server("constant")
     )
-    noul_diagnostic.main(["--target", "partial"])
+    assert noul_diagnostic.main(["--target", "partial"]) == 0
     names = [line.split("\t")[0] for line in capsys.readouterr().out.splitlines()[1:]]
     assert f"{PROBE_STATE_ONLY}/all" in names
     assert f"{PROBE_QUESTION_ONLY}/all" in names
@@ -1484,7 +1490,10 @@ def test_main_partial_target_saves_items_records_and_summary(
         noul_diagnostic, "http_query_fn", lambda *_: make_partial_server("constant")
     )
     output_dir = tmp_path / "out"
-    noul_diagnostic.main(["--target", "partial", "--output-dir", str(output_dir)])
+    assert (
+        noul_diagnostic.main(["--target", "partial", "--output-dir", str(output_dir)])
+        == 0
+    )
     expected = 2 * (len(load_state_pairs()) + len(load_question_pairs()))
     lines = (output_dir / "records.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(lines) == expected

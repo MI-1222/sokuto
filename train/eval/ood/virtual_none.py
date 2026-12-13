@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -44,6 +45,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from calibration.config import matches_bucket_expr
+from common.exit_codes import EXIT_SUCCESS, exit_usage_error
 from contract import MAX_NUM_OPTIONS, MIN_NUM_OPTIONS
 from data.identifier import RUST_WHITESPACE
 from data.negative_sampler import NEGATIVE_OPTION_POOL
@@ -525,17 +527,22 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """評価項目を読み込み、仮想の候補を足して推論し、結果を保存する。
 
     Raises:
-        SystemExit: 引数が不正、出力先が既にある、または送れる項目が無い場合。
+        SystemExit: 引数が不正、出力先が既にある、較正の設定が無い、または送れる項目が無い場合。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     args = parse_args(argv)
     if args.output_dir.exists():
-        raise SystemExit(f"保存先が既に存在します: {args.output_dir}。")
+        exit_usage_error(f"保存先が既に存在します: {args.output_dir}。")
     items = load_items(args.input)
     calibration_path = args.model_dir / "calibration.json"
+    if not calibration_path.is_file():
+        exit_usage_error(f"較正の設定がありません: {calibration_path}。")
     calibration = json.loads(calibration_path.read_text(encoding="utf-8"))
     run = run_virtual_none(
         http_query_fn(args.base_url, args.timeout),
@@ -545,7 +552,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         position=args.position,
     )
     if not run.items:
-        raise SystemExit(f"送れる項目がありません: 除外 {len(run.excluded_ids)} 件。")
+        exit_usage_error(f"送れる項目がありません: 除外 {len(run.excluded_ids)} 件。")
     ok = sum(1 for record in run.records if record["status"] == "ok")
     failed = len(run.records) - ok
     save_outputs(
@@ -569,7 +576,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         f"送信 {len(run.items)} 件、除外 {len(run.excluded_ids)} 件、失敗 {failed} 件。"
         f"`{args.output_dir}` へ保存。"
     )
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

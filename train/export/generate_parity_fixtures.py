@@ -36,6 +36,7 @@ import numpy as np
 import onnxruntime as ort
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
+from common.exit_codes import EXIT_SUCCESS
 from contract import (
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
@@ -958,11 +959,14 @@ def generate_all_fixtures(
     }
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """メイン実行関数。
 
     Args:
         argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     parser = argparse.ArgumentParser(
         description="E2E パリティのフィクスチャを生成する。"
@@ -991,7 +995,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     print(
         f"[SUCCESS] {len(fixtures['cases'])} 件のフィクスチャを保存しました: {args.output}"
     )
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

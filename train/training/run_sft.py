@@ -7,6 +7,7 @@ Jev アーキテクチャの SFT 学習ループを実行して再現性のあ�
 import argparse
 import logging
 import os
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from typing import Any
 # マルチワーカー実行時の Hugging Face Tokenizers のデッドロックを防ぐ。
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
+from common.exit_codes import EXIT_SUCCESS, exit_usage_error
 from training.config import SFTConfig
 from training.trainer import SFTTrainer
 
@@ -200,6 +202,8 @@ def build_config_from_args(parsed_args: argparse.Namespace) -> SFTConfig:
     """
     if parsed_args.config is not None:
         config_path = Path(parsed_args.config)
+        if not config_path.is_file():
+            exit_usage_error(f"設定ファイルが見つかりません: {config_path}。")
         logger.info("設定ファイルを読み込み中: %s...", config_path)
         if config_path.suffix.lower() in [".yaml", ".yml"]:
             config = SFTConfig.from_yaml(config_path)
@@ -247,11 +251,14 @@ def run_sft_pipeline(config: SFTConfig) -> dict[str, Any]:
     return result
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI メインエントリーポイント。
 
     Args:
         argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     logging.basicConfig(
         level=logging.INFO,
@@ -261,7 +268,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     config = build_config_from_args(args)
     run_sft_pipeline(config)
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

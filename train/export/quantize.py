@@ -5,8 +5,8 @@
 成果物バンドルの完全性検証、FP32 モデルとのパリティ検証、量子化の前後のグラフの監査を実施する。
 
 パリティ検証かグラフの監査に不合格の場合は、`model.onnx` を `model.onnx.rejected` に改名して退避し、
-CLI は終了コード 2 で終了する (検証が例外で落ちた場合も改名する)。
-例外で終了した場合の終了コードは 1 である。
+CLI は終了コード 1 で終了する (検証が例外で落ちた場合も改名する)。
+例外で終了した場合の終了コードも 1 である。
 `--no-verify` はパリティ検証だけを省き、グラフの監査は省かない。
 """
 
@@ -33,6 +33,7 @@ _TRAIN_DIR = Path(__file__).resolve().parent.parent
 if str(_TRAIN_DIR) not in sys.path:
     sys.path.insert(0, str(_TRAIN_DIR))
 
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS
 from common.verdict import format_verdict
 from contract import (
     TENSOR_ATTENTION_MASK,
@@ -801,13 +802,16 @@ def create_quantized_bundle(
     return result
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI エントリーポイント。
 
-    パリティ検証か、グラフの監査に不合格の場合は、終了コード 2 で終了する。
+    パリティ検証か、グラフの監査に不合格の場合は、終了コード 1 で終了する。
 
     Args:
         argv (Sequence[str] | None): コマンドライン引数。省略時は `sys.argv` を使う。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     parser = argparse.ArgumentParser(
         description="Sokuto ONNX INT8 PTQ 量子化スクリプト。"
@@ -874,11 +878,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
         if result.rejected:
-            sys.exit(2)
+            return EXIT_FAILURE
     except Exception:
         logger.exception("量子化処理に失敗しました。")
-        sys.exit(1)
+        return EXIT_FAILURE
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

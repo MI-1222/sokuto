@@ -15,6 +15,7 @@ from pathlib import Path
 # マルチワーカー実行時の Hugging Face Tokenizers デッドロックを防止
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
+from common.exit_codes import EXIT_SUCCESS, exit_usage_error
 from data.hierarchical import HierarchicalMapping
 from data.hierarchical_dataset import HierarchicalDatasetGenerator
 from models.backbone import prepare_backbone_and_tokenizer
@@ -134,7 +135,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
 
     Returns:
-        int: 終了コード (0: 成功, 1: 異常終了)。
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は失敗、2 は引数や前提の誤り。
     """
     logging.basicConfig(
         level=logging.INFO,
@@ -145,6 +146,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if parsed.config is not None:
         config_path = Path(parsed.config)
+        if not config_path.is_file():
+            exit_usage_error(f"設定ファイルが見つかりません: {config_path}。")
         if config_path.suffix.lower() in (".yaml", ".yml"):
             config = HierarchicalSFTConfig.from_yaml(config_path)
         else:
@@ -174,6 +177,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # オントロジーのロード
     if parsed.mapping_path is not None:
+        if not Path(parsed.mapping_path).is_file():
+            exit_usage_error(
+                f"マッピングのファイルが見つかりません: {parsed.mapping_path}。"
+            )
         mapping = HierarchicalMapping.from_json(parsed.mapping_path)
     else:
         mapping = HierarchicalMapping.banking77()
@@ -282,7 +289,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     summary = trainer.train()
     logger.info("学習が完了しました: 最良 E2E Acc=%.4f", summary["best_e2e_acc"])
-    return 0
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":

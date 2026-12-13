@@ -1,5 +1,7 @@
 """較正のコマンドのモジュールの、ログの設定と引数の受け取りのテスト。"""
 
+from pathlib import Path
+
 import pytest
 
 from testing.cli import (
@@ -42,3 +44,41 @@ def test_cli_main_configures_logging_and_reads_argv(
 def test_cli_main_reads_argv(module: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """`main` は、渡した引数の列を解析し、省略すると `sys.argv[1:]` を解析する。"""
     assert_main_reads_argv(module, monkeypatch)
+
+
+def test_run_eval_returns_usage_error_for_missing_metrics(tmp_path: Path) -> None:
+    """メトリクスのファイルが無い場合は、終了コード 2 を返す。"""
+    from calibration import run_eval
+
+    assert run_eval.main(["--metrics", str(tmp_path / "missing.json")]) == 2
+    assert run_eval.main([]) == 2
+
+
+@pytest.mark.parametrize(("post_ece", "expected"), [(0.05, 0), (0.11, 1)])
+def test_run_eval_returns_verdict_as_exit_code(
+    tmp_path: Path, post_ece: float, expected: int
+) -> None:
+    """保存済みの指標が合格なら 0、事後 ECE が目標を超えて不合格なら 1 を返す。"""
+    import json
+
+    from calibration import run_eval
+
+    summary = {
+        "total_samples": 500,
+        "pre_calibration": {"ece": 0.14, "brier_score": 0.30, "accuracy": 0.88},
+        "post_calibration": {
+            "ece": post_ece,
+            "brier_score": 0.24,
+            "accuracy": 0.88,
+            "accuracy_at_08": {"count": 50, "accuracy": 0.80},
+        },
+        "buckets": {},
+    }
+    metrics_path = tmp_path / "calibration_metrics.json"
+    metrics_path.write_text(json.dumps(summary), encoding="utf-8")
+
+    code = run_eval.main(
+        ["--metrics", str(metrics_path), "--output-dir", str(tmp_path / "report")]
+    )
+
+    assert code == expected

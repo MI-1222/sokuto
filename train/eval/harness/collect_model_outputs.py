@@ -43,12 +43,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from common.exit_codes import EXIT_SUCCESS, exit_usage_error
 from eval.harness.query import QueryFn, http_query_fn
 
 DEFAULT_BASE_URL = "http://127.0.0.1:18080"
@@ -448,11 +450,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """評価項目を読み込み、モデルの出力を収集して JSONL に保存する。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """評価項目を読み込み、モデルの出力を収集して JSONL に保存する。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
     args = parse_args(argv)
     if args.output.exists() and not args.overwrite:
-        raise SystemExit(
+        exit_usage_error(
             f"出力先が既に存在します: {args.output}。上書きするには --overwrite を指定してください。"
         )
     items = load_items(args.input)
@@ -462,7 +468,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     written = write_jsonl(args.output, records)
     print(f"{written} 件の記録を `{args.output}` へ保存。")
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

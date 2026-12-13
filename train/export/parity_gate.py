@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +38,7 @@ import numpy as np
 import onnxruntime as ort
 import torch
 
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_failure, exit_usage_error
 from common.verdict import format_verdict
 from contract import (
     TENSOR_ATTENTION_MASK,
@@ -1019,11 +1021,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """2 つの評価一式の出力先を突き合わせ、結果を表示する。
 
     突き合わせられない場合 (`check_suite_outputs` の問題、記録の不整合) は、理由を示して止まる。
     不合格なら、結果を表示 (と保存) してから終了コード 1 で終わる。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     args = parse_args(argv)
     names = args.steps or [
@@ -1034,9 +1039,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     try:
         problems = check_suite_outputs(args.reference_dir, args.quantized_dir, names)
     except (ValueError, TypeError) as error:
-        raise SystemExit(f"一式の出力を読めません: {error}") from error
+        exit_failure(f"一式の出力を読めません: {error}")
     if problems:
-        raise SystemExit("\n".join(problems))
+        exit_usage_error("\n".join(problems))
     notes: list[str] = []
     if not any(
         (directory / MANIFEST_FILE).is_file()
@@ -1053,13 +1058,14 @@ def main(argv: Sequence[str] | None = None) -> None:
             required_types=RECORD_TYPES if args.steps is None else (),
         )
     except (ValueError, KeyError, TypeError) as error:
-        raise SystemExit(f"記録を突き合わせられません: {error}") from error
+        exit_failure(f"記録を突き合わせられません: {error}")
     text = "\n".join([format_quantization_report(report), *notes])
     print(text)
     if args.output is not None:
         args.output.write_text(text + "\n", encoding="utf-8")
     if not report.passed:
-        raise SystemExit(1)
+        return EXIT_FAILURE
+    return EXIT_SUCCESS
 
 
 def _format_optional(value: float | None, digits: int) -> str:
@@ -1068,4 +1074,4 @@ def _format_optional(value: float | None, digits: int) -> str:
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -2,10 +2,13 @@
 
 import argparse
 import os
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 from huggingface_hub import HfApi, create_repo
+
+from common.exit_codes import EXIT_SUCCESS
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -194,11 +197,14 @@ def upload_tier(tier: str, tag: str | None = None, tag_only: bool = False) -> No
     print(f"[✓] アップロード完了: https://huggingface.co/{repo_id}")
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI エントリーポイント.
 
     Args:
         argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     parser = argparse.ArgumentParser(
         description="Upload sokuto models to Hugging Face Hub"
@@ -213,11 +219,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="成果物アップロードを行わず、リリースタグのみを作成する",
     )
     args = parser.parse_args(argv)
+    if args.tag_only and not args.tag:
+        parser.error("--tag-only には --tag が必要です。")
 
     tiers = ["tier1", "tier2"] if args.tier == "all" else [args.tier]
     for t in tiers:
         upload_tier(t, tag=args.tag, tag_only=args.tag_only)
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

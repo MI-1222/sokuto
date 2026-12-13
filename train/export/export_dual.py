@@ -8,6 +8,7 @@ PyTorch Eager 実行との数値パリティ (Atol <= 1e-4) を検証する。
 
 import argparse
 import logging
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import onnxruntime as ort
 import torch
 from torch import Tensor
 
+from common.exit_codes import EXIT_SUCCESS
 from contract import (
     CONTRACT_VERSION,
     METADATA_KEY_CONTRACT_VERSION,
@@ -268,11 +270,14 @@ def export_dual_models(
     return state_onnx_path, query_onnx_path
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """コマンドラインから Dual-Sequence モデルのエクスポートを実行する。
 
     Args:
         argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     parser = argparse.ArgumentParser(
         description="Dual-Sequence (StateEncoder / QueryEvaluator) ONNX エクスポートツール。"
@@ -338,7 +343,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         atol=args.atol,
     )
     logger.info("エクスポートが正常に完了しました。")
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

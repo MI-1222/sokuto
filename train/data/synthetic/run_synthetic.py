@@ -11,6 +11,9 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from common.exit_codes import (
+    EXIT_SUCCESS,
+)
 from data.synthetic.client import BaseLLMClient, HttpLLMClient, MockLLMClient
 from data.synthetic.config import SyntheticPipelineConfig
 from data.synthetic.pipeline import SyntheticPipeline
@@ -82,7 +85,7 @@ async def main_async(argv: Sequence[str] | None = None) -> int:
         argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
 
     Returns:
-        int: 終了コード (0: 成功, 1: 異常終了)。
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は失敗、2 は引数や前提の誤り。
     """
     args = parse_args(argv)
     logging.basicConfig(
@@ -137,18 +140,20 @@ async def main_async(argv: Sequence[str] | None = None) -> int:
         stats.score_count,
         stats.noul_count,
     )
-    return 0
+    return EXIT_SUCCESS
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI エントリーポイント関数。
 
     Args:
         argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
-    exit_code = asyncio.run(main_async(argv))
-    sys.exit(exit_code)
+    return asyncio.run(main_async(argv))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -562,26 +562,50 @@ def test_main_passes_arguments_and_prints_paths(
 
     monkeypatch.setattr(contract_fixtures, "create_contract_fixtures", fake_create)
 
-    contract_fixtures.main(
-        ["--gate-dir", str(tmp_path / "g"), "--output-dir", str(tmp_path / "o")]
+    assert (
+        contract_fixtures.main(
+            ["--gate-dir", str(tmp_path / "g"), "--output-dir", str(tmp_path / "o")]
+        )
+        == 0
     )
 
     assert calls == [(tmp_path / "g", tmp_path / "o")]
     assert str(tmp_path / "o" / "fp32" / FIXTURE_FILE_NAME) in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("error", [FileNotFoundError, FileExistsError, ValueError])
+@pytest.mark.parametrize("error", [FileNotFoundError, FileExistsError])
 def test_main_exits_with_reason_on_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: type[Exception]
 ) -> None:
-    """作成に失敗した場合は、理由を示して異常終了する。"""
+    """入力が足りず作成できない場合は、理由を示して終了コード 2 で終わる。"""
 
     def fail(gate: Path, output: Path) -> list[Path]:
         raise error("理由の本文")
 
     monkeypatch.setattr(contract_fixtures, "create_contract_fixtures", fail)
 
-    with pytest.raises(SystemExit, match="理由の本文"):
+    with pytest.raises(SystemExit, match="理由の本文") as raised:
         contract_fixtures.main(
             ["--gate-dir", str(tmp_path), "--output-dir", str(tmp_path / "o")]
         )
+    assert raised.value.code == 2
+
+
+def test_main_returns_failure_when_generated_model_fails_check(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """作ったモデルが検査に不合格 (`ValueError`) の場合は、理由を示して終了コード 1 を返す。"""
+
+    def fail(gate: Path, output: Path) -> list[Path]:
+        raise ValueError("型で出力が変わりません")
+
+    monkeypatch.setattr(contract_fixtures, "create_contract_fixtures", fail)
+
+    code = contract_fixtures.main(
+        ["--gate-dir", str(tmp_path), "--output-dir", str(tmp_path / "o")]
+    )
+
+    assert code == 1
+    assert "型で出力が変わりません" in capsys.readouterr().err

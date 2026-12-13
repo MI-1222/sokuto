@@ -31,6 +31,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
 from contract import (
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
@@ -60,12 +61,6 @@ DEFAULT_TOLERANCE: float = 1.0e-4
 
 IGNORED_METRIC_PREFIXES: tuple[str, ...] = ("position_bias",)
 """学習時の検証値との比較から除く指標の接頭辞。選択肢の並べ替えを伴う評価で、ロジットから集計できない。"""
-
-PASSED_EXIT_CODE: int = 0
-"""全ての段階が成功した場合の終了コード。"""
-
-MISMATCH_EXIT_CODE: int = 2
-"""学習時の検証値を再現できなかった場合の終了コード。"""
 
 TORCH_STAGE_NAME: str = "torch"
 """PyTorch で読み直したモデルの段階の名前。"""
@@ -702,7 +697,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         argv (Sequence[str] | None): 引数。None なら `sys.argv[1:]`。
 
     Returns:
-        int: 終了コード。学習ループの検証値を再現できた場合は 0、できなかった場合は 2。
+        int: 終了コード (`common.exit_codes`)。学習ループの検証値を再現できた場合は 0、できなかった場合は 1。
     """
     parser = argparse.ArgumentParser(
         description="学習ループの検証値を、書き出したモデル (FP32 と INT8 の ONNX) で再現して比べる。"
@@ -755,7 +750,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.fp32_dir is None and args.int8_dir is None:
         parser.error("--fp32-dir か --int8-dir の少なくとも 1 つを指定してください。")
     if args.output_dir.exists():
-        raise FileExistsError(f"出力先が既に存在します: {args.output_dir}。")
+        exit_usage_error(f"出力先が既に存在します: {args.output_dir}。")
 
     checkpoint: Path = args.checkpoint
     config_path: Path = args.config or next(
@@ -771,9 +766,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     metrics_path = checkpoint / "metrics.json"
     if not metrics_path.is_file():
-        raise FileNotFoundError(
-            f"チェックポイントの検証値が見つかりません: {metrics_path}。"
-        )
+        exit_usage_error(f"チェックポイントの検証値が見つかりません: {metrics_path}。")
+    if not config_path.is_file():
+        exit_usage_error(f"学習の設定が見つかりません: {config_path}。")
     recorded = json.loads(metrics_path.read_text(encoding="utf-8"))
     config = load_parity_config(config_path, args.output_dir)
 
@@ -808,7 +803,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         json.dumps(report.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
     )
     print(format_report(report))
-    return PASSED_EXIT_CODE if report.reproduced else MISMATCH_EXIT_CODE
+    return EXIT_SUCCESS if report.reproduced else EXIT_FAILURE
 
 
 if __name__ == "__main__":

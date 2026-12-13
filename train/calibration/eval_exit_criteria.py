@@ -6,6 +6,7 @@ SFT / RLCD で訓練された最新の JevDecisionModel を読み込み、
 
 import argparse
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
@@ -15,6 +16,7 @@ from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
 from calibration.config import CalibrationRunConfig
 from calibration.optimizer import TemperatureOptimizer
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
 from models.backbone import prepare_backbone_and_tokenizer
 from models.decision_head import JevDecisionModel
 from training.config import SFTConfig
@@ -48,17 +50,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """一括評価メイン関数。
 
     Args:
         argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     args = parse_args(argv)
     checkpoint_dir = Path(args.checkpoint_dir).resolve()
     print(f"=== 学習済みモデルの Exit Criteria 一括評価開始: {checkpoint_dir} ===")
 
-    config = SFTConfig.from_json(checkpoint_dir / "config.json")
+    config_path = checkpoint_dir / "config.json"
+    if not config_path.is_file():
+        exit_usage_error(f"学習の設定が見つかりません: {config_path}。")
+    config = SFTConfig.from_json(config_path)
     config.evaluate_position_bias = True
     config.batch_size = args.batch_size
 
@@ -191,7 +199,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         status = "✅ PASS" if passed else "❌ FAIL"
         print(f"- {name}: {val_str} [{status}]")
     print("============================================================\n")
+    return EXIT_SUCCESS if all(passed for _, _, passed in checks) else EXIT_FAILURE
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -31,6 +31,11 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field
 from sokuto.schema.client import SokutoClient
 
+from common.exit_codes import (
+    EXIT_FAILURE,
+    EXIT_SUCCESS,
+    exit_usage_error,
+)
 from eval.system.bench_counterfactual import CounterfactualEvaluator, SokutoDagExecutor
 from eval.system.bench_multiclass import MulticlassEvaluator
 
@@ -988,11 +993,14 @@ def generate_reports(
     return md_path, json_path
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """Exit Criteria 判定メインルーチン。
 
     Args:
         argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     args = parse_args(argv)
     print("============================================================")
@@ -1023,7 +1031,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         try:
             dag_executor = build_dag_executor(args.simulated, args.server_url)
         except ValueError as e:
-            sys.exit(f"❌ {e}")
+            exit_usage_error(str(e))
         try:
             rep_dag = evaluate_dag_control(
                 banking77_path=b77_path,
@@ -1080,8 +1088,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     print(f"   - JSON:     {json_path}\n")
 
     if not all_passed:
-        sys.exit(1)
+        return EXIT_FAILURE
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

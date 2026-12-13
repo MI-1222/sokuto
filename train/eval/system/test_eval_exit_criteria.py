@@ -242,6 +242,7 @@ def test_main_exits_when_real_measurement_has_no_server_url(
     )
     with pytest.raises(SystemExit) as exc_info:
         eval_exit_criteria.main()
+    assert exc_info.value.code == 2
     assert "--server-url" in str(exc_info.value)
 
 
@@ -349,7 +350,7 @@ def test_main_passes_executor_and_closes_client(
         with pytest.raises(RuntimeError):
             eval_exit_criteria.main()
     else:
-        eval_exit_criteria.main()
+        assert eval_exit_criteria.main() == 0
     assert received["server_url"] == "http://localhost:8080"
     assert received["dag_executor"] is executor
     assert executor.client.closed is True
@@ -380,3 +381,35 @@ def test_default_contrast_dir_points_to_bundled_sets() -> None:
         "ecommerce_return.json",
         "security_triage.json",
     ]
+
+
+@pytest.mark.parametrize(("passed", "expected"), [(True, 0), (False, 1)])
+def test_main_returns_verdict_as_exit_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, passed: bool, expected: int
+) -> None:
+    """判定したサブシステムがすべて合格なら 0、不合格があれば 1 を返す。"""
+    from eval.system import eval_exit_criteria
+
+    class FakeClient:
+        def close(self) -> None:
+            return None
+
+    class FakeExecutor:
+        client = FakeClient()
+
+    monkeypatch.setattr(
+        eval_exit_criteria, "build_dag_executor", lambda *_args: FakeExecutor()
+    )
+    monkeypatch.setattr(
+        eval_exit_criteria,
+        "evaluate_dag_control",
+        lambda **_kwargs: SubsystemEvaluationReport(
+            subsystem="dag", passed=passed, criteria=[_criterion(passed)]
+        ),
+    )
+
+    code = eval_exit_criteria.main(
+        ["--subsystem", "dag", "--skip-rust", "--output-dir", str(tmp_path)]
+    )
+
+    assert code == expected

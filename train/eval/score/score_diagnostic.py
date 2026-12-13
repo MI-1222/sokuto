@@ -21,11 +21,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from common.exit_codes import EXIT_SUCCESS, exit_usage_error
 from data.converters.jglue import JGLUE_REPOSITORY, JGLUE_REVISION
 from data.converters.jglue_jsts import (
     JSTS_CRITERIA,
@@ -207,18 +209,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """評価を実行し、指標を表示する。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """評価を実行し、指標を表示する。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
     args = parse_args(argv)
     if args.output_dir is not None and args.output_dir.exists():
-        raise SystemExit(f"保存先が既に存在します: {args.output_dir}。")
+        exit_usage_error(f"保存先が既に存在します: {args.output_dir}。")
     rows = load_jsts_dev_rows(args.samples)
     query = http_query_fn(args.base_url, args.timeout)
     items, records, metrics = run_jsts_diagnostic(query, rows)
     print(format_jsts_summary(metrics))
     if args.output_dir is not None:
         save_outputs(args.output_dir, items, records, asdict(metrics))
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

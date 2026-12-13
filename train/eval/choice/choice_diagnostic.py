@@ -62,12 +62,14 @@ import json
 import math
 import random
 import string
+import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from common.exit_codes import EXIT_SUCCESS, exit_usage_error
 from common.verdict import format_verdict
 from data.identifier import RUST_WHITESPACE, resolve_choice_description
 from eval.choice.choice_keysets import (
@@ -1057,11 +1059,15 @@ def _summarize_for_report(
     }
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """評価を実行し、条件ごとの集計を表示する。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """評価を実行し、条件ごとの集計を表示する。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
     args = parse_args(argv)
     if args.output_dir is not None and args.output_dir.exists():
-        raise SystemExit(f"保存先が既に存在します: {args.output_dir}。")
+        exit_usage_error(f"保存先が既に存在します: {args.output_dir}。")
     samples, descriptions = load_samples(
         args.samples, include_catch_all=args.include_catch_all
     )
@@ -1083,7 +1089,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(format_permutation_summary(permutation_summary))
         if args.output_dir is not None:
             save_outputs(args.output_dir, items, records, asdict(permutation_summary))
-        return
+        return EXIT_SUCCESS
     items = build_diagnostic_items(
         samples,
         descriptions,
@@ -1107,7 +1113,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         print("\n\n".join(sections))
     if args.output_dir is not None:
         save_outputs(args.output_dir, items, records, summary_payload)
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

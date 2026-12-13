@@ -432,14 +432,18 @@ def test_main_writes_items_records_and_summary(
     )
     monkeypatch.setattr(ood_near, "http_query_fn", lambda *_: fake_query)
     output_dir = tmp_path / "out"
-    ood_near.main(
+    assert ood_near.main(
         [
-            "--samples", str(samples_path),
-            "--seeds", "0",
-            "--num-known", "12",
-            "--output-dir", str(output_dir),
+            "--samples",
+            str(samples_path),
+            "--seeds",
+            "0",
+            "--num-known",
+            "12",
+            "--output-dir",
+            str(output_dir),
         ]
-    )  # fmt: skip
+    ) == 0  # fmt: skip
     items = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
     records = (output_dir / "records.jsonl").read_text(encoding="utf-8").splitlines()
     # `split` は 1 発話に 1 件、`drop_gold` は ID と OOD の 2 件。
@@ -502,15 +506,19 @@ def test_main_includes_catch_all_intent_only_when_requested(
     )
     monkeypatch.setattr(ood_near, "http_query_fn", lambda *_: fake_query)
     output_dir = tmp_path / "out"
-    ood_near.main(
+    assert ood_near.main(
         [
-            "--samples", str(samples_path),
-            "--seeds", "0",
-            "--num-known", "12",
-            "--output-dir", str(output_dir),
+            "--samples",
+            str(samples_path),
+            "--seeds",
+            "0",
+            "--num-known",
+            "12",
+            "--output-dir",
+            str(output_dir),
             *options,
         ]
-    )  # fmt: skip
+    ) == 0  # fmt: skip
     lines = (output_dir / "items.jsonl").read_text(encoding="utf-8").splitlines()
     items = [json.loads(line) for line in lines]
     assert (
@@ -518,3 +526,21 @@ def test_main_includes_catch_all_intent_only_when_requested(
         is expected
     )
     assert len(items) == (len(SAMPLES) + int(expected)) * 3
+
+
+def test_main_exits_with_usage_error_when_output_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """保存先が既にある場合は、推論せずに終了コード 2 で止まる。"""
+
+    def refuse(*_args: object) -> object:
+        raise AssertionError("推論を始めてはいけません。")
+
+    monkeypatch.setattr(ood_near, "http_query_fn", refuse)
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+
+    with pytest.raises(SystemExit, match="保存先が既に存在します") as raised:
+        ood_near.main(["--output-dir", str(output_dir)])
+
+    assert raised.value.code == 2

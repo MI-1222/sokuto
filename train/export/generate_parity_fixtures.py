@@ -958,8 +958,12 @@ def generate_all_fixtures(
     }
 
 
-def main() -> None:
-    """メイン実行関数。"""
+def main(argv: Sequence[str] | None = None) -> None:
+    """メイン実行関数。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+    """
     parser = argparse.ArgumentParser(
         description="E2E パリティのフィクスチャを生成する。"
     )
@@ -975,7 +979,7 @@ def main() -> None:
         default=DEFAULT_OUTPUT_PATH,
         help="フィクスチャの出力先。",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     print("[INFO] ゴールデンフィクスチャの生成を開始します...")
     fixtures = generate_all_fixtures(args.model_dir.resolve())

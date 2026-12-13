@@ -6,6 +6,7 @@ SFT / RLCD で訓練された最新の JevDecisionModel を読み込み、
 
 import argparse
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
@@ -20,8 +21,11 @@ from training.config import SFTConfig
 from training.trainer import SFTTrainer
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """コマンドライン引数を解析する。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
 
     Returns:
         argparse.Namespace: 解析済み引数。
@@ -41,12 +45,16 @@ def parse_args() -> argparse.Namespace:
         default=64,
         help="評価時バッチサイズ。",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> None:
-    """一括評価メイン関数。"""
-    args = parse_args()
+def main(argv: Sequence[str] | None = None) -> None:
+    """一括評価メイン関数。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+    """
+    args = parse_args(argv)
     checkpoint_dir = Path(args.checkpoint_dir).resolve()
     print(f"=== 学習済みモデルの Exit Criteria 一括評価開始: {checkpoint_dir} ===")
 

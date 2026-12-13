@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -126,8 +127,11 @@ class TenFieldBenchModel(BaseModel):
     f10_score: Annotated[int, Field(ge=1, le=4, description="評点3。")]
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """コマンドライン引数を解析する。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
 
     Returns:
         argparse.Namespace: 解析済み引数。
@@ -199,7 +203,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="実モデル推論評価時のモデルチェックポイントまたは ONNX ファイルパス。",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def build_dag_executor(
@@ -976,9 +980,13 @@ def generate_reports(
     return md_path, json_path
 
 
-def main() -> None:
-    """Exit Criteria 判定メインルーチン。"""
-    args = parse_args()
+def main(argv: Sequence[str] | None = None) -> None:
+    """Exit Criteria 判定メインルーチン。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+    """
+    args = parse_args(argv)
     print("============================================================")
     print("🚀 Exit Criteria 総合評価スイート開始")
     print("============================================================\n")

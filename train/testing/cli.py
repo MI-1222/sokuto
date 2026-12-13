@@ -3,10 +3,11 @@
 ログの設定は `main` の中で行い、読み込んだだけでは変えない。
 """
 
+import argparse
 import importlib
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import pytest
 
@@ -95,3 +96,38 @@ def assert_main_configures_logging_and_reads_argv(
         assert calls[0]["level"] == logging.INFO
         assert calls[0]["format"] == expected_format
         assert calls[0].get("datefmt") == expected_date_format
+
+
+class _StopParsing(Exception):
+    """引数の解析の時点で、コマンドの本体に進まずに止めるための例外。"""
+
+
+def assert_main_reads_argv(module: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`main` が、渡した引数の列をそのまま解析に渡し、省略すると None を渡すことを確かめる。
+
+    `argparse.ArgumentParser.parse_args` を差し替え、受け取った引数を記録してから止める。
+    コマンドの本体には進まない。None を受け取った `argparse` は `sys.argv[1:]` を読む。
+
+    Args:
+        module (str): `main(argv)` を持つモジュールの名前。
+        monkeypatch (pytest.MonkeyPatch): `parse_args` の差し替えに使う。
+    """
+    cli = importlib.import_module(module)
+    received: list[object] = []
+
+    def record(
+        self: argparse.ArgumentParser,
+        args: Sequence[str] | None = None,
+        namespace: object = None,
+    ) -> argparse.Namespace:
+        received.append(None if args is None else list(args))
+        raise _StopParsing
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", record)
+
+    with pytest.raises(_StopParsing):
+        cli.main(["--marker-for-test"])
+    with pytest.raises(_StopParsing):
+        cli.main()
+
+    assert received == [["--marker-for-test"], None]

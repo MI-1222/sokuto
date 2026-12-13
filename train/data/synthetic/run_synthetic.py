@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import logging
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from data.synthetic.client import BaseLLMClient, HttpLLMClient, MockLLMClient
@@ -15,8 +16,11 @@ from data.synthetic.config import SyntheticPipelineConfig
 from data.synthetic.pipeline import SyntheticPipeline
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """コマンドライン引数を解析する。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
 
     Returns:
         argparse.Namespace: パースされた引数。
@@ -65,19 +69,22 @@ def parse_args() -> argparse.Namespace:
         default="gpt-4o",
         help="クロスバリデーション用モデル名 (デフォルト: gpt-4o)。",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 logger = logging.getLogger(__name__)
 
 
-async def main_async() -> int:
+async def main_async(argv: Sequence[str] | None = None) -> int:
     """非同期メイン実行ルーチン。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
 
     Returns:
         int: 終了コード (0: 成功, 1: 異常終了)。
     """
-    args = parse_args()
+    args = parse_args(argv)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -133,9 +140,13 @@ async def main_async() -> int:
     return 0
 
 
-def main() -> None:
-    """CLI エントリーポイント関数。"""
-    exit_code = asyncio.run(main_async())
+def main(argv: Sequence[str] | None = None) -> None:
+    """CLI エントリーポイント関数。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+    """
+    exit_code = asyncio.run(main_async(argv))
     sys.exit(exit_code)
 
 

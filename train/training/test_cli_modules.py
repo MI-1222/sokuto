@@ -44,10 +44,11 @@ def test_cli_main_configures_logging_and_reads_argv(
 
 
 def test_main_entry_delegates_to_run_sft_main(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`train/main.py` の `main` は、`run_sft.main` をそのまま呼ぶ。"""
+    """`train/main.py` の `main` は、受け取った引数の列で `run_sft.main` を呼ぶ。"""
     calls: list[tuple[object, ...]] = []
     monkeypatch.setattr(run_sft, "main", lambda *args: calls.append(args))
 
+    main_entry.main(["--epochs", "1"])
     main_entry.main()
 
-    assert calls == [()]
+    assert calls == [(["--epochs", "1"],), (None,)]

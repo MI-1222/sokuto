@@ -8,6 +8,7 @@ PyTorch Eager 実行との数値パリティ (Atol <= 1e-4) を検証する。
 
 import argparse
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -267,8 +268,12 @@ def export_dual_models(
     return state_onnx_path, query_onnx_path
 
 
-def main() -> None:
-    """コマンドラインから Dual-Sequence モデルのエクスポートを実行する。"""
+def main(argv: Sequence[str] | None = None) -> None:
+    """コマンドラインから Dual-Sequence モデルのエクスポートを実行する。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+    """
     parser = argparse.ArgumentParser(
         description="Dual-Sequence (StateEncoder / QueryEvaluator) ONNX エクスポートツール。"
     )
@@ -307,7 +312,7 @@ def main() -> None:
         help="パリティ許容最大絶対誤差。",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.INFO,
         format="[%(asctime)s] [%(levelname)s] %(name)s: %(message)s",

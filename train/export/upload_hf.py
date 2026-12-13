@@ -2,6 +2,7 @@
 
 import argparse
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 from huggingface_hub import HfApi, create_repo
@@ -193,8 +194,12 @@ def upload_tier(tier: str, tag: str | None = None, tag_only: bool = False) -> No
     print(f"[✓] アップロード完了: https://huggingface.co/{repo_id}")
 
 
-def main() -> None:
-    """CLI エントリーポイント."""
+def main(argv: Sequence[str] | None = None) -> None:
+    """CLI エントリーポイント.
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+    """
     parser = argparse.ArgumentParser(
         description="Upload sokuto models to Hugging Face Hub"
     )
@@ -207,7 +212,7 @@ def main() -> None:
         action="store_true",
         help="成果物アップロードを行わず、リリースタグのみを作成する",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     tiers = ["tier1", "tier2"] if args.tier == "all" else [args.tier]
     for t in tiers:

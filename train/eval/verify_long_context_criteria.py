@@ -19,6 +19,7 @@ import logging
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -1000,8 +1001,11 @@ def generate_long_context_report(
     return md_path, json_path
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """コマンドライン引数を解析する。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
 
     Returns:
         argparse.Namespace: 解析済み引数。
@@ -1039,7 +1043,7 @@ def parse_args() -> argparse.Namespace:
         default=False,
         help="Rust 側キャッシュ結合テストの実行をスキップする。",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def run_all_long_context_criteria(
@@ -1132,9 +1136,13 @@ def run_all_long_context_criteria(
     return all_passed, report
 
 
-def main() -> None:
-    """Exit Criteria 自動検証メインルーチン。"""
-    args = parse_args()
+def main(argv: Sequence[str] | None = None) -> None:
+    """Exit Criteria 自動検証メインルーチン。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+    """
+    args = parse_args(argv)
     print("============================================================")
     print("定量的 Exit Criteria 自動検証スイート開始")
     print("============================================================\n")

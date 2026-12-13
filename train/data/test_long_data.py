@@ -1,9 +1,9 @@
-"""長文実務データセットおよび意思決定特化型合成データパイプラインの統合テストモジュール。
+"""長文の実務データセットと、意思決定の合成データのパイプラインのテスト。
 
-8.3.1 JBE-QA, LegalRikai, ComplianceJA 実務ドキュメントコンバータ
-8.3.2 日本語 NIAH (Needle In A Haystack) 長文ベンチマーク
-8.3.3 長文意思決定合成パイプライン (DAG 抽出、Multi-hop 合成、Contrast Sets、OOD 混入)
-および UnifiedDatasetBuilder への統合を網羅的に検証する。
+実務文書の変換器 (JBE-QA、LegalRikai、ComplianceJA)、日本語の NIAH (Needle In A Haystack) の長文ベンチマーク、
+長文の意思決定の合成パイプライン (DAG の抽出、Multi-hop の合成、Contrast Sets、OOD の混入) と、
+`UnifiedDatasetBuilder` への統合を確かめる。
+条項の枝番の抽出、文字の範囲からトークンの範囲への射影など、境界の扱いも確かめる。
 """
 
 from data.benchmarks.niah_long import (
@@ -36,7 +36,7 @@ from data.synthetic.long_context.pipeline import (
 
 
 class TestLongContextConverters:
-    """8.3.1 実務ドキュメントコンバータ群のテストスイート。"""
+    """実務文書の変換器のテスト。"""
 
     def test_jbe_qa_converter(self) -> None:
         """JBE-QA コンバータが Noul および Choice サンプルを正しく生成し、メタデータを保持することを検証する。"""
@@ -105,7 +105,7 @@ class TestLongContextConverters:
 
 
 class TestNIAHBenchmark:
-    """8.3.2 日本語 NIAH (Needle In A Haystack) ベンチマークのテストスイート。"""
+    """日本語の NIAH (Needle In A Haystack) のベンチマークのテスト。"""
 
     def test_find_safe_insertion_point(self) -> None:
         """安全な挿入位置探索が句点または改行の直後を選択することを検証する。"""
@@ -167,7 +167,7 @@ class TestNIAHBenchmark:
 
 
 class TestLongContextSyntheticPipeline:
-    """8.3.3 長文意思決定合成データパイプラインのテストスイート。"""
+    """長文の意思決定の合成データのパイプラインのテスト。"""
 
     def test_dag_extractor(self) -> None:
         """ClauseDAGExtractor が条項ノードおよび依存関係エッジを正しく抽出することを検証する。"""
@@ -290,7 +290,7 @@ class TestUnifiedDatasetBuilderIntegration:
 
 
 class TestActionableImprovements:
-    """実運用・境界保護のための 4 つの改善項目の検証テストスイート。"""
+    """条項の枝番の抽出、文字の範囲からトークンの範囲への射影、Contrast Sets の対象が無い場合、NIAH の長さと範囲のテスト。"""
 
     def test_branch_clause_numbers(self) -> None:
         """第○条の○ (枝番条項) が正しく抽出・パースされることを検証する。"""

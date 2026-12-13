@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
@@ -32,9 +31,8 @@ from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SEC,
     EvalItem,
-    collect_outputs,
-    write_jsonl,
 )
+from eval.diagnostic_common import collect_with_progress, save_outputs
 from eval.metrics import ScoreMetrics, compute_score_metrics
 from eval.query import QueryFn, http_query_fn
 
@@ -164,12 +162,7 @@ def run_jsts_diagnostic(
         tuple: 評価項目、記録、Score の指標。
     """
     items = build_jsts_items(rows)
-    total = len(items)
-    records: list[dict[str, Any]] = []
-    for record in collect_outputs(query, items, batch_size=1):
-        records.append(record)
-        if len(records) % 500 == 0:
-            print(f"{len(records)}/{total}", file=sys.stderr, flush=True)
+    records = collect_with_progress(query, items)
     return items, records, summarize_jsts(records)
 
 
@@ -218,25 +211,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     items, records, metrics = run_jsts_diagnostic(query, rows)
     print(format_jsts_summary(metrics))
     if args.output_dir is not None:
-        args.output_dir.mkdir(parents=True)
-        write_jsonl(
-            args.output_dir / "items.jsonl",
-            (
-                {
-                    "id": item.item_id,
-                    "state": item.state,
-                    "question": item.question,
-                    "label": item.label,
-                    "meta": item.meta,
-                }
-                for item in items
-            ),
-        )
-        write_jsonl(args.output_dir / "records.jsonl", records)
-        (args.output_dir / "summary.json").write_text(
-            json.dumps(asdict(metrics), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        save_outputs(args.output_dir, items, records, asdict(metrics))
 
 
 if __name__ == "__main__":

@@ -176,7 +176,16 @@ def test_main_saves_three_output_files(
         "records.jsonl",
         "summary.json",
     ]
-    first_item = json.loads(
-        (output_dir / "items.jsonl").read_text("utf-8").splitlines()[0]
-    )
-    assert first_item["id"] == "jsts-dev-p0"
+    items = [
+        json.loads(line)
+        for line in (output_dir / "items.jsonl").read_text("utf-8").splitlines()
+    ]
+    records = [
+        json.loads(line)
+        for line in (output_dir / "records.jsonl").read_text("utf-8").splitlines()
+    ]
+    assert items[0]["id"] == "jsts-dev-p0"
+    assert len(items) == len(ROWS)
+    assert [record["id"] for record in records] == [item["id"] for item in items]
+    summary = json.loads((output_dir / "summary.json").read_text("utf-8"))
+    assert summary["count"] == len(ROWS)

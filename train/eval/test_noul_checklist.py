@@ -498,8 +498,9 @@ def test_main_runs_with_custom_checklist(
     output_dir = tmp_path / "out"
     noul_checklist.main(["--checklist", str(custom), "--output-dir", str(output_dir)])
     assert "capability=negation" in capsys.readouterr().out
-    for name in ("items.jsonl", "records.jsonl", "summary.json"):
-        assert (output_dir / name).exists(), name
+    for name in ("items.jsonl", "records.jsonl"):
+        lines = (output_dir / name).read_text(encoding="utf-8").splitlines()
+        assert [json.loads(line)["id"] for line in lines] == ["noul-checklist-c1"], name
     summary = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
     assert summary["all"]["accuracy"] == 0.0
     assert summary["all"]["wrong_ids"] == ["c1"]

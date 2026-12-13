@@ -536,8 +536,33 @@ def test_main_saves_three_output_files(
         "records.jsonl",
         "summary.json",
     ]
+    items = (output_dir / "items.jsonl").read_text("utf-8").splitlines()
+    records = (output_dir / "records.jsonl").read_text("utf-8").splitlines()
+    assert items
+    assert len(records) == len(items)
+    assert [json.loads(line)["id"] for line in records] == [
+        json.loads(line)["id"] for line in items
+    ]
     summary = json.loads((output_dir / "summary.json").read_text("utf-8"))
     assert set(summary) == {"M=3", "M=3/short"}
+    assert summary["M=3"]["count"] == len(items)
+
+
+@pytest.mark.parametrize("run", [run_business_diagnostic, run_reversal_diagnostic])
+def test_run_diagnostic_reports_progress_every_progress_interval(
+    monkeypatch: pytest.MonkeyPatch, run: Callable[..., Any]
+) -> None:
+    """推論の進捗は、PROGRESS_INTERVAL (200 件) ごとに表示する。"""
+    intervals: list[int] = []
+
+    def fake_collect(query: Any, items: Any, interval: int) -> list[dict[str, Any]]:
+        intervals.append(interval)
+        return []
+
+    monkeypatch.setattr(score_business, "collect_with_progress", fake_collect)
+    run(make_oracle_server(), [])
+
+    assert intervals == [200]
 
 
 def make_pair_records(

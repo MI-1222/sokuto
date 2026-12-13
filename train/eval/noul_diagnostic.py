@@ -52,12 +52,12 @@ from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SEC,
     EvalItem,
-    write_jsonl,
 )
 from eval.diagnostic_common import (
     check_noul_success_record,
     collect_with_progress,
     require_text,
+    save_outputs,
 )
 from eval.query import QueryFn, http_query_fn
 
@@ -965,28 +965,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         print(format_question_pair_summary(summary))
     if args.output_dir is not None:
-        args.output_dir.mkdir(parents=True)
-        write_jsonl(
-            args.output_dir / "items.jsonl",
-            (
-                {
-                    "id": item.item_id,
-                    "state": item.state,
-                    "question": item.question,
-                    "label": item.label,
-                    "meta": item.meta,
-                }
-                for item in items
-            ),
-        )
-        write_jsonl(args.output_dir / "records.jsonl", records)
-        (args.output_dir / "summary.json").write_text(
-            json.dumps(
-                {name: asdict(result) for name, result in summary.items()},
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
+        save_outputs(
+            args.output_dir,
+            items,
+            records,
+            {name: asdict(result) for name, result in summary.items()},
         )
 
 

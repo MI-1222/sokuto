@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -59,9 +58,8 @@ from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SEC,
     EvalItem,
-    collect_outputs,
-    write_jsonl,
 )
+from eval.diagnostic_common import collect_with_progress, save_outputs
 from eval.metrics import ScoreMetrics, compute_score_metrics
 from eval.query import QueryFn, http_query_fn
 
@@ -488,11 +486,7 @@ def run_business_diagnostic(
     Returns:
         tuple: 記録と、集計名から指標への対応。
     """
-    records: list[dict[str, Any]] = []
-    for record in collect_outputs(query, list(items), batch_size=1):
-        records.append(record)
-        if len(records) % PROGRESS_INTERVAL == 0:
-            print(f"{len(records)}/{len(items)}", file=sys.stderr, flush=True)
+    records = collect_with_progress(query, items, PROGRESS_INTERVAL)
     return records, summarize_business(records)
 
 
@@ -761,11 +755,7 @@ def run_reversal_diagnostic(
         tuple: 評価項目 (元と逆順)、記録、集計。
     """
     reversal_items = build_reversal_items(items)
-    records: list[dict[str, Any]] = []
-    for record in collect_outputs(query, reversal_items, batch_size=1):
-        records.append(record)
-        if len(records) % PROGRESS_INTERVAL == 0:
-            print(f"{len(records)}/{len(reversal_items)}", file=sys.stderr, flush=True)
+    records = collect_with_progress(query, reversal_items, PROGRESS_INTERVAL)
     return reversal_items, records, summarize_reversal(records)
 
 
@@ -837,28 +827,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(format_business_summary(summary))
         saved = summary
     if args.output_dir is not None:
-        args.output_dir.mkdir(parents=True)
-        write_jsonl(
-            args.output_dir / "items.jsonl",
-            (
-                {
-                    "id": item.item_id,
-                    "state": item.state,
-                    "question": item.question,
-                    "label": item.label,
-                    "meta": item.meta,
-                }
-                for item in items
-            ),
-        )
-        write_jsonl(args.output_dir / "records.jsonl", records)
-        (args.output_dir / "summary.json").write_text(
-            json.dumps(
-                {name: asdict(metrics) for name, metrics in saved.items()},
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
+        save_outputs(
+            args.output_dir,
+            items,
+            records,
+            {name: asdict(metrics) for name, metrics in saved.items()},
         )
 
 

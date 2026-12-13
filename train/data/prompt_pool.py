@@ -95,6 +95,7 @@ TEMPLATES_BY_CATEGORY: dict[str, list[str]] = {
     "similarity": SIMILARITY_RATING_TEMPLATES,
     "commonsense_qa": COMMONSENSE_QA_TEMPLATES,
 }
+"""指示文のカテゴリと、その指示文のテンプレートの一覧。`score` と `rating` は同じ一覧を指す。"""
 
 
 def sample_instruction(
@@ -105,7 +106,7 @@ def sample_instruction(
     """指定カテゴリから指示文テンプレートをランダム抽出して書式化する。
 
     Args:
-        category (str): 指示文カテゴリ ('intent', 'topic', 'nli_choice', 'noul')。
+        category (str): 指示文のカテゴリ。`TEMPLATES_BY_CATEGORY` のキーのいずれかである。
         rng (random.Random | None): 乱数生成器。指定しない場合はデフォルトの random を使用する。
         **kwargs (str): テンプレート埋め込み用パラメータ (例: hypothesis='...')。
 

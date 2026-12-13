@@ -33,7 +33,7 @@ _TRAIN_DIR = Path(__file__).resolve().parent.parent
 if str(_TRAIN_DIR) not in sys.path:
     sys.path.insert(0, str(_TRAIN_DIR))
 
-from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
 from common.verdict import format_verdict
 from contract import (
     TENSOR_ATTENTION_MASK,
@@ -867,6 +867,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         level=logging.INFO,
         format="[%(asctime)s] [%(levelname)s] %(name)s: %(message)s",
     )
+
+    source_model = Path(args.model_dir) / "model.onnx"
+    if not source_model.is_file():
+        exit_usage_error(f"入力 ONNX モデルが見つかりません: {source_model}。")
+    checkpoint_file = Path(args.checkpoint) / CHECKPOINT_FILE_NAME
+    if not checkpoint_file.is_file():
+        exit_usage_error(
+            f"チェックポイントファイルが見つかりません: {checkpoint_file}。"
+        )
 
     try:
         result = create_quantized_bundle(

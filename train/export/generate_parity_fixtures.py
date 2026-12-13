@@ -36,7 +36,7 @@ import numpy as np
 import onnxruntime as ort
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
-from common.exit_codes import EXIT_SUCCESS
+from common.exit_codes import EXIT_SUCCESS, exit_usage_error
 from contract import (
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
@@ -984,6 +984,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="フィクスチャの出力先。",
     )
     args = parser.parse_args(argv)
+
+    for file_name in ("model.onnx", "tokenizer.json"):
+        required = args.model_dir / file_name
+        if not required.is_file():
+            exit_usage_error(f"モデルファイルが見つかりません: {required}。")
 
     print("[INFO] ゴールデンフィクスチャの生成を開始します...")
     fixtures = generate_all_fixtures(args.model_dir.resolve())

@@ -1068,6 +1068,44 @@ def test_main_run_exits_with_error_when_derived_fails(
     assert manifest["derived"].startswith("failed: ValueError")
 
 
+def test_main_derive_exits_with_code_2_when_directory_is_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`derive` が、一式の出力先が無い場合に、終了コード 2 で終了することを確かめる。"""
+    with pytest.raises(SystemExit) as error:
+        main(["derive", str(tmp_path / "missing")])
+
+    assert error.value.code == 2
+    assert "一式の出力先が見つかりません" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("missing", ["a", "b"])
+def test_main_compare_exits_with_code_2_when_directory_is_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], missing: str
+) -> None:
+    """`compare` が、片方の出力先が無い場合に、表を書かず終了コード 2 で終了することを確かめる。"""
+    directories = {name: tmp_path / name for name in ("a", "b")}
+    for name, directory in directories.items():
+        if name != missing:
+            directory.mkdir()
+    output = tmp_path / "drift.txt"
+
+    with pytest.raises(SystemExit) as error:
+        main(
+            [
+                "compare",
+                str(directories["a"]),
+                str(directories["b"]),
+                "--output",
+                str(output),
+            ]
+        )
+
+    assert error.value.code == 2
+    assert str(directories[missing]) in capsys.readouterr().err
+    assert not output.exists()
+
+
 def test_main_derive_reports_failure_without_traceback(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

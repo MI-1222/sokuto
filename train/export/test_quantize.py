@@ -1039,17 +1039,52 @@ def test_main_exits_with_code_1_when_audit_fails(
     assert not (tmp_path / "out" / "model.onnx").exists()
 
 
-def test_main_exits_with_code_1_when_checkpoint_is_missing(
+def test_main_exits_with_code_2_when_checkpoint_is_missing(
     lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """チェックポイントを読めない場合は、終了コード 1 で終了することを検証する。"""
+    """チェックポイントが無い場合は、成果物を作らずに、終了コード 2 で終了することを検証する。"""
     model, tokenizer = lightweight_model_and_tokenizer
     argv = _prepare_cli_args(model, tokenizer, tmp_path, model.state_dict())
     (tmp_path / "ckpt" / "model.pt").unlink()
 
-    exit_code = main(argv)
-    assert exit_code == 1
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv)
+
+    assert exit_info.value.code == 2
+    assert "チェックポイントファイルが見つかりません" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_main_exits_with_code_1_when_checkpoint_is_corrupted(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """チェックポイントはあるが壊れていて読めない場合は、終了コード 1 で終了することを検証する。"""
+    model, tokenizer = lightweight_model_and_tokenizer
+    argv = _prepare_cli_args(model, tokenizer, tmp_path, model.state_dict())
+    (tmp_path / "ckpt" / "model.pt").write_bytes(b"not a checkpoint")
+
+    assert main(argv) == 1
+
+
+def test_main_exits_with_code_2_when_source_model_is_missing(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """入力の ONNX モデルが無い場合は、成果物を作らずに、終了コード 2 で終了することを検証する。"""
+    model, tokenizer = lightweight_model_and_tokenizer
+    argv = _prepare_cli_args(model, tokenizer, tmp_path, model.state_dict())
+    (tmp_path / "src" / "model.onnx").unlink()
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv)
+
+    assert exit_info.value.code == 2
+    assert "入力 ONNX モデルが見つかりません" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
 
 
 def test_main_exits_with_code_1_when_only_parity_fails(
@@ -1072,8 +1107,10 @@ def test_main_exits_with_code_1_when_only_parity_fails(
         audit_violations=[],
     )
     monkeypatch.setattr("export.quantize.create_quantized_bundle", lambda **_: result)
+    (tmp_path / "model.onnx").write_bytes(b"")
+    (tmp_path / "model.pt").write_bytes(b"")
 
-    assert main(["--checkpoint", str(tmp_path)]) == 1
+    assert main(["--model-dir", str(tmp_path), "--checkpoint", str(tmp_path)]) == 1
 
 
 def test_create_quantized_bundle_rejects_model_when_parity_fails(

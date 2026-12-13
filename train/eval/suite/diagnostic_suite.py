@@ -882,6 +882,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(step.name)
         return EXIT_SUCCESS
     if args.command == "derive":
+        _require_directories(args.output_dir)
         try:
             written = write_derived(args.output_dir)
         except Exception as error:  # noqa: BLE001 - 失敗の種類によらず、内容を表示して終了コード 1 で終わるため。
@@ -896,6 +897,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "compare":
         if args.steps is not None:
             _check_drift_step_names(args.steps)
+        _require_directories(args.dir_a, args.dir_b)
         table = build_drift_report(args.dir_a, args.dir_b, args.steps)
         print(table)
         if args.output is not None:
@@ -1032,6 +1034,17 @@ def _run_suite(args: argparse.Namespace, argv: list[str]) -> int:
     if failed or derived_failed:
         return EXIT_FAILURE
     return EXIT_SUCCESS
+
+
+def _require_directories(*directories: Path) -> None:
+    """入力として指定した一式の出力先が、どれも存在することを確かめる。
+
+    Raises:
+        SystemExit: 存在しないディレクトリがある場合。終了コードは 2 である。
+    """
+    for directory in directories:
+        if not directory.is_dir():
+            exit_usage_error(f"一式の出力先が見つかりません: {directory}。")
 
 
 def _check_drift_step_names(names: Sequence[str]) -> None:

@@ -4,6 +4,7 @@
 変種生成・応答の解釈・集計式の整合性を検証する。
 """
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from eval.robustness.bench_adversarial import (
     decision_matches,
     format_markdown,
     insert_text,
+    main,
     observe,
 )
 
@@ -268,3 +270,17 @@ def test_evaluator_records_request_failure_as_error() -> None:
     report = SteeringEvaluator(failing).evaluate(suite)
     assert report["overall"]["n"] == 0
     assert "リクエストに失敗" in report["excluded_cases"]["ok"]
+
+
+def test_main_exits_with_code_2_when_set_file_is_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """評価セットが無い場合は、出力を作らずに、終了コード 2 で終了する。"""
+    output = tmp_path / "out" / "report.json"
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--set", str(tmp_path / "missing.json"), "--output", str(output)])
+
+    assert exit_info.value.code == 2
+    assert "評価セットが見つかりません" in capsys.readouterr().err
+    assert not output.parent.exists()

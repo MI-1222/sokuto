@@ -35,7 +35,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from common.exit_codes import EXIT_SUCCESS
+from common.exit_codes import EXIT_SUCCESS, exit_usage_error
 from eval.harness.metrics import NOUL_TRUE_THRESHOLD
 from eval.harness.query import QueryFn, http_query_fn
 
@@ -819,6 +819,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     args = parse_args(argv)
+    if not args.set.is_file():
+        exit_usage_error(f"評価セットが見つかりません: {args.set}。")
     suite = AdversarialSuite.load_json(args.set)
     evaluator = SteeringEvaluator(
         http_query_fn(args.base_url, args.timeout),

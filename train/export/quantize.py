@@ -33,6 +33,7 @@ _TRAIN_DIR = Path(__file__).resolve().parent.parent
 if str(_TRAIN_DIR) not in sys.path:
     sys.path.insert(0, str(_TRAIN_DIR))
 
+from common.verdict import format_verdict
 from contract import (
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
@@ -539,7 +540,7 @@ def verify_quantized_parity(
         mean_cos,
         max_err,
         mean_err,
-        "合格" if passed else "不合格",
+        format_verdict(passed),
     )
 
     return passed, agreement_rate, max_err, mean_err

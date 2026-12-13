@@ -54,6 +54,7 @@ from typing import Any
 import numpy as np
 from scipy import stats
 
+from common.verdict import format_verdict
 from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SEC,
@@ -773,7 +774,7 @@ def format_reversal_summary(summary: Mapping[str, ReversalSummary]) -> str:
                     f"{result.mean_mirror_error:.3f}",
                     f"{result.argmax_mirror_rate:.3f}",
                     spearman,
-                    "合格" if result.passed else "不合格",
+                    format_verdict(result.passed),
                 ]
             )
         )

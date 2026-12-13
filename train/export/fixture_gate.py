@@ -46,6 +46,7 @@ import httpx
 import onnx
 from google.protobuf.message import DecodeError
 
+from common.verdict import format_verdict
 from eval.batch_drift import BatchDriftReport, format_reports, run_drift_test
 from eval.batch_drift_cases import build_drift_items
 from eval.collect_model_outputs import DEFAULT_TIMEOUT_SEC
@@ -410,11 +411,6 @@ def verify_server(
     return ModelGateReport(model_dir, comparison, tuple(drift)), responses
 
 
-def _verdict(passed: bool) -> str:
-    """合否の表示を返す。"""
-    return "合格" if passed else "不合格"
-
-
 def format_report(reports: Sequence[ModelGateReport]) -> str:
     """モデルごとの照合結果を、表示と保存に使う文章に整形する。
 
@@ -431,7 +427,7 @@ def format_report(reports: Sequence[ModelGateReport]) -> str:
         comparison = report.comparison
         if comparison is not None:
             lines.append(
-                f"フィクスチャの照合: {_verdict(comparison.passed)} "
+                f"フィクスチャの照合: {format_verdict(comparison.passed)} "
                 f"(ケース {comparison.num_cases}、回答 {comparison.num_answers}、"
                 f"ロジットの最大差 {comparison.max_logit_diff:.3e} "
                 f"(上限 {comparison.max_logit_error:.1e})、"
@@ -442,10 +438,10 @@ def format_report(reports: Sequence[ModelGateReport]) -> str:
         if report.drift:
             lines.append("バッチ間のずれ:")
             lines.append(format_reports(report.drift))
-        lines.append(f"判定: {_verdict(report.passed)}")
+        lines.append(f"判定: {format_verdict(report.passed)}")
         lines.append("")
     passed = bool(reports) and all(report.passed for report in reports)
-    lines.append(f"総合判定: {_verdict(passed)}")
+    lines.append(f"総合判定: {format_verdict(passed)}")
     return "\n".join(lines)
 
 

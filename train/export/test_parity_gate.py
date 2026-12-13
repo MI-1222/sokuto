@@ -1122,6 +1122,7 @@ def test_format_quantization_report_lists_groups_and_failures() -> None:
     for name in ("choice", "noul", "score_m3", "score_m5"):
         assert name in text
     assert "不合格" in text
+    assert "結果: 不合格" in text.splitlines()
     choice_row = next(line for line in text.splitlines() if line.startswith("choice\t"))
     columns = choice_row.split("\t")
     assert columns[1] == "20"
@@ -1164,7 +1165,7 @@ def test_main_passes_and_writes_output(
         ]
     )
     shown = capsys.readouterr().out
-    assert "合格" in shown
+    assert "結果: 合格" in shown.splitlines()
     assert output.read_text(encoding="utf-8").strip() == shown.strip()
 
 

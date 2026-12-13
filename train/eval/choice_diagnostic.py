@@ -68,6 +68,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from common.verdict import format_verdict
 from data.identifier import RUST_WHITESPACE, resolve_choice_description
 from eval.choice_keysets import (
     DEFAULT_KEY_STYLE,
@@ -1007,7 +1008,7 @@ def run_permutation_diagnostic(
 
 def format_permutation_summary(summary: PermutationSummary) -> str:
     """順序入れ替えの集計結果を、項目ごとの行に整形する。"""
-    verdict = "合格" if summary.passed else "不合格"
+    verdict = format_verdict(summary.passed)
     return "\n".join(
         [
             f"質問数 {summary.count_questions} (集計から外した質問 {summary.failed_questions})",

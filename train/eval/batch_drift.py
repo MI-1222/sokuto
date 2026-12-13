@@ -38,6 +38,7 @@ from typing import Any
 
 import numpy as np
 
+from common.verdict import format_verdict
 from eval.batch_drift_cases import build_drift_items
 from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
@@ -320,7 +321,7 @@ def format_reports(reports: Sequence[BatchDriftReport]) -> str:
             f"{report.batch_size:>5} {report.count:>6} {report.mixed_groups:>6} "
             f"{agreement:>6} {report.max_probability_diff:.6f} {logit:>9} "
             f"{report.route_flips:>8} {report.ood_flips:>7} {ece:.6f} "
-            f"{'合格' if report.passed else '不合格'}"
+            f"{format_verdict(report.passed)}"
         )
         lines.extend(f"      - {failure}" for failure in report.failures)
     return "\n".join(lines)

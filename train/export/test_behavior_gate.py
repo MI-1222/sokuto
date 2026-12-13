@@ -765,6 +765,8 @@ def test_collect_type_switch_logits_sends_mixed_type_batch_per_state(
     for call in calls:
         assert call["question_type"].tolist() == [0, 1, 2]
         length = int(call["attention_mask"][0].sum())
+        # 切り上げを確かめるため、元の長さは 4 の倍数でない前提である。
+        assert length % 4 != 0
         assert call["input_ids"].shape == (3, -(-length // 4) * 4)
         assert np.all(call["input_ids"][:, length:] == 3)
         assert np.all(call["attention_mask"][:, length:] == 0)

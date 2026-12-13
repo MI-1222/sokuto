@@ -37,6 +37,7 @@ import numpy as np
 import onnxruntime as ort
 import torch
 
+from common.verdict import format_verdict
 from contract import (
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
@@ -987,12 +988,12 @@ def format_quantization_report(report: QuantizationGateReport) -> str:
                     _format_optional(group.mean_expectation_diff, 6),
                     str(group.route_flips),
                     str(group.ood_flips),
-                    "合格" if not group.failures else "不合格",
+                    format_verdict(not group.failures),
                 ]
             )
         )
     lines.append(f"比べられない記録: {report.unmatched} 件")
-    lines.append(f"結果: {'合格' if report.passed else '不合格'}")
+    lines.append(f"結果: {format_verdict(report.passed)}")
     lines.extend(f"- {failure}" for failure in report.failures)
     return "\n".join(lines)
 

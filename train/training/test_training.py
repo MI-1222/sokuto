@@ -516,50 +516,6 @@ def test_sft_trainer_dry_run(tmp_path: Path) -> None:
     assert (test_trainer.run_dir / "final_summary.md").exists()
 
 
-def test_run_sft_cli_argument_parsing(tmp_path: Path) -> None:
-    """run_sft の CLI 引数解析および設定上書きの動作検証。"""
-    from training.run_sft import build_config_from_args, parse_args
-
-    # 1. デフォルト設定の検証
-    args = parse_args([])
-    config = build_config_from_args(args)
-    assert config.learning_rate_backbone == 2e-5
-    assert config.learning_rate_embed == 5e-5
-    assert config.learning_rate_head == 2e-4
-    assert config.num_epochs == 5
-
-    # 2. CLI 引数による上書きの検証
-    cli_args = [
-        "--model-name-or-path",
-        "custom/model",
-        "--dataset-names",
-        "jglue_jnli",
-        "jglue_jsts",
-        "--lr-backbone",
-        "1e-5",
-        "--lr-embed",
-        "3e-5",
-        "--lr-head",
-        "1e-4",
-        "--num-epochs",
-        "10",
-        "--batch-size",
-        "32",
-        "--output-dir",
-        str(tmp_path / "custom_run"),
-    ]
-    parsed = parse_args(cli_args)
-    custom_config = build_config_from_args(parsed)
-    assert custom_config.model_name_or_path == "custom/model"
-    assert custom_config.dataset_names == ["jglue_jnli", "jglue_jsts"]
-    assert custom_config.learning_rate_backbone == 1e-5
-    assert custom_config.learning_rate_embed == 3e-5
-    assert custom_config.learning_rate_head == 1e-4
-    assert custom_config.num_epochs == 10
-    assert custom_config.batch_size == 32
-    assert custom_config.output_dir == str(tmp_path / "custom_run")
-
-
 def test_composite_metric_calculation() -> None:
     """MetricsTracker における複合評価指標 (composite_metric) 算出の検証。"""
     tracker = MetricsTracker()

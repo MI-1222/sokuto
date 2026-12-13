@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# マルチワーカー実行時の Hugging Face Tokenizers デッドロックを防止
+# マルチワーカー実行時の Hugging Face Tokenizers のデッドロックを防ぐ。
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
 from training.config import SFTConfig
@@ -23,6 +23,33 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 logger = logging.getLogger("run_sft")
+
+
+CLI_CONFIG_FIELDS: dict[str, str] = {
+    "model_name_or_path": "model_name_or_path",
+    "dataset_names": "dataset_names",
+    "max_samples_per_dataset": "max_samples_per_dataset",
+    "negative_ratio": "negative_ratio",
+    "lr_backbone": "learning_rate_backbone",
+    "lr_embed": "learning_rate_embed",
+    "lr_head": "learning_rate_head",
+    "weight_decay": "weight_decay",
+    "num_epochs": "num_epochs",
+    "batch_size": "batch_size",
+    "gradient_accumulation_steps": "gradient_accumulation_steps",
+    "mixed_precision": "mixed_precision",
+    "output_dir": "output_dir",
+    "seed": "seed",
+    "early_stopping_patience": "early_stopping_patience",
+    "eval_metric": "eval_metric",
+    "evaluate_position_bias": "evaluate_position_bias",
+    "max_sequence_length": "max_sequence_length",
+    "gradient_checkpointing": "gradient_checkpointing",
+}
+"""CLI の引数 (argparse の `dest`) と、その引数で上書きする `SFTConfig` のフィールドの対応。
+
+`--config` 以外の引数は、すべてこの表に載せる。
+"""
 
 
 def parse_args(args: list[str] | None = None) -> argparse.Namespace:
@@ -168,7 +195,7 @@ def build_config_from_args(parsed_args: argparse.Namespace) -> SFTConfig:
     """解析済み引数から SFTConfig を構築する。
 
     設定ファイルが指定されている場合はそれをロードし、
-    明示的に指定された CLI 引数で上書きする。
+    明示的に指定された CLI 引数で上書きする。対応は `CLI_CONFIG_FIELDS` に従う。
 
     Args:
         parsed_args (argparse.Namespace): 解析済み引数。
@@ -186,45 +213,11 @@ def build_config_from_args(parsed_args: argparse.Namespace) -> SFTConfig:
     else:
         config = SFTConfig()
 
-    # CLI 引数による明示的な上書き
-    if parsed_args.model_name_or_path is not None:
-        config.model_name_or_path = parsed_args.model_name_or_path
-    if parsed_args.dataset_names is not None:
-        config.dataset_names = parsed_args.dataset_names
-    if parsed_args.max_samples_per_dataset is not None:
-        config.max_samples_per_dataset = parsed_args.max_samples_per_dataset
-    if parsed_args.negative_ratio is not None:
-        config.negative_ratio = parsed_args.negative_ratio
-    if parsed_args.lr_backbone is not None:
-        config.learning_rate_backbone = parsed_args.lr_backbone
-    if parsed_args.lr_embed is not None:
-        config.learning_rate_embed = parsed_args.lr_embed
-    if parsed_args.lr_head is not None:
-        config.learning_rate_head = parsed_args.lr_head
-    if parsed_args.weight_decay is not None:
-        config.weight_decay = parsed_args.weight_decay
-    if parsed_args.num_epochs is not None:
-        config.num_epochs = parsed_args.num_epochs
-    if parsed_args.batch_size is not None:
-        config.batch_size = parsed_args.batch_size
-    if parsed_args.gradient_accumulation_steps is not None:
-        config.gradient_accumulation_steps = parsed_args.gradient_accumulation_steps
-    if parsed_args.mixed_precision is not None:
-        config.mixed_precision = parsed_args.mixed_precision
-    if parsed_args.output_dir is not None:
-        config.output_dir = parsed_args.output_dir
-    if parsed_args.seed is not None:
-        config.seed = parsed_args.seed
-    if parsed_args.early_stopping_patience is not None:
-        config.early_stopping_patience = parsed_args.early_stopping_patience
-    if parsed_args.eval_metric is not None:
-        config.eval_metric = parsed_args.eval_metric
-    if parsed_args.evaluate_position_bias is not None:
-        config.evaluate_position_bias = parsed_args.evaluate_position_bias
-    if parsed_args.max_sequence_length is not None:
-        config.max_sequence_length = parsed_args.max_sequence_length
-    if parsed_args.gradient_checkpointing is not None:
-        config.gradient_checkpointing = parsed_args.gradient_checkpointing
+    # CLI で明示した引数だけで上書きする。
+    for dest, field_name in CLI_CONFIG_FIELDS.items():
+        value = getattr(parsed_args, dest)
+        if value is not None:
+            setattr(config, field_name, value)
 
     return config
 

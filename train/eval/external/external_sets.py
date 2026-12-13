@@ -329,7 +329,7 @@ def build_e2_problems(
 ) -> list[ChoiceProblem]:
     """`e2` の問題を、診断用評価の条件 `full` と同じ候補の選び方で作る。
 
-    候補は `eval.choice.choice_diagnostic.build_diagnostic_items` (条件 `full`、シードは `seed` だけ) の並びを使う。
+    候補は `eval.choice.choice_items.build_diagnostic_items` (条件 `full`、シードは `seed` だけ) の並びを使う。
     同じ発話とシードなら、診断用評価と同じ候補が同じ順に並ぶ。
 
     Args:
@@ -344,7 +344,7 @@ def build_e2_problems(
     Raises:
         ValueError: 候補数が範囲外、または候補が足りない場合。
     """
-    from eval.choice.choice_diagnostic import INSTRUCTIONS, build_diagnostic_items
+    from eval.choice.choice_items import INSTRUCTIONS, build_diagnostic_items
 
     items = build_diagnostic_items(
         samples,
@@ -494,6 +494,6 @@ def load_banking77_ja(path: Path) -> tuple[list[dict[str, Any]], dict[str, str]]
     Returns:
         tuple[list[dict[str, Any]], dict[str, str]]: 発話の一覧と、意図名から説明文への対応。
     """
-    from eval.choice.choice_diagnostic import load_samples
+    from eval.choice.choice_items import load_samples
 
     return load_samples(path)

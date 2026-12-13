@@ -456,7 +456,7 @@ def test_main_writes_items_records_and_summary(
 
 def test_bundled_banking77_ood_items_exclude_catch_all_intent() -> None:
     """同梱の Banking77-ja で作る Near-OOD の候補と本来の意図に、受け皿の意図が入らないことの確認。"""
-    from eval.choice.choice_diagnostic import DEFAULT_SAMPLES_PATH, load_samples
+    from eval.choice.choice_items import DEFAULT_SAMPLES_PATH, load_samples
 
     samples, descriptions = load_samples(DEFAULT_SAMPLES_PATH)
     for scenario in SCENARIOS:
@@ -467,7 +467,7 @@ def test_bundled_banking77_ood_items_exclude_catch_all_intent() -> None:
 
 def test_bundled_banking77_samples_cover_76_intents() -> None:
     """同梱の Banking77-ja で、既定の分割が 50 と 26 の意図になることの確認。"""
-    from eval.choice.choice_diagnostic import DEFAULT_SAMPLES_PATH, load_samples
+    from eval.choice.choice_items import DEFAULT_SAMPLES_PATH, load_samples
 
     samples, descriptions = load_samples(DEFAULT_SAMPLES_PATH)
     assert len(descriptions) == 76

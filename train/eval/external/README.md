@@ -25,7 +25,7 @@ flowchart LR
   compare --> load["external_load"]
   compare --> harness["eval/harness"]
   load --> metrics
-  sets --> choice["eval/choice"]
+  sets --> choice["eval/choice/choice_items"]
 ```
 
 ## 担当する範囲

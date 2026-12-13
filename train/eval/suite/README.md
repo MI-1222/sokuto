@@ -25,9 +25,9 @@ uv run python -m eval.suite.diagnostic_suite compare runs/eval/<A> runs/eval/<B>
 ```mermaid
 flowchart LR
   suite["diagnostic_suite"] --> metrics["suite_metrics"]
-  suite --> choice["eval/choice"]
+  suite --> choice["eval/choice/choice_items（条件と受け皿の引数）"]
   suite --> system["eval/system（対照セット）"]
-  suite -.->|"main を呼ぶ"| others["eval/score、eval/noul、eval/ood"]
+  suite -.->|"main を呼ぶ"| others["eval/choice/choice_diagnostic、eval/score、eval/noul、eval/ood"]
   metrics --> score["eval/score"]
   metrics --> harness["eval/harness"]
   suite --> harness

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from eval.choice.choice_diagnostic import INSTRUCTIONS, build_diagnostic_items
+from eval.choice.choice_items import INSTRUCTIONS, build_diagnostic_items
 from eval.external.external_sets import (
     E1_INSTRUCTIONS,
     E1JA_INSTRUCTIONS,

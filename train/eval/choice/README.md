@@ -9,10 +9,11 @@ uv run python -m eval.choice.choice_diagnostic --base-url http://127.0.0.1:18080
 
 ## ファイル
 
-| ファイル               | 内容                                                                                                                           |
-| :--------------------- | :----------------------------------------------------------------------------------------------------------------------------- |
-| `choice_diagnostic.py` | コマンド。Banking77-ja の発話から条件を変えた Choice の質問を作り、条件ごとに集計する。`--permutations` で順序の入れ替えを測る |
-| `choice_keysets.py`    | 識別子の表記の形式 (snake_case、camelCase、日本語の短い名前など) ごとの対応表                                                  |
+| ファイル               | 内容                                                                                                                       |
+| :--------------------- | :------------------------------------------------------------------------------------------------------------------------- |
+| `choice_diagnostic.py` | コマンド。条件を変えた Choice の質問を送り、条件ごとに集計する。`--permutations` で順序の入れ替えを測る                    |
+| `choice_items.py`      | Banking77-ja の発話と意図の説明の読み込み、指示文、条件ごとの質問の組み立て (`build_diagnostic_items`)、受け皿の意図の引数 |
+| `choice_keysets.py`    | 識別子の表記の形式 (snake_case、camelCase、日本語の短い名前など) ごとの対応表                                              |
 
 ## 関係図
 
@@ -20,15 +21,19 @@ uv run python -m eval.choice.choice_diagnostic --base-url http://127.0.0.1:18080
 
 ```mermaid
 flowchart LR
-  diagnostic["choice_diagnostic"] --> keysets["choice_keysets"]
+  diagnostic["choice_diagnostic"] --> items["choice_items"]
+  diagnostic --> keysets["choice_keysets"]
   diagnostic --> harness["eval/harness"]
-  diagnostic --> identifier["data/identifier.py"]
-  ood["eval/ood"] --> diagnostic
-  external["eval/external"] --> diagnostic
-  suite["eval/suite"] --> diagnostic
+  items --> keysets
+  items --> identifier["data/identifier.py"]
+  items --> harness
+  ood["eval/ood"] --> items
+  external["eval/external"] --> items
+  suite["eval/suite"] --> items
+  suite -.->|"main を呼ぶ"| diagnostic
 ```
 
-`eval/ood` と `eval/external` は、発話と意図の説明の読み込みと、質問の組み立てを、ここから使います。
+`eval/ood`、`eval/external`、`eval/suite` のモジュール (テストを除く) は、コマンドの `choice_diagnostic` ではなく、部品の `choice_items` だけを import します。点線は、モジュールの名前で `main` を呼ぶ関係です。
 
 ## 担当する範囲
 

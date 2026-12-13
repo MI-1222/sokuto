@@ -26,7 +26,7 @@ flowchart LR
   far --> choice
   mid --> harness
   far --> harness
-  near --> choice["eval/choice（発話と質問の組み立て）"]
+  near --> choice["eval/choice/choice_items（発話と質問の組み立て）"]
   near --> harness["eval/harness"]
   virtual["virtual_none"] --> harness
   virtual --> calibration["calibration/config.py（バケット）"]

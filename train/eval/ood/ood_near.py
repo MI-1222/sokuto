@@ -15,7 +15,7 @@ Banking77-ja の発話から、正解が候補に無い Choice の質問 (OOD) �
 `drop_gold` の OOD は、置き換えた意図が発話にも当てはまる場合がある (例: 似た意図が複数ある)。
 その場合、OOD の質問に「正解」が残るため、OOD の再現率は実際より低く出る。
 
-Banking77-ja の受け皿の意図は、既定で発話と候補の両方から除く (`eval.choice.choice_diagnostic` を参照)。
+Banking77-ja の受け皿の意図は、既定で発話と候補の両方から除く (`eval.choice.choice_items` を参照)。
 `--include-catch-all` を指定すると 77 意図になり、`split` の未知は 27 意図になる。
 
 指標は次のとおり。合否の基準は置かず、値の記録にとどめる。
@@ -48,7 +48,7 @@ from typing import Any
 import numpy as np
 
 from common.exit_codes import EXIT_SUCCESS, exit_usage_error
-from eval.choice.choice_diagnostic import (
+from eval.choice.choice_items import (
     DEFAULT_NUM_CANDIDATES,
     DEFAULT_SAMPLES_PATH,
     INSTRUCTIONS,

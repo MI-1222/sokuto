@@ -15,7 +15,7 @@ MASSIVE ja-JP (音声アシスタントへの依頼、60 意図) と Banking77-j
     - `massive_in_banking`: `banking_in_massive` の逆。候補を Banking77 の意図から選ぶ。
       Banking77 の発話が ID、MASSIVE の発話が OOD になる。
 
-Banking77-ja の受け皿の意図は、既定で発話と候補の両方から除く (`eval.choice.choice_diagnostic` を参照)。
+Banking77-ja の受け皿の意図は、既定で発話と候補の両方から除く (`eval.choice.choice_items` を参照)。
 `--include-catch-all` を指定すると 77 意図になる。
 
 質問文は、発話の出所ではなく、候補群のドメインに合わせる。
@@ -50,13 +50,13 @@ import pyarrow.parquet as pq
 
 from common.exit_codes import EXIT_SUCCESS, exit_usage_error
 from data.hierarchical import HierarchicalMapping
-from eval.choice.choice_diagnostic import (
+from eval.choice.choice_items import (
     DEFAULT_NUM_CANDIDATES,
     DEFAULT_SAMPLES_PATH,
     add_include_catch_all_argument,
     load_samples,
 )
-from eval.choice.choice_diagnostic import (
+from eval.choice.choice_items import (
     INSTRUCTIONS as BANKING_INSTRUCTIONS,
 )
 from eval.harness.collect_model_outputs import (

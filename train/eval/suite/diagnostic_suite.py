@@ -62,7 +62,7 @@ from common.exit_codes import (
 )
 from common.file_hash import file_sha256
 from common.git_state import read_git_state
-from eval.choice.choice_diagnostic import (
+from eval.choice.choice_items import (
     CONDITIONS,
     INCLUDE_CATCH_ALL_OPTION,
     add_include_catch_all_argument,

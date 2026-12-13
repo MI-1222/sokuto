@@ -528,7 +528,7 @@ def test_bundled_banking77_far_ood_items_exclude_catch_all_intent() -> None:
 
     記号の識別子を使うシナリオは識別子に意図名が現れないため、説明文でも確かめる。
     """
-    from eval.choice.choice_diagnostic import DEFAULT_SAMPLES_PATH, load_samples
+    from eval.choice.choice_items import DEFAULT_SAMPLES_PATH, load_samples
 
     _, all_descriptions = load_samples(DEFAULT_SAMPLES_PATH, include_catch_all=True)
     catch_all_description = all_descriptions["other_or_unsupported"]

@@ -22,7 +22,7 @@ CLINC150 は英語のデータで、日本語訳が配布されていない。�
 金融と時刻、天気など業務の候補群と話題が重なるものを除いて 100 件を選び、日本語に訳して
 `eval/ood/ood_sets/clinc150_oos_ja.json` に収めた (原文を `english` に併記)。原典は CC BY 3.0 で、帰属表示が要る。
 
-Banking77-ja の受け皿の意図は、既定で発話と候補の両方から除く (`eval.choice.choice_diagnostic` を参照)。
+Banking77-ja の受け皿の意図は、既定で発話と候補の両方から除く (`eval.choice.choice_items` を参照)。
 `--include-catch-all` を指定すると含める。
 
 質問文は、候補群のドメインに合わせる。
@@ -53,13 +53,13 @@ from pathlib import Path
 from typing import Any
 
 from common.exit_codes import EXIT_SUCCESS, exit_usage_error
-from eval.choice.choice_diagnostic import (
+from eval.choice.choice_items import (
     DEFAULT_NUM_CANDIDATES,
     DEFAULT_SAMPLES_PATH,
     add_include_catch_all_argument,
     load_samples,
 )
-from eval.choice.choice_diagnostic import (
+from eval.choice.choice_items import (
     INSTRUCTIONS as BANKING_INSTRUCTIONS,
 )
 from eval.harness.collect_model_outputs import (

@@ -15,7 +15,7 @@ K 個の候補に 1 つ足して得た K+1 個のロジットから、次の値�
 `SINGLE_PASS_MAX_OPTIONS` を超える Choice を絞り込み、生ロジットを返さないため、送らずに除く。
 
 入力の候補に、利用者が渡した「該当なし」系の候補があるかは調べない。
-受け皿の意図を除いた評価項目 (`eval.choice.choice_diagnostic.load_samples` の既定) を入力にする。
+受け皿の意図を除いた評価項目 (`eval.choice.choice_items.load_samples` の既定) を入力にする。
 
 使い方は次のとおり (cwd は `train/`)。
     ```bash

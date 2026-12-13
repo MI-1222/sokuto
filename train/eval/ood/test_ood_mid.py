@@ -221,7 +221,7 @@ def test_build_rejects_intent_names_shared_between_domains() -> None:
 def test_bundled_definitions_split_into_45_and_15_without_name_overlap() -> None:
     """同梱の MASSIVE の定義 (60 意図) が 45 と 15 に分かれ、Banking77-ja と同名の意図が無いことの確認。"""
     from data.hierarchical import HierarchicalMapping
-    from eval.choice.choice_diagnostic import DEFAULT_SAMPLES_PATH, load_samples
+    from eval.choice.choice_items import DEFAULT_SAMPLES_PATH, load_samples
 
     massive = dict(HierarchicalMapping.massive().fine_criteria)
     _, banking = load_samples(DEFAULT_SAMPLES_PATH)
@@ -503,7 +503,7 @@ def test_main_includes_catch_all_intent_only_when_requested(
 def test_bundled_banking77_mid_ood_items_exclude_catch_all_intent() -> None:
     """同梱の Banking77-ja を使う Mid-OOD の候補と本来の意図に、受け皿の意図が入らないことの確認。"""
     from data.hierarchical import HierarchicalMapping
-    from eval.choice.choice_diagnostic import DEFAULT_SAMPLES_PATH, load_samples
+    from eval.choice.choice_items import DEFAULT_SAMPLES_PATH, load_samples
 
     massive = dict(HierarchicalMapping.massive().fine_criteria)
     massive_samples = [

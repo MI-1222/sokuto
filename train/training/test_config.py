@@ -1,5 +1,6 @@
 """SFT の設定 (`training/config.py`) のテスト。"""
 
+import json
 from pathlib import Path
 
 from training.config import SFTConfig
@@ -190,3 +191,38 @@ def test_sft_config_length_grouping_fields_default_and_roundtrip(
     legacy = SFTConfig.from_dict({"batch_size": 8})
     assert legacy.length_grouping is True
     assert legacy.length_group_chunk_multiplier == 50
+
+
+def test_sft_config_from_json_ignores_removed_fields(tmp_path: Path) -> None:
+    """以前の版が保存した、今は無い項目 (InSeNT、Late Chunking) を含む設定も読める。"""
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "num_epochs": 2,
+                "use_yarn": True,
+                "original_max_position": 8192,
+                "pooling_strategy": "mean",
+                "top_k_chunks": 5,
+                "insent_weight": 0.1,
+                "insent_temperature": 0.05,
+                "insent_lambda_seq": 0.2,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    config = SFTConfig.from_json(path)
+
+    assert config.num_epochs == 2
+    assert config.use_yarn is True
+    saved_keys = set(config.to_dict())
+    for removed in (
+        "original_max_position",
+        "pooling_strategy",
+        "top_k_chunks",
+        "insent_weight",
+        "insent_temperature",
+        "insent_lambda_seq",
+    ):
+        assert removed not in saved_keys, removed

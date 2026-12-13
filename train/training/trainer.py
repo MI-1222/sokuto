@@ -209,9 +209,6 @@ class SFTTrainer:
             score_weight=config.score_weight,
             noul_weight=config.noul_weight,
             description_bias_weight=config.description_bias_weight,
-            insent_weight=getattr(config, "insent_weight", 0.0),
-            insent_temperature=getattr(config, "insent_temperature", 0.05),
-            insent_lambda_seq=getattr(config, "insent_lambda_seq", 0.2),
         )
         self.metrics_tracker = MetricsTracker()
         # 訓練エポックの、型ごとの損失、勾配ノルム、Score の確信を持った誤りの集計。

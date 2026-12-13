@@ -20,7 +20,6 @@ from training.auxiliary_losses import (
     description_bias_penalty,
 )
 from training.choice_losses import LabelSmoothedFocalLoss
-from training.insent_loss import InSeNTLoss
 from training.noul_losses import AsymmetricBCELoss, AsymmetricLoss
 from training.score_losses import EarthMoverDistanceLoss, RankedProbabilityScoreLoss
 from training.type_keys import (
@@ -94,9 +93,6 @@ class JevMultiTaskLoss(nn.Module):
         choice_weight: float = 1.0,
         score_weight: float = 1.0,
         noul_weight: float = 1.0,
-        insent_weight: float = 0.0,
-        insent_temperature: float = 0.05,
-        insent_lambda_seq: float = 0.2,
         description_bias_weight: float = 0.0,
     ) -> None:
         """複合損失エンジンを初期化する。
@@ -116,9 +112,6 @@ class JevMultiTaskLoss(nn.Module):
             choice_weight (float): Choice 型損失の重み係数。
             score_weight (float): Score 型損失の重み係数。
             noul_weight (float): Noul 型損失の重み係数。
-            insent_weight (float): InSeNT 対照損失の重み係数 (0.0 で無効化)。
-            insent_temperature (float): InSeNT 対照損失の温度パラメータ。
-            insent_lambda_seq (float): InSeNT の In-Sequence 損失比率。
             description_bias_weight (float): 説明文の有無による偏りの罰則
                 (`description_bias_penalty`) の係数。0 で無効。
 
@@ -169,16 +162,11 @@ class JevMultiTaskLoss(nn.Module):
         self.contrastive_loss_fn = InfoNCEContrastiveLoss(
             temperature=contrastive_temperature
         )
-        self.insent_loss_fn = InSeNTLoss(
-            temperature=insent_temperature,
-            lambda_seq=insent_lambda_seq,
-        )
 
         self.contrastive_weight = contrastive_weight
         self.choice_weight = choice_weight
         self.score_weight = score_weight
         self.noul_weight = noul_weight
-        self.insent_weight = insent_weight
         self.description_bias_weight = description_bias_weight
 
     @staticmethod
@@ -222,10 +210,6 @@ class JevMultiTaskLoss(nn.Module):
         question_types: list[str | QuestionType] | None = None,
         state_repr: Tensor | None = None,
         option_repr: Tensor | None = None,
-        query_embeddings: Tensor | None = None,
-        chunk_embeddings: Tensor | None = None,
-        target_chunk_indices: Tensor | None = None,
-        chunk_mask: Tensor | None = None,
         has_description: Tensor | None = None,
         return_dict: bool = False,
         return_type_losses: bool = False,
@@ -240,12 +224,11 @@ class JevMultiTaskLoss(nn.Module):
            無効候補はマスクで遮断し、有効候補が 0 のサンプルと、その型でない行は平均から除く。
         3. `contrastive_weight > 0` かつ特徴量が提供されている場合、有効候補マーカーとの InfoNCE 類似度損失を算出する。
         4. タスクごとに平均損失を求め、タスク重みで合算する (ゼロ除算ガード適用)。
-        5. `insent_weight > 0` かつチャンク情報が提供されている場合、InSeNT 対照損失を加算する。
-        6. `description_bias_weight > 0` の場合、説明文の有無による偏りの罰則
+        5. `description_bias_weight > 0` の場合、説明文の有無による偏りの罰則
            (`description_bias_penalty`) を係数倍して加算する。型では除外せず、フラグだけで対象を決める。
            Noul の候補は常に説明文ありのため、Noul のサンプルは罰則に寄与しない。
            Score は、空の説明文の候補と空でない候補が混在するサンプルだけが寄与する。
-        7. `return_dict=True` の場合はメトリクス内訳辞書を併せて返却する。
+        6. `return_dict=True` の場合はメトリクス内訳辞書を併せて返却する。
 
         Args:
             logits (Tensor): ロジットテンソル `[batch_size, max_options]`。
@@ -254,10 +237,6 @@ class JevMultiTaskLoss(nn.Module):
             question_types (list[str | QuestionType] | None): 各サンプルの質問種別リスト。未指定時は全て Choice として処理。
             state_repr (Tensor | None): 文脈表現ベクトル `[batch_size, hidden_size]`。
             option_repr (Tensor | None): 候補マーカーベクトル `[batch_size, max_options, hidden_size]`。
-            query_embeddings (Tensor | None): 質問表現ベクトル `[batch_size, hidden_size]` (InSeNT 用)。
-            chunk_embeddings (Tensor | None): 集約チャンク表現 `[batch_size, num_chunks, hidden_size]`。
-            target_chunk_indices (Tensor | None): 各サンプルの正解条項インデックス `[batch_size]`。
-            chunk_mask (Tensor | None): 有効チャンクマスク `[batch_size, num_chunks]`。
             has_description (Tensor | None): 候補ごとの説明文の有無 `[batch_size, max_options]`
                 (有: True)。`description_bias_weight > 0` のときに必須。
             return_dict (bool): メトリクス辞書を同時に返却するかどうか。
@@ -440,38 +419,6 @@ class JevMultiTaskLoss(nn.Module):
             )
             total_loss = total_loss + self.description_bias_weight * description_bias
 
-        # InSeNT 対照損失の加算 (長系列 & Late Chunking 時)
-        insent_loss_val = 0.0
-        if (
-            self.insent_weight > 0.0
-            and chunk_embeddings is not None
-            and target_chunk_indices is not None
-        ):
-            # 質問側表現: query_embeddings または state_repr または option_repr の平均。
-            q_emb = (
-                query_embeddings
-                if query_embeddings is not None
-                else (
-                    state_repr
-                    if state_repr is not None
-                    else (option_repr.mean(dim=1) if option_repr is not None else None)
-                )
-            )
-            if q_emb is None:
-                raise ValueError(
-                    "InSeNT 損失の計算には質問側の表現 (query_embeddings, state_repr, または option_repr) が必須です。"
-                    "chunk_embeddings への自己対照フォールバックは数理的に推奨されません。"
-                )
-
-            insent_loss = self.insent_loss_fn(
-                query_embeddings=q_emb,
-                chunk_embeddings=chunk_embeddings,
-                target_chunk_indices=target_chunk_indices,
-                chunk_mask=chunk_mask,
-            )
-            total_loss = total_loss + self.insent_weight * insent_loss
-            insent_loss_val = float(insent_loss.detach().item())
-
         if return_type_losses:
             means: dict[str, Tensor] = {}
             counts: dict[str, int] = {}
@@ -498,7 +445,6 @@ class JevMultiTaskLoss(nn.Module):
             "loss_contrast": float(mean_contrast.detach().item())
             if contrast_losses
             else 0.0,
-            "loss_insent": insent_loss_val,
             "loss_description_bias": float(description_bias.detach().item())
             if description_bias is not None
             else 0.0,

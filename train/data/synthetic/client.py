@@ -5,10 +5,8 @@ APIキー不要な決定論的 Mock クライアント、および OpenAI / Anth
 """
 
 import asyncio
-import json
 import logging
 import os
-import re
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -16,41 +14,6 @@ from data.schema import QuestionType
 from data.synthetic.taxonomy import SeedSpecification
 
 logger = logging.getLogger(__name__)
-
-
-def extract_json_object(raw_text: str) -> dict[str, Any]:
-    """テキストから JSON オブジェクトを抽出してパースする。
-
-    Markdown コードブロック (```json ... ```) や余分な前後の文章を除去する。
-
-    Args:
-        raw_text (str): LLM からの生出力テキスト。
-
-    Returns:
-        dict[str, Any]: パースされた JSON 辞書。
-
-    Raises:
-        ValueError: 有効な JSON オブジェクトが抽出できない場合。
-    """
-    cleaned = raw_text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.MULTILINE)
-        cleaned = re.sub(r"\s*```$", "", cleaned, flags=re.MULTILINE)
-        cleaned = cleaned.strip()
-
-    match = re.search(r"(\{.*\})", cleaned, flags=re.DOTALL)
-    if match:
-        cleaned = match.group(1)
-
-    try:
-        data = json.loads(cleaned)
-        if isinstance(data, dict):
-            return data
-        raise ValueError(f"JSON ルートが辞書型ではありません: {type(data)}。")
-    except Exception as e:
-        raise ValueError(
-            f"JSON パースに失敗しました: {e}。生テキスト: {raw_text[:200]}..."
-        ) from e
 
 
 class BaseLLMClient(ABC):

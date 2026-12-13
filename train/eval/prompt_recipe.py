@@ -6,7 +6,7 @@
 """
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -87,10 +87,6 @@ class ContrastPair:
         if not self.flipped_factor.strip():
             raise ValueError(f"対照ペア `{self.id}` の flipped_factor が空です。")
 
-    def to_dict(self) -> dict[str, Any]:
-        """辞書表現に変換する。"""
-        return asdict(self)
-
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ContrastPair":
         """辞書からインスタンスを生成する。"""
@@ -135,19 +131,6 @@ class ContrastSetSuite:
             if pair.id in seen_ids:
                 raise ValueError(f"対照ペア ID `{pair.id}` が重複しています。")
             seen_ids.add(pair.id)
-
-    def save_json(self, path: str | Path) -> None:
-        """JSON ファイルとして保存する。"""
-        file_path = Path(path)
-        file_path.parent.mkdir(parents=True, exist_ok=True)
-        data = {
-            "domain": self.domain,
-            "policy_description": self.policy_description,
-            "dag_definition": self.dag_definition,
-            "pairs": [p.to_dict() for p in self.pairs],
-        }
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
 
     @classmethod
     def load_json(cls, path: str | Path) -> "ContrastSetSuite":

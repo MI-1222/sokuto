@@ -471,20 +471,4 @@ def export_all_diagrams(
         )
         generated_files[b_key] = str(img_path)
 
-        # Noul 型の二値絶対確率ダイアグラム
-        if q_type == "noul" and "binary_reliability_diagram" in post_calib:
-            binary_data = post_calib["binary_reliability_diagram"]
-            noul_img_name = "reliability_diagram_noul_binary.png"
-            noul_img_path = out_dir / noul_img_name
-            plot_reliability_diagram(
-                diagram_data=binary_data,
-                title="Reliability Diagram: NOUL (P(True) Calibration)",
-                ece=post_calib.get("binary_ece"),
-                brier_score=post_calib.get("brier_score"),
-                accuracy=post_calib.get("accuracy"),
-                save_path=noul_img_path,
-                close_fig=True,
-            )
-            generated_files["noul_binary"] = str(noul_img_path)
-
     return generated_files

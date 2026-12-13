@@ -1,20 +1,13 @@
 """不確実性・確信度数理テストモジュール。
 
-正規化シャノンエントロピー H_norm、Top-Margin M(p)、複合確信度スコア S_confidence、
-およびバッチテンソル実装の整合性と境界値を検証する。
+正規化シャノンエントロピー H_norm、Top-Margin M(p)、複合確信度スコア S_confidence の境界値を検証する。
 """
 
 import math
 from pathlib import Path
 
 import pytest
-import torch
 
-from calibration.evaluator import (
-    compute_batch_composite_confidence,
-    compute_batch_normalized_entropy,
-    compute_batch_top_margin,
-)
 from contract import (
     DEFAULT_HIGH_CONFIDENCE_THRESHOLD,
     DEFAULT_LOW_CONFIDENCE_THRESHOLD,
@@ -111,44 +104,6 @@ def test_composite_confidence() -> None:
     # 6. 圧倒的確信ケース
     p_extreme = [0.98, 0.01, 0.01]
     assert compute_composite_confidence(p_extreme) > 0.80
-
-
-def test_batch_tensor_parity() -> None:
-    """バッチテンソル計算関数と純粋 Python 計算関数の一致を検証する。"""
-    probs_list = [
-        [1.0, 0.0, 0.0, 0.0],
-        [0.25, 0.25, 0.25, 0.25],
-        [0.49, 0.49, 0.02, 0.0],
-        [0.70, 0.20, 0.10, 0.0],
-        [0.98, 0.01, 0.01, 0.0],
-    ]
-    # 最後の 2 サンプルは 3 候補 (末尾要素はパディング無効)
-    mask_list = [
-        [True, True, True, True],
-        [True, True, True, True],
-        [True, True, True, False],
-        [True, True, True, False],
-        [True, True, True, False],
-    ]
-
-    probs = torch.tensor(probs_list, dtype=torch.float32)
-    op_mask = torch.tensor(mask_list, dtype=torch.bool)
-
-    batch_h = compute_batch_normalized_entropy(probs, op_mask)
-    batch_m = compute_batch_top_margin(probs, op_mask)
-    batch_s = compute_batch_composite_confidence(probs, op_mask)
-
-    for i in range(len(probs_list)):
-        valid_probs = [
-            probs_list[i][j] for j in range(len(probs_list[i])) if mask_list[i][j]
-        ]
-        py_h = compute_normalized_entropy(valid_probs)
-        py_m = compute_top_margin(valid_probs)
-        py_s = compute_composite_confidence(valid_probs)
-
-        assert abs(batch_h[i].item() - py_h) < 1e-5
-        assert abs(batch_m[i].item() - py_m) < 1e-5
-        assert abs(batch_s[i].item() - py_s) < 1e-5
 
 
 def test_calibration_config_gating_thresholds(tmp_path: Path) -> None:

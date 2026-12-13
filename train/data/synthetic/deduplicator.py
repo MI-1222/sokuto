@@ -49,31 +49,6 @@ class TextEmbeddingDeduplicator:
         norm = math.sqrt(norm_sq) if norm_sq > 0 else 1.0
         return counter, norm
 
-    def compute_similarity(self, text_a: str, text_b: str) -> float:
-        """2つのテキスト間のコサイン類似度を計算する。
-
-        Args:
-            text_a (str): 比較元テキスト。
-            text_b (str): 比較先テキスト。
-
-        Returns:
-            float: 0.0〜1.0 のコサイン類似度。
-        """
-        counter_a, norm_a = self._extract_vector(text_a)
-        counter_b, norm_b = self._extract_vector(text_b)
-
-        dot_product = 0.0
-        if len(counter_a) < len(counter_b):
-            for k, val_a in counter_a.items():
-                if k in counter_b:
-                    dot_product += val_a * counter_b[k]
-        else:
-            for k, val_b in counter_b.items():
-                if k in counter_a:
-                    dot_product += val_b * counter_a[k]
-
-        return dot_product / (norm_a * norm_b)
-
     def is_duplicate(
         self,
         sample_id: str,
@@ -113,7 +88,3 @@ class TextEmbeddingDeduplicator:
             self._index.append((sample_id, counter, norm))
 
         return False, max_sim, most_similar_id
-
-    def clear(self) -> None:
-        """インデックスを初期化する。"""
-        self._index.clear()

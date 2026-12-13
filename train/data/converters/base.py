@@ -7,8 +7,6 @@
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 
-from datasets import Dataset
-
 from data.schema import UnifiedSample
 
 
@@ -38,15 +36,3 @@ class BaseDatasetConverter(ABC):
             Iterator[UnifiedSample]: 変換後の統一サンプル列。
         """
         raise NotImplementedError
-
-    def build_dataset(self, split: str) -> Dataset:
-        """指定スプリットをメモリ上に走査・変換し、Hugging Face Dataset を構築する。
-
-        Args:
-            split (str): データセットスプリット名。
-
-        Returns:
-            Dataset: 統一スキーマ辞書列から生成された Hugging Face Dataset。
-        """
-        samples = [sample.to_dict() for sample in self.convert_split(split)]
-        return Dataset.from_list(samples)

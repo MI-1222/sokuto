@@ -90,7 +90,7 @@ JGLUE の 4 種以外 (MASSIVE、Banking77-ja、JSQuAD など) は学習に使�
 #### 直接推論と学習時の検証
 
 - JGLUE の公式 `validation` スプリットを使います。公式の `test` スプリットには正解ラベルが付いていません
-- 検証では合成ネガティブを混入せず (`inject_negatives = False`)、元のタスクの Top-1 正解率と平均絶対誤差 (MAE) を出します
+- 検証では合成ネガティブを混入せず、元のタスクの Top-1 正解率と平均絶対誤差 (MAE) を出します
 - 学習時の検証は、**専用のヘッドで計算した値**です。配布モデルは、Tier 2 では Choice のヘッドで Score と Noul も計算するため (Tier 1 は全型で共通のヘッド)、学習時の値とは一致しません
 
 ---
@@ -239,7 +239,7 @@ Python 開発環境 (`train/`) において、
 # 仮想環境のアクティベート
 cd train
 
-# 1. 確率較正メトリクス (ECE, Brier, RPS, ウィルソン信頼区間) の検証
+# 1. 確率較正メトリクス (ECE, Brier, ウィルソン信頼区間) の検証
 uv run pytest calibration/test_calibration_evaluation.py -v
 
 # 2. 正則化温度スケーリングと過信暴走抑止の検証

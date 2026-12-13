@@ -257,31 +257,39 @@ class TestUnifiedDatasetBuilderIntegration:
     """UnifiedDatasetBuilder との連携テスト群。"""
 
     def test_builder_negative_injection(self) -> None:
-        """UnifiedDatasetBuilder 経由で合成ネガティブが混入されることを検証する。"""
+        """`stream_samples` の結果を `negative_injector.inject` に渡すと、train にだけ混入されることを検証する。
+
+        train は `training.sft_data` と同じ手順である。validation は、`inject` が混入しないことを確かめる。
+        """
         dummy_samples = [_create_dummy_choice_sample(f"choice_{i}") for i in range(60)]
         builder = UnifiedDatasetBuilder(seed=42, negative_ratio=0.15)
         builder.converters = {"dummy": DummyConverter(dummy_samples, seed=42)}
 
-        # 1. train スプリット (混入有効)
-        dataset_train = builder.build_combined_dataset(
-            dataset_names=["dummy"], split="train", inject_negatives=True
-        )
+        def build(split: str) -> list[UnifiedSample]:
+            samples = list(builder.stream_samples(dataset_names=["dummy"], split=split))
+            return builder.negative_injector.inject(samples, split=split)
+
+        # 1. train スプリット (混入有効)。
+        dataset_train = build("train")
         assert len(dataset_train) > 60
         negatives_in_dataset = [
-            row
-            for row in dataset_train
-            if row["metadata"].get("is_synthetic_negative") is True
+            sample
+            for sample in dataset_train
+            if sample.metadata.get("is_synthetic_negative") is True
         ]
         assert len(negatives_in_dataset) > 0
 
-        # 2. train スプリット (混入無効化フラグ)
-        dataset_no_inject = builder.build_combined_dataset(
-            dataset_names=["dummy"], split="train", inject_negatives=False
-        )
-        assert len(dataset_no_inject) == 60
-
-        # 3. validation スプリット (自動的に混入対象外)
-        dataset_val = builder.build_combined_dataset(
-            dataset_names=["dummy"], split="validation", inject_negatives=True
-        )
+        # 2. validation スプリット (自動的に混入対象外)。
+        dataset_val = build("validation")
         assert len(dataset_val) == 60
+
+
+def test_builder_register_converter_adds_converter_by_name() -> None:
+    """`register_converter` で登録した変換器が、名前で選んで読み出せることを検証する。"""
+    dummy_samples = [_create_dummy_choice_sample("custom_0")]
+    builder = UnifiedDatasetBuilder(seed=42)
+    builder.register_converter("custom", DummyConverter(dummy_samples, seed=42))
+
+    samples = list(builder.stream_samples(dataset_names=["custom"], split="train"))
+
+    assert [sample.sample_id for sample in samples] == ["custom_0"]

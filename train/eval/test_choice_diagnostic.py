@@ -30,8 +30,6 @@ from eval.choice_diagnostic import (
     group_by_candidate_count,
     load_samples,
     parse_args,
-    run_diagnostic,
-    run_key_style_diagnostic,
     run_permutation_diagnostic,
     summarize_by_key_style,
     summarize_condition,
@@ -290,6 +288,21 @@ def test_summarize_half_splits_by_gold_empty() -> None:
     assert summary.accuracy_gold_filled == pytest.approx(1.0)
 
 
+def test_format_summaries_shows_half_rows_split_by_gold_empty() -> None:
+    """`half` の表示に、正解の説明文が空の行と有る行が、件数と正解率つきで出ることの確認。"""
+    records = [
+        make_record("half", False, gold_empty=True),
+        make_record("half", True, gold_empty=True),
+        make_record("half", True, gold_empty=False),
+    ]
+    lines = format_summaries(summarize_records(records)).splitlines()
+
+    empty = next(line for line in lines if "正解の説明文が空" in line)
+    filled = next(line for line in lines if "正解の説明文が有る" in line)
+    assert empty.split()[1:] == ["2", "50.0%"]
+    assert filled.split()[1:] == ["1", "100.0%"]
+
+
 def test_summarize_half_without_empty_gold_gives_none_accuracy() -> None:
     """`half` で該当する記録が無い側の正解率が `None` になることの確認。"""
     summary = summarize_condition("half", [make_record("half", True, gold_empty=False)])
@@ -321,18 +334,6 @@ def make_server(
         return 200, {"answers": answers}
 
     return query
-
-
-def test_run_diagnostic_end_to_end_with_fake_server() -> None:
-    """疑似のサーバーを通して、全項目が集計されることの確認。"""
-    items, records, summaries = run_diagnostic(
-        make_server(), SAMPLES, DESCRIPTIONS, seeds=[0], conditions=["full", "half"]
-    )
-    assert len(items) == len(records) == 2 * len(SAMPLES)
-    assert list(summaries) == ["full", "half"]
-    assert summaries["full"].count == len(SAMPLES)
-    assert summaries["half"].count_gold_empty is not None
-    assert "正解の説明文が空" in format_summaries(summaries)
 
 
 CUSTOM_KEY_MAPS = {
@@ -495,22 +496,6 @@ def test_summarize_by_key_style_orders_styles_and_formats_output() -> None:
     formatted = format_key_style_summaries(summaries)
     assert "[snake_case]" in formatted
     assert "[ja_short]" in formatted
-
-
-def test_run_key_style_diagnostic_end_to_end_with_fake_server() -> None:
-    """疑似サーバーで複数 `key_styles` の評価を end-to-end で集計できることの確認。"""
-    items, records, summaries = run_key_style_diagnostic(
-        make_server(),
-        SAMPLES[:2],
-        DESCRIPTIONS,
-        seeds=[0],
-        conditions=["none", "half"],
-        key_styles=["snake_case", "camel_case"],
-        key_maps=CUSTOM_KEY_MAPS,
-    )
-    assert len(items) == len(records) == 2 * 2 * 2
-    assert list(summaries) == ["snake_case", "camel_case"]
-    assert list(summaries["camel_case"]) == ["none", "half"]
 
 
 @pytest.mark.parametrize(

@@ -221,6 +221,8 @@ class CustomCorpConverter(BaseDatasetConverter):
 
 `train/data/builders.py` の `__init__` メソッドに自作コンバータを登録するか、
 `register_converter` メソッドを使用します。
+`run_sft` などのコマンドは内部で新しいビルダーを作るため、コマンドの `--dataset-names` で選ぶには方法 A が必要です。
+方法 B は、ノートブックなどでビルダーを自分で作って使う場合だけに効きます。
 
 ```python
 from data.converters.custom_corp import CustomCorpConverter
@@ -228,7 +230,7 @@ from data.converters.custom_corp import CustomCorpConverter
 # 方法 A: train/data/builders.py の UnifiedDatasetBuilder.__init__ に追加
 self.converters["corp_triage"] = CustomCorpConverter(seed=seed)
 
-# 方法 B: ビルダーインスタンスに対して動的に登録
+# 方法 B: 自分で作ったビルダーインスタンスに対して動的に登録
 builder.register_converter("corp_triage", CustomCorpConverter(seed=42))
 ```
 

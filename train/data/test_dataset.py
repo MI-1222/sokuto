@@ -8,6 +8,7 @@ import pytest
 import torch
 from torch.utils.data import DataLoader
 
+from data import dataset as dataset_module
 from data.dataset import JevDataset, jev_collate_fn
 from data.schema import QuestionType, UnifiedSample
 from models.backbone import DEFAULT_MODERNBERT_MODEL_ID, prepare_backbone_and_tokenizer
@@ -360,3 +361,55 @@ def test_jev_dataset_dataloader_multi_worker(modernbert_tokenizer_and_op) -> Non
     assert len(batches) == 2
     assert batches[0]["input_ids"].shape[0] == 4
     assert batches[1]["input_ids"].shape[0] == 4
+
+
+def test_jev_dataset_shuffles_choice_with_seed_per_epoch_and_index(
+    modernbert_tokenizer_and_op,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """訓練の Choice は、基準のシード、エポック、サンプルの位置から決めたシードで並べ替える。
+
+    シードは `(基準 + エポック * 1_000_003 + 位置)` の下位 32 ビットで、Score は並べ替えない。
+    """
+    tokenizer, op_token_id = modernbert_tokenizer_and_op
+    seeds: list[object] = []
+
+    def fake_tokenize_sample(**kwargs: object) -> dict[str, torch.Tensor]:
+        seeds.append(kwargs["seed"])
+        return {}
+
+    monkeypatch.setattr(dataset_module, "tokenize_sample", fake_tokenize_sample)
+    choice_samples = [
+        UnifiedSample(
+            dataset_name="test",
+            sample_id=f"choice_{index}",
+            question_type=QuestionType.CHOICE,
+            state="入力文。",
+            instructions="選択せよ。",
+            criteria={"a": "候補 A", "b": "候補 B"},
+            target="a",
+        )
+        for index in range(2)
+    ]
+    score_sample = UnifiedSample(
+        dataset_name="test",
+        sample_id="score_0",
+        question_type=QuestionType.SCORE,
+        state="入力文。",
+        instructions="評価せよ。",
+        criteria={"0": "低い", "1": "高い"},
+        target="1",
+    )
+    dataset = JevDataset(
+        samples=[*choice_samples, score_sample],
+        tokenizer=tokenizer,
+        op_token_id=op_token_id,
+        is_train=True,
+        base_seed=100,
+    )
+    dataset.set_epoch(3)
+
+    for index in range(3):
+        dataset[index]
+
+    assert seeds == [3_000_109, 3_000_110, None]

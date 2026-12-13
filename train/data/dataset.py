@@ -10,6 +10,7 @@ from torch.utils.data import Dataset
 from transformers import PreTrainedTokenizerFast
 
 from contract import MAX_SEQUENCE_LENGTH
+from data.epoch_seed import epoch_seed
 from data.formatter import tokenize_sample
 from data.schema import QuestionType, UnifiedSample
 
@@ -88,7 +89,7 @@ class JevDataset(Dataset[dict[str, Tensor]]):
         should_shuffle = self.is_train and (sample.question_type == QuestionType.CHOICE)
 
         seed = (
-            (self.base_seed + self.current_epoch * 1_000_003 + index) & 0xFFFFFFFF
+            epoch_seed(self.base_seed, self.current_epoch, index)
             if should_shuffle
             else None
         )

@@ -11,11 +11,10 @@ from collections.abc import Iterator, Mapping, Sequence
 import torch
 from torch.utils.data import Sampler
 
+from data.epoch_seed import epoch_seed
+
 DEFAULT_TYPE_SAMPLING_ALPHA = 0.5
 """型の温度サンプリングの指数 α の既定値。"""
-
-_EPOCH_SEED_STRIDE = 1_000_003
-"""エポックごとにシードをずらす歩幅 (`JevDataset` の候補シャッフルと同じ素数)。"""
 
 
 def validate_type_sampling_alpha(alpha: float) -> None:
@@ -167,9 +166,7 @@ class TypeTemperatureSampler(Sampler[int]):
             Iterator[int]: サンプルの添字のイテレータ。
         """
         generator = torch.Generator()
-        generator.manual_seed(
-            (self.seed + self.epoch * _EPOCH_SEED_STRIDE) & 0xFFFFFFFF
-        )
+        generator.manual_seed(epoch_seed(self.seed, self.epoch))
 
         drawn: list[int] = []
         for name, indices in self._indices_by_type.items():

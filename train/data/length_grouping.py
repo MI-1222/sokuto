@@ -14,6 +14,7 @@ import torch
 from torch.utils.data import Sampler
 from transformers import PreTrainedTokenizerFast
 
+from data.epoch_seed import epoch_seed
 from data.formatter import tokenize_sample
 from data.schema import UnifiedSample
 
@@ -22,9 +23,6 @@ DEFAULT_LENGTH_GROUP_CHUNK_MULTIPLIER = 50
 
 _BATCH_ORDER_SEED_SALT = 7_919
 """バッチの順序の乱数を、サンプラーの乱数と分けるための値 (素数)。"""
-
-_EPOCH_SEED_STRIDE = 1_000_003
-"""エポックごとにシードをずらす歩幅 (`data.type_sampler` と同じ素数)。"""
 
 
 class _SizedSampler(Protocol):
@@ -281,10 +279,7 @@ class LengthGroupedBatchSampler(Sampler[list[int]]):
             list[list[int]]: バッチごとのサンプルの添字。
         """
         generator = torch.Generator()
-        generator.manual_seed(
-            (self.seed + _BATCH_ORDER_SEED_SALT + self.epoch * _EPOCH_SEED_STRIDE)
-            & 0xFFFFFFFF
-        )
+        generator.manual_seed(epoch_seed(self.seed, self.epoch, _BATCH_ORDER_SEED_SALT))
         return group_indices_by_length(
             order=order,
             lengths=self.lengths,

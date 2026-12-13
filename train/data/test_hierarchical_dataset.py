@@ -5,6 +5,7 @@ import random
 import pytest
 from transformers import AutoTokenizer
 
+from data import hierarchical_dataset as hierarchical_dataset_module
 from data.hierarchical import HierarchicalMapping
 from data.hierarchical_dataset import (
     HierarchicalDatasetGenerator,
@@ -176,3 +177,53 @@ def test_hierarchical_dataset_and_collate(
     assert batch["fine_parent_indices"].shape[0] == 2
     assert batch["coarse_labels"].shape[0] == 2
     assert batch["fine_labels"].shape[0] == 2
+
+
+class _StopAfterTwoCalls(Exception):
+    """粗い候補と細かい候補の 2 回の呼び出しの後で、処理を止めるための例外。"""
+
+
+def test_hierarchical_dataset_uses_separate_seeds_for_coarse_and_fine(
+    dummy_mapping: HierarchicalMapping,
+    mock_tokenizer: PreTrainedTokenizerFast,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """粗い候補は位置の 2 倍、細かい候補は位置の 2 倍に 1 を足した値だけ、エポックのシードをずらす。"""
+    gen = HierarchicalDatasetGenerator(mapping=dummy_mapping, soft_beam_ratio=0.0)
+    samples = [
+        UnifiedSample(
+            dataset_name="Test",
+            sample_id=f"s_{i}",
+            question_type=QuestionType.CHOICE,
+            state=f"テスト文脈 {i}",
+            instructions="指示",
+            criteria=dict(dummy_mapping.fine_criteria),
+            target="card_lost",
+        )
+        for i in range(3)
+    ]
+    dataset = HierarchicalJevDataset(
+        pairs=gen.generate_pairs(samples, base_seed=42),
+        mapping=dummy_mapping,
+        tokenizer=mock_tokenizer,
+        op_token_id=99,
+        is_train=True,
+        base_seed=100,
+    )
+    dataset.set_epoch(2)
+    seeds: list[object] = []
+
+    def fake_tokenize(**kwargs: object) -> object:
+        seeds.append(kwargs["seed"])
+        if len(seeds) == 2:
+            raise _StopAfterTwoCalls
+        return {}, [], None
+
+    monkeypatch.setattr(
+        hierarchical_dataset_module, "_tokenize_hierarchical_sample", fake_tokenize
+    )
+
+    with pytest.raises(_StopAfterTwoCalls):
+        dataset[2]
+
+    assert seeds == [2_000_110, 2_000_111]

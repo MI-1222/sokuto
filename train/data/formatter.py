@@ -16,7 +16,7 @@ from data.identifier import has_description, resolve_choice_criteria
 from data.schema import QuestionType, UnifiedSample
 
 
-def _build_criteria_text(sample: UnifiedSample, option_keys: list[str]) -> str:
+def build_criteria_text(sample: UnifiedSample, option_keys: list[str]) -> str:
     """候補キー順序リストに基づき Criteria 文字列を構築する。
 
     各候補の先頭に [OP] マーカーを付与し、半角空白で区切って結合する。
@@ -104,7 +104,7 @@ def format_prompt(
             rng = random.Random(seed)
             rng.shuffle(option_keys)
 
-        criteria_text = _build_criteria_text(sample, option_keys)
+        criteria_text = build_criteria_text(sample, option_keys)
         prompt = (
             f"State: {sample.state}\n"
             f"Instructions: {sample.instructions}\n"
@@ -115,7 +115,7 @@ def format_prompt(
     elif sample.question_type == QuestionType.NOUL:
         # Noul 型は二値契約 (true: 0, false: 1) を保持するため、シャッフルは常に無効化
         option_keys = ["true", "false"]
-        criteria_text = _build_criteria_text(sample, option_keys)
+        criteria_text = build_criteria_text(sample, option_keys)
         prompt = (
             f"State: {sample.state}\n"
             f"Instructions: {sample.instructions}\n"
@@ -126,7 +126,7 @@ def format_prompt(
     elif sample.question_type == QuestionType.SCORE:
         # Score 型は順序尺度空間 (EMD / Wasserstein 幾何構造) を保護するため、常に昇順で固定
         option_keys = list(sample.criteria.keys())
-        criteria_text = _build_criteria_text(sample, option_keys)
+        criteria_text = build_criteria_text(sample, option_keys)
         prompt = (
             f"State: {sample.state}\n"
             f"Instructions: {sample.instructions}\n"
@@ -138,7 +138,7 @@ def format_prompt(
         raise NotImplementedError(f"未対応の質問タイプです: {sample.question_type}。")
 
 
-def _get_special_tokens(
+def get_special_tokens(
     tokenizer: PreTrainedTokenizerFast,
 ) -> tuple[list[int], list[int]]:
     """トークナイザーに応じた先頭および末尾の特殊トークンID列を取得する。
@@ -210,7 +210,7 @@ def tokenize_sample(
     target_index = option_keys.index(sample.target)
 
     # Criteria 文字列の構築 ([OP] の前後に半角スペースを確保)
-    criteria_text = _build_criteria_text(sample, option_keys)
+    criteria_text = build_criteria_text(sample, option_keys)
 
     prefix_text = "State: "
     suffix_text = f"\nInstructions: {sample.instructions}\nCriteria: {criteria_text}"
@@ -219,7 +219,7 @@ def tokenize_sample(
     suffix_ids: list[int] = tokenizer.encode(suffix_text, add_special_tokens=False)
     state_ids: list[int] = tokenizer.encode(sample.state, add_special_tokens=False)
 
-    leading_special, trailing_special = _get_special_tokens(tokenizer)
+    leading_special, trailing_special = get_special_tokens(tokenizer)
     fixed_len = (
         len(leading_special) + len(prefix_ids) + len(suffix_ids) + len(trailing_special)
     )

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from data.converters.base import BaseDatasetConverter
+from data.converters.hash_split import keep_in_split
 from data.schema import QuestionType, UnifiedSample
 
 logger = logging.getLogger(__name__)
@@ -221,17 +222,9 @@ class ComplianceJAConverter(BaseDatasetConverter):
                 state_text
             )
 
-            # 決定論的スプリット振り分け (zlib.crc32)
-            if len(docs) > 5:
-                import zlib
-
-                doc_hash = zlib.crc32(doc_id.encode()) % 100
-                if split in ("validation", "test"):
-                    if doc_hash >= 20:
-                        continue
-                else:
-                    if doc_hash < 20:
-                        continue
+            # ID のハッシュで訓練と検証に振り分ける。件数が 5 以下なら振り分けず、全てのスプリットに入れる。
+            if len(docs) > 5 and not keep_in_split(doc_id, split):
+                continue
 
             for q in doc.get("questions", []):
                 q_id = q["q_id"]

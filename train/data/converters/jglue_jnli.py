@@ -8,9 +8,9 @@ import random
 from collections.abc import Iterator
 from typing import Any, Literal
 
-from datasets import Dataset, load_dataset
+from datasets import Dataset
 
-from data.converters.base import BaseDatasetConverter
+from data.converters.jglue import JGlueConverter
 from data.prompt_pool import sample_instruction
 from data.schema import QuestionType, UnifiedSample
 
@@ -24,7 +24,7 @@ JNLI_CHOICE_CRITERIA: dict[str, str] = {
 JNLI_LABEL_NAMES: list[str] = ["entailment", "contradiction", "neutral"]
 
 
-class JGlueJNLIConverter(BaseDatasetConverter):
+class JGlueJNLIConverter(JGlueConverter):
     """JGLUE JNLI データセットコンバータ。
 
     State は '前提: {sentence1}\\n仮説: {sentence2}' の形式で結合される。
@@ -34,6 +34,8 @@ class JGlueJNLIConverter(BaseDatasetConverter):
     Attributes:
         mode (Literal['choice', 'noul']): 出力する決定プリミティブモード。
     """
+
+    subset = "JNLI"
 
     def __init__(
         self,
@@ -134,33 +136,3 @@ class JGlueJNLIConverter(BaseDatasetConverter):
                     target=target_str,
                     metadata=noul_metadata,
                 )
-
-    def convert_split(self, split: str) -> Iterator[UnifiedSample]:
-        """Hugging Face から JGLUE JNLI をロードして変換する。
-
-        JGLUE 公式の test スプリットには正解ラベルが付与されていないため、
-        test / val 指定時はラベルが存在する validation スプリットを代用する。
-
-        Args:
-            split (str): スプリット名 ('train', 'validation', 'test' 等)。
-
-        Yields:
-            Iterator[UnifiedSample]: 統一サンプル列。
-        """
-        is_fallback = split in ["validation", "val", "test"] and split != "validation"
-        hf_split = "validation" if split in ["validation", "val", "test"] else split
-        metadata_extra: dict[str, str] = {
-            "requested_split": split,
-            "actual_split": hf_split,
-        }
-        if is_fallback:
-            metadata_extra["fallback_reason"] = "test_split_unlabeled"
-
-        ds = load_dataset(
-            "shunk031/JGLUE",
-            data_dir="JNLI",
-            revision="refs/convert/parquet",
-            split=hf_split,
-        )
-        assert isinstance(ds, Dataset)
-        yield from self.convert_dataset(ds, split=split, metadata_extra=metadata_extra)

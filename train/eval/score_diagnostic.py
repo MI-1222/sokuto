@@ -28,7 +28,6 @@ from pathlib import Path
 from typing import Any
 
 from data.converters.jglue_jsts import JSTS_CRITERIA, JSTS_SCALE_MAX, JSTS_SCALE_MIN
-from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SEC,
@@ -37,6 +36,7 @@ from eval.collect_model_outputs import (
     write_jsonl,
 )
 from eval.metrics import ScoreMetrics, compute_score_metrics
+from eval.query import QueryFn, http_query_fn
 
 JSTS_DOMAIN = "jsts"
 """層別用のドメイン名。記録の `meta["domain"]` に入れる。"""

@@ -48,9 +48,9 @@ from google.protobuf.message import DecodeError
 
 from eval.batch_drift import BatchDriftReport, format_reports, run_drift_test
 from eval.batch_drift_cases import build_drift_items
-from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.collect_model_outputs import DEFAULT_TIMEOUT_SEC
 from eval.diagnostic_suite import ReferenceTimeSettings, managed_server
+from eval.query import QueryFn, http_query_fn
 from export.generate_parity_fixtures import generate_all_fixtures
 from export.graph_audit import QUANTIZATION_OP_TYPES
 

@@ -12,8 +12,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from eval.bench_adversarial import QueryFn
 from eval.collect_model_outputs import EvalItem, collect_outputs, write_jsonl
+from eval.query import QueryFn
 
 DEFAULT_PROGRESS_INTERVAL = 500
 """推論の進捗を表示する間隔 (件数) の既定値。"""

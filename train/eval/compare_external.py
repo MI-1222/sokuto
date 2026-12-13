@@ -14,7 +14,7 @@
 Jev (TypeSafe) と Gemini Decision 1 の接続先は持たない。どちらも、規約で結果の公表の可否を確かめられず、実測しないと決めたためである。
 加える場合は、`EndpointSpec` の種類と、`build_request`、`resolve_url`、`build_headers`、`unwrap_response` を足す。
 
-問い合わせの関数は、`eval.bench_adversarial` の `QueryFn` の型 (`(HTTP ステータス, 本文)` を返す) にそろえる。
+問い合わせの関数は、`eval.query` の `QueryFn` の型 (`(HTTP ステータス, 本文)` を返す) にそろえる。
 同じモジュールの `http_query_fn` は、パスが `/v1/systemone` に固定で、ヘッダーと応答の包みを扱えないため使わない。
 
 確率は、応答の `probabilities` を候補のキーから元のラベルに戻して集計する。予測は最大の確率の候補 (同率なら提示の順で先の候補)、
@@ -72,7 +72,6 @@ from typing import Any
 import httpx
 import numpy as np
 
-from eval.bench_adversarial import QueryFn
 from eval.collect_model_outputs import EvalItem, load_items
 from eval.external_load import (
     DEFAULT_AFTER_WAIT_SEC,
@@ -113,6 +112,7 @@ from eval.external_sets import (
     load_massive_descriptions,
     load_massive_rows,
 )
+from eval.query import SYSTEMONE_PATH, QueryFn
 from eval.significance import bootstrap_interval, mcnemar_test
 
 ENDPOINT_KINDS: tuple[str, ...] = ("sokuto", "laya", "workers-ai")
@@ -135,9 +135,6 @@ CLOUDFLARE_ACCOUNT_ENV = "CLOUDFLARE_ACCOUNT_ID"
 
 CLOUDFLARE_TOKEN_ENV = "CLOUDFLARE_AUTH_TOKEN"
 """Workers AI の API トークンを読む環境変数。"""
-
-SYSTEMONE_PATH = "/v1/systemone"
-"""手元のサーバーの推論のパス。"""
 
 QUESTION_ID = "q"
 """1 リクエストに入れる質問の ID。"""

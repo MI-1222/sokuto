@@ -48,7 +48,6 @@ from typing import Any
 import pyarrow.parquet as pq
 
 from data.hierarchical import HierarchicalMapping
-from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.choice_diagnostic import (
     DEFAULT_NUM_CANDIDATES,
     DEFAULT_SAMPLES_PATH,
@@ -66,6 +65,7 @@ from eval.ood_near import (
     split_intents,
     summarize_near_ood,
 )
+from eval.query import QueryFn, http_query_fn
 
 SCENARIOS: tuple[str, ...] = ("split", "banking_in_massive", "massive_in_banking")
 """評価のシナリオ。定義の詳細はモジュールの docstring を参照。"""

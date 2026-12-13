@@ -57,7 +57,6 @@ from typing import Any
 import numpy as np
 from scipy import stats
 
-from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SEC,
@@ -70,6 +69,7 @@ from eval.diagnostic_common import (
     require_text,
 )
 from eval.noul_diagnostic import DECISION_THRESHOLD, PROGRESS_INTERVAL
+from eval.query import QueryFn, http_query_fn
 
 DEFAULT_CHECKLIST_PATH = Path(__file__).parent / "noul_sets" / "checklist.json"
 """同梱の CheckList 形式の評価セットのパス。"""

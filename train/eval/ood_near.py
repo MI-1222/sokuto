@@ -46,7 +46,6 @@ from typing import Any
 
 import numpy as np
 
-from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.choice_diagnostic import (
     DEFAULT_NUM_CANDIDATES,
     DEFAULT_SAMPLES_PATH,
@@ -57,6 +56,7 @@ from eval.choice_diagnostic import (
 from eval.collect_model_outputs import DEFAULT_BASE_URL, DEFAULT_TIMEOUT_SEC, EvalItem
 from eval.diagnostic_common import collect_with_progress, make_ood_item, save_outputs
 from eval.metrics import roc_auc
+from eval.query import QueryFn, http_query_fn
 
 SCENARIOS: tuple[str, ...] = ("split", "drop_gold")
 """評価のシナリオ。定義の詳細はモジュールの docstring を参照。"""

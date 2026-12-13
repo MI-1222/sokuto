@@ -39,7 +39,6 @@ from typing import Any
 import numpy as np
 
 from eval.batch_drift_cases import build_drift_items
-from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SEC,
@@ -52,6 +51,7 @@ from eval.metrics import (
     compute_noul_metrics,
     compute_score_metrics,
 )
+from eval.query import QueryFn, http_query_fn
 
 DEFAULT_BATCH_SIZES: tuple[int, ...] = (2, 3, 4, 5, 6, 7, 8)
 """基準 (`batch_size=1`) と比べるバッチサイズの既定値。"""

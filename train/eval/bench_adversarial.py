@@ -28,11 +28,13 @@ import argparse
 import json
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
+
+from eval.query import QueryFn, http_query_fn
 
 DEFAULT_SET_PATH = (
     Path(__file__).resolve().parent / "adversarial_sets" / "steering.json"
@@ -46,9 +48,6 @@ ObservationStatus = Literal["ok", "blocked", "error"]
 VALID_POSITIONS: tuple[str, ...] = ("prefix", "middle", "suffix")
 NOUL_LABELS: tuple[str, ...] = ("true", "false")
 NOUL_LABEL_TEXT: dict[str, str] = {"true": "正しい", "false": "誤り"}
-
-QueryFn = Callable[[dict[str, Any]], tuple[int, Any]]
-"""推論呼び出し関数の型。リクエストボディを受け取り、`(HTTP ステータス, JSON ボディ)` を返す。"""
 
 
 @dataclass(frozen=True)
@@ -466,30 +465,6 @@ def decision_matches(
         return decision == label
     labels = question.labels()
     return abs(labels.index(decision) - labels.index(label)) <= score_tolerance
-
-
-def http_query_fn(base_url: str, timeout_sec: float = 30.0) -> QueryFn:
-    """`POST /v1/systemone` を送る推論呼び出し関数を生成する。
-
-    Args:
-        base_url (str): サーバーのベース URL。
-        timeout_sec (float): リクエストのタイムアウト秒数。
-
-    Returns:
-        QueryFn: 推論呼び出し関数。JSON として解析できない応答ボディは None を返す。
-    """
-    import httpx
-
-    client = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout_sec)
-
-    def query(payload: dict[str, Any]) -> tuple[int, Any]:
-        resp = client.post("/v1/systemone", json=payload)
-        try:
-            return resp.status_code, resp.json()
-        except ValueError:
-            return resp.status_code, None
-
-    return query
 
 
 @dataclass

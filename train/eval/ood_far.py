@@ -51,7 +51,6 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.choice_diagnostic import (
     DEFAULT_NUM_CANDIDATES,
     DEFAULT_SAMPLES_PATH,
@@ -72,6 +71,7 @@ from eval.ood_mid import (
     load_massive_samples,
 )
 from eval.ood_near import NearOodSummary, format_summary, summarize_near_ood
+from eval.query import QueryFn, http_query_fn
 
 SCENARIOS: tuple[str, ...] = (
     "jsquad_in_banking",

@@ -55,7 +55,6 @@ from typing import Any
 import numpy as np
 from scipy import stats
 
-from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SEC,
@@ -64,6 +63,7 @@ from eval.collect_model_outputs import (
     write_jsonl,
 )
 from eval.metrics import ScoreMetrics, compute_score_metrics
+from eval.query import QueryFn, http_query_fn
 
 SCALE_SIZES: tuple[int, ...] = (2, 3, 5, 6, 10)
 """評価する段階数 M。"""

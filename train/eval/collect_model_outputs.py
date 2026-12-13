@@ -49,7 +49,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from eval.bench_adversarial import QueryFn, http_query_fn
+from eval.query import QueryFn, http_query_fn
 
 DEFAULT_BASE_URL = "http://127.0.0.1:18080"
 """サーバーのベース URL の既定値。"""

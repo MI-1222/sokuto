@@ -69,7 +69,6 @@ from pathlib import Path
 from typing import Any
 
 from data.identifier import RUST_WHITESPACE, resolve_choice_description
-from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.choice_keysets import (
     DEFAULT_KEY_STYLE,
     KEY_STYLES,
@@ -83,6 +82,7 @@ from eval.collect_model_outputs import (
 )
 from eval.diagnostic_common import collect_with_progress, save_outputs
 from eval.metrics import adaptive_ece
+from eval.query import QueryFn, http_query_fn
 
 CONDITIONS: tuple[str, ...] = ("full", "none", "half", "symbol_full", "symbol_none")
 """診断の条件。定義の詳細はモジュールの docstring を参照。"""

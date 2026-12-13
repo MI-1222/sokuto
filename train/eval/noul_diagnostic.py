@@ -48,7 +48,6 @@ from typing import Any
 import numpy as np
 from scipy import stats
 
-from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SEC,
@@ -60,6 +59,7 @@ from eval.diagnostic_common import (
     collect_with_progress,
     require_text,
 )
+from eval.query import QueryFn, http_query_fn
 
 DEFAULT_QUESTION_PAIRS_PATH = (
     Path(__file__).parent / "noul_sets" / "question_pairs.json"

@@ -47,7 +47,6 @@ from calibration.config import matches_bucket_expr
 from contract import MAX_NUM_OPTIONS, MIN_NUM_OPTIONS
 from data.identifier import RUST_WHITESPACE
 from data.negative_sampler import NEGATIVE_OPTION_POOL
-from eval.bench_adversarial import QueryFn, http_query_fn
 from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SEC,
@@ -55,6 +54,7 @@ from eval.collect_model_outputs import (
     load_items,
 )
 from eval.diagnostic_common import collect_with_progress, save_outputs
+from eval.query import QueryFn, http_query_fn
 
 VIRTUAL_NONE_KEY = "__virtual_none__"
 """足す候補の識別子の基準。元の候補と重なる場合は、末尾に番号を足す。"""

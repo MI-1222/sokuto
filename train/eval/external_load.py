@@ -36,8 +36,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from eval.bench_adversarial import QueryFn
 from eval.external_metrics import summarize_latency
+from eval.query import QueryFn
 
 MIB = 1024 * 1024
 """1 MiB のバイト数。"""

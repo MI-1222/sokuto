@@ -36,7 +36,10 @@ from common.exit_codes import (
     EXIT_SUCCESS,
     exit_usage_error,
 )
-from eval.system.bench_counterfactual import CounterfactualEvaluator, SokutoDagExecutor
+from eval.counterfactual.bench_counterfactual import (
+    CounterfactualEvaluator,
+    SokutoDagExecutor,
+)
 from eval.system.bench_multiclass import MulticlassEvaluator
 
 WORKSPACE_ROOT = Path(__file__).resolve().parents[3]
@@ -158,7 +161,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--contrast-dir",
         type=str,
-        default="train/eval/system/contrast_sets",
+        default="train/eval/counterfactual/contrast_sets",
         help="Contrast Sets (反事実対照データ) ディレクトリパス。",
     )
     parser.add_argument(

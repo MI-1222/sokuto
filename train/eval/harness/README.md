@@ -1,6 +1,6 @@
 # eval/harness
 
-配布モデルを通す評価の基盤です。`eval/system` を除くサブパッケージは、ここの型と関数を使います。どのモジュールを使うかはサブパッケージで違うため、関係図を参照してください。`eval/external` は、HTTP の送信を自前で行い、型 (`QueryFn`、`EvalItem`)、項目の読み込み、エンドポイントのパス、検定を使います。`eval/system` は、SDK (`sokuto.schema`) と、モデル (`models/dual_seq.py`) を直接使います。
+配布モデルを通す評価の基盤です。`eval/system` と `eval/counterfactual` を除くサブパッケージは、ここの型と関数を使います。どのモジュールを使うかはサブパッケージで違うため、関係図を参照してください。`eval/external` は、HTTP の送信を自前で行い、型 (`QueryFn`、`EvalItem`)、項目の読み込み、エンドポイントのパス、検定を使います。`eval/system` は、SDK (`sokuto.schema`) と、モデル (`models/dual_seq.py`) を直接使います。
 
 ## ファイル
 

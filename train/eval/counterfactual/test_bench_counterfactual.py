@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from eval.system.bench_counterfactual import (
+from eval.counterfactual.bench_counterfactual import (
     CounterfactualEvaluator,
     is_minimum_line_only_for,
     misapplication_upper_bound,
@@ -215,7 +215,7 @@ def test_exit_criteria_fails_when_latency_exceeds_limit(
     import json
     import types
 
-    from eval.system import bench_counterfactual
+    from eval.counterfactual import bench_counterfactual
 
     clock = {"now": 0.0}
 
@@ -313,7 +313,7 @@ class _FakeClient:
 
 def test_adapter_extracts_label_steps_and_duration() -> None:
     """応答から、判定ラベル、ステップ数、サーバー側の所要時間の取り出しに成功。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     client = _FakeClient(_dag_response("overseas_fee", steps=3, duration_ms=9.25))
     result = SokutoDagExecutor(client).execute_dag({"dag_id": "x"}, "入力")
@@ -326,7 +326,7 @@ def test_adapter_extracts_label_steps_and_duration() -> None:
 
 def test_adapter_treats_escalation_as_no_decision() -> None:
     """エスカレーションで終了した応答が、判定なしとして扱われることの確認。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     client = _FakeClient(_dag_response(None, status="escalated", steps=1))
     result = SokutoDagExecutor(client).execute_dag({}, "入力")
@@ -336,7 +336,7 @@ def test_adapter_treats_escalation_as_no_decision() -> None:
 
 def test_adapter_rejects_non_choice_final_decision() -> None:
     """終端が Choice 以外の応答を、黙って誤答にせず拒否することの確認。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     response = _dag_response("free")
     response["final_decision"] = {"type": "noul", "noul": 0.9}
@@ -357,14 +357,14 @@ class _PredictClient:
 
 
 def _load_suite(name: str = "banking_fee"):
-    from eval.system.prompt_recipe import ContrastSetSuite
+    from eval.counterfactual.prompt_recipe import ContrastSetSuite
 
     return ContrastSetSuite.load_json(CONTRAST_DIR / f"{name}.json")
 
 
 def test_monolithic_builds_single_choice_from_terminal_nodes() -> None:
     """終端ノードのラベルと説明が、1 つの Choice 質問の候補になることの確認。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     suite = _load_suite()
     client = _PredictClient("free")
@@ -381,7 +381,7 @@ def test_monolithic_builds_single_choice_from_terminal_nodes() -> None:
 
 def test_monolithic_state_contains_policy_and_input() -> None:
     """State に規約文と入力文の両方が含まれることの確認。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     suite = _load_suite()
     client = _PredictClient("free")
@@ -393,7 +393,7 @@ def test_monolithic_state_contains_policy_and_input() -> None:
 
 def test_monolithic_compares_selected_label_with_expected() -> None:
     """選ばれたラベルと期待ラベルの一致で真偽を返すことの確認。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     suite = _load_suite()
     executor = SokutoDagExecutor(_PredictClient("free"))
@@ -441,7 +441,7 @@ def test_measured_latency_and_steps_cover_base_and_cf(tmp_path: Path) -> None:
 
 def test_monolithic_excludes_parallel_children_from_labels() -> None:
     """並列ノードの中間タスクが、単一パスの候補に含まれないことの確認。"""
-    from eval.system.bench_counterfactual import _terminal_label_descriptions
+    from eval.counterfactual.bench_counterfactual import _terminal_label_descriptions
 
     def choice(label: str) -> dict:
         return {
@@ -462,7 +462,7 @@ def test_monolithic_excludes_parallel_children_from_labels() -> None:
 
 def test_monolithic_rejects_dag_without_terminal_choice() -> None:
     """終端の Choice ノードが無い DAG を、空の候補で進めず拒否することの確認。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     suite = _load_suite()
     suite.dag_definition = {"nodes": {}}
@@ -474,7 +474,7 @@ def test_monolithic_rejects_dag_without_terminal_choice() -> None:
 
 def test_monolithic_reuses_model_class_for_same_labels() -> None:
     """同じ候補の呼び出しで、同一のモデルクラスが再利用されることの確認。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     suite = _load_suite()
     client = _PredictClient("free")
@@ -490,7 +490,7 @@ def test_monolithic_model_compiles_to_single_choice_question() -> None:
 
     from sokuto.schema.compiler import compile_schema
 
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     suite = _load_suite()
     client = _PredictClient("free")
@@ -508,7 +508,7 @@ def test_monolithic_model_compiles_to_single_choice_question() -> None:
 
 def test_adapter_ignores_final_decision_when_escalated() -> None:
     """エスカレーション時に、直前の非 Choice の `final_decision` が残っていても判定なしになることの確認。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     response = _dag_response(None, status="escalated")
     response["final_decision"] = {"type": "noul", "noul": 0.4}
@@ -519,7 +519,7 @@ def test_adapter_ignores_final_decision_when_escalated() -> None:
 
 def test_adapter_returns_no_decision_when_completed_without_final_decision() -> None:
     """完了したが `final_decision` が無い応答が、判定なしになることの確認。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     response = _dag_response(None, status="completed")
     result = SokutoDagExecutor(_FakeClient(response)).execute_dag({}, "入力")
@@ -551,7 +551,7 @@ def test_adapter_runs_through_evaluator(tmp_path: Path) -> None:
             label = next(label for text, label in expected.items() if text in state)
             return model_cls(decision=label)
 
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     result = CounterfactualEvaluator().evaluate_directory(
         tmp_path, simulated=False, dag_executor=SokutoDagExecutor(Client())
@@ -564,7 +564,7 @@ def test_adapter_runs_through_evaluator(tmp_path: Path) -> None:
 
 def test_adapter_uses_choice_not_final_node_name() -> None:
     """ラベルを `final_node` の名前ではなく `choice` から得ることの確認。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     response = _dag_response(
         "overseas_fee", final_node="decision_standard_overseas_fee"
@@ -575,7 +575,7 @@ def test_adapter_uses_choice_not_final_node_name() -> None:
 
 def test_terminal_labels_of_bundled_sets_match_expected_labels() -> None:
     """同梱の全ドメインで、終端ノードのラベルが期待ラベルの集合と一致することの確認。"""
-    from eval.system.bench_counterfactual import _terminal_label_descriptions
+    from eval.counterfactual.bench_counterfactual import _terminal_label_descriptions
 
     for name in ("banking_fee", "ecommerce_return", "security_triage"):
         suite = _load_suite(name)
@@ -587,7 +587,7 @@ def test_terminal_labels_of_bundled_sets_match_expected_labels() -> None:
 
 def test_terminal_labels_fall_back_to_label_for_null_description() -> None:
     """説明が null の候補が、識別子を説明とすることの確認。"""
-    from eval.system.bench_counterfactual import _terminal_label_descriptions
+    from eval.counterfactual.bench_counterfactual import _terminal_label_descriptions
 
     dag = {
         "nodes": {
@@ -603,7 +603,7 @@ def test_terminal_labels_fall_back_to_label_for_null_description() -> None:
 
 def test_terminal_labels_normalize_like_server() -> None:
     """空白のみの説明は識別子に、オブジェクトと配列は整列した JSON 文字列になることの確認。"""
-    from eval.system.bench_counterfactual import _terminal_label_descriptions
+    from eval.counterfactual.bench_counterfactual import _terminal_label_descriptions
 
     dag = {
         "nodes": {
@@ -630,7 +630,7 @@ def test_terminal_labels_normalize_like_server() -> None:
 
 def test_terminal_labels_reject_definition_without_nodes() -> None:
     """`nodes` を持たない DAG 定義が `KeyError` ではなく `ValueError` になることの確認。"""
-    from eval.system.bench_counterfactual import _terminal_label_descriptions
+    from eval.counterfactual.bench_counterfactual import _terminal_label_descriptions
 
     with pytest.raises(ValueError):
         _terminal_label_descriptions({})
@@ -638,7 +638,7 @@ def test_terminal_labels_reject_definition_without_nodes() -> None:
 
 def test_monolithic_models_do_not_mix_between_domains() -> None:
     """候補が異なるドメインを続けて実行しても、モデルが混ざらないことの確認。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     client = _PredictClient("free")
     executor = SokutoDagExecutor(client)
@@ -685,7 +685,7 @@ def test_adapter_through_evaluator_counts_errors_and_averages(tmp_path: Path) ->
         def predict(self, model_cls: Any, state: str):
             return model_cls(decision="free")
 
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     result = CounterfactualEvaluator().evaluate_directory(
         tmp_path, simulated=False, dag_executor=SokutoDagExecutor(Client())
@@ -725,7 +725,7 @@ def test_adapter_counts_monolithic_errors(tmp_path: Path) -> None:
         def predict(self, model_cls: Any, state: str):
             return model_cls(decision="normal_fee")
 
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     result = CounterfactualEvaluator().evaluate_directory(
         tmp_path, simulated=False, dag_executor=SokutoDagExecutor(Client())
@@ -750,7 +750,7 @@ def test_real_measurement_requires_executor() -> None:
         )
 
 
-# --- ノードごとの正解率 (到達可能性での判定) ---
+# ノードごとの正解率 (到達可能性での判定) のテスト。
 
 
 def _two_level_dag() -> dict:
@@ -798,7 +798,7 @@ def _two_level_dag() -> dict:
 
 def test_reachable_labels_collects_terminal_labels_per_node() -> None:
     """各ノードから到達できる終端ラベルの集合を求められることの確認。"""
-    from eval.system.bench_counterfactual import reachable_labels
+    from eval.counterfactual.bench_counterfactual import reachable_labels
 
     labels = reachable_labels(_two_level_dag())
     assert labels["a"] == {"free", "fee", "denied"}
@@ -808,7 +808,7 @@ def test_reachable_labels_collects_terminal_labels_per_node() -> None:
 
 def test_score_node_choices_marks_all_correct_on_expected_path() -> None:
     """期待ラベルへ至る経路では、全ノードが正解になることの確認。"""
-    from eval.system.bench_counterfactual import score_node_choices
+    from eval.counterfactual.bench_counterfactual import score_node_choices
 
     scores = score_node_choices(_two_level_dag(), ["a", "b", "fee"], "fee")
     assert scores == {"a": True, "b": True}
@@ -816,7 +816,7 @@ def test_score_node_choices_marks_all_correct_on_expected_path() -> None:
 
 def test_score_node_choices_blames_first_node_leaving_expected_labels() -> None:
     """期待ラベルへ到達できない分岐を選んだノードだけが誤りになり、終端ノードは採点されないことの確認。"""
-    from eval.system.bench_counterfactual import score_node_choices
+    from eval.counterfactual.bench_counterfactual import score_node_choices
 
     scores = score_node_choices(_two_level_dag(), ["a", "deny"], "fee")
     assert scores == {"a": False}
@@ -824,7 +824,7 @@ def test_score_node_choices_blames_first_node_leaving_expected_labels() -> None:
 
 def test_score_node_choices_blames_second_node_when_first_is_fine() -> None:
     """途中までは正しく、2 つ目の分岐で外れた場合に、そのノードだけが誤りになることの確認。"""
-    from eval.system.bench_counterfactual import score_node_choices
+    from eval.counterfactual.bench_counterfactual import score_node_choices
 
     scores = score_node_choices(_two_level_dag(), ["a", "b", "free"], "fee")
     assert scores == {"a": True, "b": False}
@@ -832,7 +832,7 @@ def test_score_node_choices_blames_second_node_when_first_is_fine() -> None:
 
 def test_score_node_choices_treats_escalation_as_error_at_last_node() -> None:
     """遷移先を持つノードで止まった場合 (エスカレーションなど) は、最後のノードが誤りになることの確認。"""
-    from eval.system.bench_counterfactual import score_node_choices
+    from eval.counterfactual.bench_counterfactual import score_node_choices
 
     scores = score_node_choices(_two_level_dag(), ["a", "b"], "fee")
     assert scores == {"a": True, "b": False}
@@ -840,14 +840,14 @@ def test_score_node_choices_treats_escalation_as_error_at_last_node() -> None:
 
 def test_score_node_choices_returns_empty_for_empty_path() -> None:
     """経路が空 (経路を返さない実行器) なら、採点対象が無いことの確認。"""
-    from eval.system.bench_counterfactual import score_node_choices
+    from eval.counterfactual.bench_counterfactual import score_node_choices
 
     assert score_node_choices(_two_level_dag(), [], "fee") == {}
 
 
 def test_adapter_extracts_execution_path() -> None:
     """応答の経路 (`execution_path`) が、実行結果に引き継がれることの確認。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     response = _dag_response("fee")
     response["execution_path"] = ["a", "b", "fee"]
@@ -857,8 +857,11 @@ def test_adapter_extracts_execution_path() -> None:
 
 def test_evaluate_suite_reports_node_accuracy_from_real_paths() -> None:
     """実測では、ノードごとの到達数と正解数が集計されることの確認。"""
-    from eval.system.bench_counterfactual import CounterfactualEvaluator, DagExecution
-    from eval.system.prompt_recipe import ContrastPair, ContrastSetSuite
+    from eval.counterfactual.bench_counterfactual import (
+        CounterfactualEvaluator,
+        DagExecution,
+    )
+    from eval.counterfactual.prompt_recipe import ContrastPair, ContrastSetSuite
 
     dag = _two_level_dag()
     pairs = [
@@ -907,7 +910,7 @@ def test_evaluate_suite_reports_node_accuracy_from_real_paths() -> None:
 
 def test_evaluate_suite_omits_node_accuracy_when_simulated() -> None:
     """シミュレーションでは、ノードごとの正解率を出さないことの確認。"""
-    from eval.system.bench_counterfactual import CounterfactualEvaluator
+    from eval.counterfactual.bench_counterfactual import CounterfactualEvaluator
 
     suite = _load_suite("banking_fee")
     assert CounterfactualEvaluator().evaluate_suite(suite).dag_node_accuracy is None
@@ -915,7 +918,7 @@ def test_evaluate_suite_omits_node_accuracy_when_simulated() -> None:
 
 def test_reachable_labels_terminates_on_cycle() -> None:
     """循環を含む DAG でも、到達可能なラベルの集合を求めて停止することの確認。"""
-    from eval.system.bench_counterfactual import reachable_labels
+    from eval.counterfactual.bench_counterfactual import reachable_labels
 
     dag = _two_level_dag()
     # b の偽側を a へ戻す循環にする。
@@ -927,7 +930,7 @@ def test_reachable_labels_terminates_on_cycle() -> None:
 
 def test_reachable_labels_follows_parallel_join_node() -> None:
     """並列ノードは、合流先 (`join_node`) の先へ到達できるものとして扱うことの確認。"""
-    from eval.system.bench_counterfactual import reachable_labels
+    from eval.counterfactual.bench_counterfactual import reachable_labels
 
     dag = _two_level_dag()
     dag["nodes"]["p"] = {
@@ -940,7 +943,7 @@ def test_reachable_labels_follows_parallel_join_node() -> None:
 
 def test_score_node_choices_accepts_branch_reaching_expected_via_both_sides() -> None:
     """どちらの分岐からも期待ラベルへ到達できるノードは、どちらを選んでも正解になることの確認。"""
-    from eval.system.bench_counterfactual import score_node_choices
+    from eval.counterfactual.bench_counterfactual import score_node_choices
 
     dag = _two_level_dag()
     dag["nodes"]["deny"] = dag["nodes"]["fee"]  # a の偽側も fee へ到達する。
@@ -950,7 +953,7 @@ def test_score_node_choices_accepts_branch_reaching_expected_via_both_sides() ->
 
 def test_score_node_choices_keeps_last_score_for_revisited_node() -> None:
     """同じノードを複数回通った場合は、最後の採点が残ることの確認。"""
-    from eval.system.bench_counterfactual import score_node_choices
+    from eval.counterfactual.bench_counterfactual import score_node_choices
 
     dag = _two_level_dag()
     dag["nodes"]["b"]["conditions"][1]["target_node"] = "a"
@@ -961,7 +964,7 @@ def test_score_node_choices_keeps_last_score_for_revisited_node() -> None:
 
 def test_score_node_choices_does_not_score_multi_label_terminal() -> None:
     """複数ラベルを持つ終端ノードも、採点の対象外であることの確認。"""
-    from eval.system.bench_counterfactual import score_node_choices
+    from eval.counterfactual.bench_counterfactual import score_node_choices
 
     dag = _two_level_dag()
     dag["nodes"]["fee"]["question"]["criteria"] = {"fee": "手数料", "free": "無料"}
@@ -971,7 +974,7 @@ def test_score_node_choices_does_not_score_multi_label_terminal() -> None:
 
 def test_adapter_extracts_execution_path_on_escalation() -> None:
     """エスカレーション応答でも、経路が実行結果に引き継がれることの確認。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     response = _dag_response(None, status="escalated", steps=2)
     response["execution_path"] = ["a", "b"]
@@ -982,7 +985,10 @@ def test_adapter_extracts_execution_path_on_escalation() -> None:
 
 def test_evaluate_suite_omits_node_accuracy_when_executor_returns_no_path() -> None:
     """実測でも、経路を返さない実行器ではノードごとの正解率が出ないことの確認。"""
-    from eval.system.bench_counterfactual import CounterfactualEvaluator, DagExecution
+    from eval.counterfactual.bench_counterfactual import (
+        CounterfactualEvaluator,
+        DagExecution,
+    )
 
     suite = _load_suite("banking_fee")
 
@@ -1004,7 +1010,7 @@ def test_evaluate_suite_omits_node_accuracy_when_executor_returns_no_path() -> N
 @pytest.mark.parametrize("name", ["banking_fee", "ecommerce_return", "security_triage"])
 def test_bundled_dags_reach_every_expected_label_from_entry(name: str) -> None:
     """同梱の対照セットで、入口ノードから、すべての期待ラベルへ到達できることの確認。"""
-    from eval.system.bench_counterfactual import reachable_labels
+    from eval.counterfactual.bench_counterfactual import reachable_labels
 
     suite = _load_suite(name)
     labels = reachable_labels(suite.dag_definition)[suite.dag_definition["entry_node"]]
@@ -1012,3 +1018,18 @@ def test_bundled_dags_reach_every_expected_label_from_entry(name: str) -> None:
         p.expected_cf for p in suite.pairs
     }
     assert expected <= labels
+
+
+def test_counterfactual_evaluator_simulated() -> None:
+    """反事実評価エンジンが単一パスと DAG の誤適用率差を正確に捉えることを検証する。"""
+    evaluator = CounterfactualEvaluator()
+    res = evaluator.evaluate_directory(CONTRAST_DIR, simulated=True)
+
+    assert res.overall_total_pairs >= 150
+    # 単一パスでの誤適用率は 15% 以上。
+    assert res.overall_monolithic_misapplication_rate > 0.15
+    # シミュレーションの DAG の誤適用率は 3.0% 未満。
+    assert res.overall_dag_misapplication_rate < 0.030
+    assert res.overall_dag_pair_consistency > 0.970
+    # 合否は点推定ではなく、片側 95% 上限が 2.0% 未満かで決まる。
+    assert res.exit_criteria_met is (res.dag_misapplication_upper_95 < 0.020)

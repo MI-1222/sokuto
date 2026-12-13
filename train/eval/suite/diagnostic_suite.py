@@ -67,6 +67,7 @@ from eval.choice.choice_items import (
     INCLUDE_CATCH_ALL_OPTION,
     add_include_catch_all_argument,
 )
+from eval.counterfactual.prompt_recipe import CONTRAST_SETS_DIR
 from eval.harness.metrics import load_records
 from eval.harness.server import (
     DEFAULT_PORT,
@@ -89,7 +90,6 @@ from eval.suite.suite_metrics import (
     format_quartile_line,
     group_by_condition,
 )
-from eval.system.prompt_recipe import CONTRAST_SETS_DIR
 
 CHOICE_MODULE = "eval.choice.choice_diagnostic"
 """Choice の診断用評価のモジュール名。"""
@@ -573,7 +573,7 @@ def run_counterfactual(
     """
     from sokuto.schema.client import SokutoClient
 
-    from eval.system.bench_counterfactual import (
+    from eval.counterfactual.bench_counterfactual import (
         CounterfactualEvaluator,
         SokutoDagExecutor,
     )

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from eval.system.bench_counterfactual import SokutoDagExecutor
+from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 from eval.system.eval_exit_criteria import (
     CriterionResult,
     SubsystemEvaluationReport,
@@ -41,7 +41,7 @@ def test_rule_misapplication_is_not_applicable_when_simulated() -> None:
     """シミュレーションのとき、誤適用率の基準が判定対象外になり、失敗にならないことの確認。"""
     report = evaluate_dag_control(
         banking77_path=WORKSPACE_ROOT / "train/data/benchmarks/banking77_ja_test.jsonl",
-        contrast_dir=WORKSPACE_ROOT / "train/eval/system/contrast_sets",
+        contrast_dir=WORKSPACE_ROOT / "train/eval/counterfactual/contrast_sets",
         simulated=True,
         skip_rust=True,
     )
@@ -132,7 +132,7 @@ def test_rule_misapplication_stays_not_applicable_when_simulated_with_executor()
 
     report = evaluate_dag_control(
         banking77_path=WORKSPACE_ROOT / "train/data/benchmarks/banking77_ja_test.jsonl",
-        contrast_dir=WORKSPACE_ROOT / "train/eval/system/contrast_sets",
+        contrast_dir=WORKSPACE_ROOT / "train/eval/counterfactual/contrast_sets",
         simulated=True,
         skip_rust=True,
         dag_executor=Unused(),
@@ -147,8 +147,8 @@ def test_rule_misapplication_is_judged_with_real_measurement(
     """実行器を渡した実測で、誤適用率が判定され、DAG 実行器が使われることの確認。"""
     import types
 
+    from eval.counterfactual.prompt_recipe import ContrastSetSuite
     from eval.system.bench_multiclass import MulticlassEvaluator
-    from eval.system.prompt_recipe import ContrastSetSuite
 
     monkeypatch.setattr(
         MulticlassEvaluator,
@@ -159,7 +159,7 @@ def test_rule_misapplication_is_judged_with_real_measurement(
             )
         },
     )
-    contrast_dir = WORKSPACE_ROOT / "train/eval/system/contrast_sets"
+    contrast_dir = WORKSPACE_ROOT / "train/eval/counterfactual/contrast_sets"
     expected: dict[str, str] = {}
     for path in contrast_dir.glob("*.json"):
         for pair in ContrastSetSuite.load_json(path).pairs:
@@ -218,7 +218,7 @@ def test_evaluate_dag_control_rejects_real_measurement_without_executor(
         evaluate_dag_control(
             banking77_path=WORKSPACE_ROOT
             / "train/data/benchmarks/banking77_ja_test.jsonl",
-            contrast_dir=WORKSPACE_ROOT / "train/eval/system/contrast_sets",
+            contrast_dir=WORKSPACE_ROOT / "train/eval/counterfactual/contrast_sets",
             simulated=False,
             skip_rust=True,
         )
@@ -252,8 +252,8 @@ def test_rule_misapplication_fails_with_one_error(
     """実測で誤りが 1 件あると、誤適用率の基準が不合格になることの確認。"""
     import types
 
+    from eval.counterfactual.prompt_recipe import ContrastSetSuite
     from eval.system.bench_multiclass import MulticlassEvaluator
-    from eval.system.prompt_recipe import ContrastSetSuite
 
     monkeypatch.setattr(
         MulticlassEvaluator,
@@ -264,7 +264,7 @@ def test_rule_misapplication_fails_with_one_error(
             )
         },
     )
-    contrast_dir = WORKSPACE_ROOT / "train/eval/system/contrast_sets"
+    contrast_dir = WORKSPACE_ROOT / "train/eval/counterfactual/contrast_sets"
     expected: dict[str, str] = {}
     wrong_state = ""
     for path in sorted(contrast_dir.glob("*.json")):
@@ -371,8 +371,8 @@ def test_evaluate_schema_overhead_restores_all_fields() -> None:
 
 def test_default_contrast_dir_points_to_bundled_sets() -> None:
     """`--contrast-dir` の既定値と `CONTRAST_SETS_DIR` は、どちらも同梱の対照セットを指す。"""
+    from eval.counterfactual.prompt_recipe import CONTRAST_SETS_DIR
     from eval.system import eval_exit_criteria
-    from eval.system.prompt_recipe import CONTRAST_SETS_DIR
 
     contrast_dir = WORKSPACE_ROOT / eval_exit_criteria.parse_args([]).contrast_dir
     assert contrast_dir.resolve() == CONTRAST_SETS_DIR

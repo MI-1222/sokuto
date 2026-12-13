@@ -820,7 +820,7 @@ def fake_evaluator(
     monkeypatch: pytest.MonkeyPatch,
 ) -> type[FakeCounterfactualEvaluator]:
     """対照セットの評価を代わりのクラスで置き換える。"""
-    from eval.system import bench_counterfactual
+    from eval.counterfactual import bench_counterfactual
 
     FakeCounterfactualEvaluator.calls = []
     FakeCounterfactualEvaluator.error = None
@@ -834,7 +834,7 @@ def test_run_counterfactual_writes_result(
     tmp_path: Path, fake_evaluator: type[FakeCounterfactualEvaluator]
 ) -> None:
     """同梱の対照セットをサーバーの DAG 実行で評価し、結果と表示を書くことを確かめる。"""
-    from eval.system.bench_counterfactual import SokutoDagExecutor
+    from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
 
     step_dir, log_path = tmp_path / "counterfactual", tmp_path / "counterfactual.txt"
     diagnostic_suite.run_counterfactual("http://127.0.0.1:1", step_dir, log_path, 5.0)

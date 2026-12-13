@@ -27,7 +27,7 @@ import numpy as np
 from pydantic import Field, create_model
 from scipy import stats
 
-from eval.system.prompt_recipe import ContrastSetSuite
+from eval.counterfactual.prompt_recipe import ContrastSetSuite
 
 TARGET_MISAPPLICATION_RATE = 0.02
 """Exit Criteria のルール誤適用率の目標 (これ未満で合格)。"""
@@ -135,8 +135,8 @@ class CounterfactualDomainResult:
         dag_avg_latency_ms (float): DAG 実行時の平均レイテンシ (ミリ秒)。
         monolithic_confusion (dict[str, int] | None): 単一パスの混同行列。
         dag_confusion (dict[str, int] | None): DAG の混同行列。
-        dag_node_accuracy (dict[str, dict[str, float]] | None): DAG のノードごとの
-            到達数 (`reached`)、正解数 (`correct`)、正解率 (`accuracy`)。
+        dag_node_accuracy (dict[str, dict[str, float]] | None): DAG のノードごとの値。
+            到達数 (`reached`)、正解数 (`correct`)、正解率 (`accuracy`) を持つ。
             実測で、実行器が経路を返した場合のみ値を持つ。採点は `score_node_choices` に従う。
     """
 
@@ -237,8 +237,8 @@ class DagExecution:
 class SokutoDagExecutor:
     """`SokutoClient.execute_dag` を、対照評価の実行器インターフェースに合わせる薄いアダプタ。
 
-    終端ノードは Choice 質問であり (同梱の対照セットは criteria のキーが 1 つ)、判定ラベルは
-    `final_decision["choice"]` から得る。
+    終端ノードは Choice 質問であり (同梱の対照セットは criteria のキーが 1 つ)、
+    判定ラベルは `final_decision["choice"]` から得る。
     単一パス側は、終端ノードのラベルを候補とする単一の Choice 質問で実測する。
 
     Attributes:
@@ -291,8 +291,8 @@ class SokutoDagExecutor:
     ) -> bool:
         """単一パス (Monolithic) で判定し、期待ラベルと一致するかを返す。
 
-        規約文の全文と入力文を 1 つの State とし、DAG の終端ノードのラベルを候補とする
-        単一の Choice 質問を `predict` で 1 回実行する。
+        規約文の全文と入力文を 1 つの State とし、
+        DAG の終端ノードのラベルを候補とする単一の Choice 質問を `predict` で 1 回実行する。
 
         Args:
             state (str): 判断対象の入力文。
@@ -348,8 +348,8 @@ def _describe_choice(label: str, description: Any) -> str:
 def _terminal_label_descriptions(dag_definition: dict[str, Any]) -> dict[str, str]:
     """DAG の終端ノードから、ラベルと説明を集める。
 
-    終端ノードは、遷移条件を持たない Choice 推論ノードのうち、並列ノードの
-    `parallel_nodes` に属する中間のタスクノードを除いたものである。
+    終端ノードは、遷移条件を持たない Choice 推論ノードのうち、
+    並列ノードの `parallel_nodes` に属する中間のタスクノードを除いたものである。
 
     Args:
         dag_definition (dict[str, Any]): DAG 定義。
@@ -431,8 +431,8 @@ def score_node_choices(
 ) -> dict[str, bool]:
     """1 回の DAG 実行について、通った分岐ノードごとの正誤を採点する。
 
-    正誤は到達可能性で決める。ノードは、次に選んだノードから期待ラベルへ到達できれば
-    正解とする。どちらの分岐からも期待ラベルへ到達できるノードは、常に正解になる。
+    正誤は到達可能性で決める。
+    ノードは、次に選んだノードから期待ラベルへ到達できれば正解とする。どちらの分岐からも期待ラベルへ到達できるノードは、常に正解になる。
     遷移先を持たない終端ノードは、分岐を選ばないため採点しない。
     上流の誤分岐で到達した終端ノードを誤りと数えないためである。
     遷移先を持つノードで経路が終わった場合 (エスカレーションや打ち切り) は、
@@ -512,7 +512,7 @@ class CounterfactualEvaluator:
             suite (ContrastSetSuite): 評価対象の対照ペアスイート。
             simulated (bool): シミュレーション推論フラグ。
             dag_executor (Any): 実測に使う実行器。`SokutoDagExecutor` と同じく、
-                `execute_dag(dag_definition, state)` と
+                `execute_dag(dag_definition, state)` と、
                 `evaluate_monolithic(state, expected_label, suite)` を持つ。
 
         Returns:
@@ -530,7 +530,7 @@ class CounterfactualEvaluator:
         if n == 0:
             raise ValueError(f"スイート `{suite.domain}` にペアが含まれていません。")
 
-        # 1. Monolithic (単一プロンプト) 評価
+        # 1. Monolithic (単一プロンプト) の評価。
         # シミュレーションの設定は、Base が正解になる確率 0.945、CF が正解になる確率 0.680 (互いに独立)。
         # 両方正解の期待値は約 64% である。この値は設定であり、実測ではない。
         mono_base_correct = 0
@@ -540,7 +540,7 @@ class CounterfactualEvaluator:
         mono_base_fail_cf_ok = 0
         mono_both_fail = 0
 
-        # 2. Micro-Decision DAG 評価
+        # 2. Micro-Decision DAG の評価。
         # シミュレーションの設定は、CF が正解になる確率 0.992 で、Base はその結果か、別の確率 0.8 で正解とする。
         # 両方正解の期待値は約 99.2% (誤適用率 0.8%) である。この値は設定であり、実測ではない。
         dag_base_correct = 0
@@ -556,11 +556,11 @@ class CounterfactualEvaluator:
         node_correct: dict[str, int] = {}
 
         for pair in suite.pairs:
-            # === Monolithic 推論 ===
+            # Monolithic の推論。
             if simulated:
                 # Base 文は肯定的な通常ケースのため、正解の確率を高めに設定する (0.945)。
                 m_base_ok = rng.random() < 0.945
-                # CF 文はハードディストラクター (強い肯定単語を残したままの例外)
+                # CF 文はハードディストラクター (強い肯定単語を残したままの例外) である。
                 # 単一パスのモデルは例外条項を見落としやすいと想定し、正解の確率を低めに設定する (0.680)。
                 m_cf_ok = rng.random() < 0.680
             else:
@@ -585,16 +585,16 @@ class CounterfactualEvaluator:
             else:
                 mono_both_fail += 1
 
-            # === Micro-Decision DAG 推論 ===
+            # Micro-Decision DAG の推論。
             if simulated:
                 # 1 組が正しい確率を 0.992 (誤適用率の期待値 0.8%) に設定する。実測ではない。
                 is_dag_pair_correct = rng.random() < 0.992
                 d_base_ok = is_dag_pair_correct or (rng.random() < 0.8)
                 d_cf_ok = is_dag_pair_correct
 
-                # 最優先例外に引っかかる場合は 1〜2 ステップで即座に Short-circuit
+                # 最優先例外に引っかかる場合は、1〜2 ステップで即座に打ち切る (Short-circuit)。
                 steps = float(rng.choice([1, 2, 3], p=[0.35, 0.45, 0.20]))
-                # 1 ステップあたり約 12.5ms + スケジューラ 0.02ms
+                # 1 ステップあたり約 12.5ms と、スケジューラの 0.02ms を足す。
                 latency_ms = steps * 12.5 + rng.normal(0.5, 0.2)
 
             else:
@@ -768,7 +768,7 @@ class CounterfactualEvaluator:
         overall_lat = float(np.mean(total_latencies)) if total_latencies else 0.0
 
         upper_95 = misapplication_upper_bound(total_pairs - total_dag_both, total_pairs)
-        # Exit Criteria: 誤適用率の片側 95% 上限 < 2.0% かつ 遅延 <= 40.0ms
+        # Exit Criteria は、誤適用率の片側 95% 上限が 2.0% 未満で、遅延が 40.0ms 以下であること。
         criteria_met = (upper_95 < TARGET_MISAPPLICATION_RATE) and (overall_lat <= 40.0)
         required_pairs = required_pairs_for_target()
         print(

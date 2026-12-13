@@ -77,7 +77,7 @@ fn load_contrast_suite(filename: &str) -> ContrastSetSuiteJson {
     let path = workspace_root()
         .join("train")
         .join("eval")
-        .join("system")
+        .join("counterfactual")
         .join("contrast_sets")
         .join(filename);
     let content = std::fs::read_to_string(&path).unwrap_or_else(|e| {

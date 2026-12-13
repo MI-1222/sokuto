@@ -1,13 +1,13 @@
 """Sokuto 学習パイプラインの統一エントリーポイントモジュール。
 
 CLI 引数を解析し、SFT (教師あり指示学習) パイプラインを実行する。
-`training.run_sft` の `main` と同じ処理である。
+`training.sft.run_sft` の `main` と同じ処理である。
 """
 
 import sys
 from collections.abc import Sequence
 
-from training import run_sft
+from training.sft import run_sft
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -294,7 +294,7 @@ def _(
         from data.builders import UnifiedDatasetBuilder
         from models.backbone import prepare_backbone_and_tokenizer
         from models.decision_head import JevDecisionModel
-        from training.sft_data import SFTDataset, sft_collate_fn
+        from training.sft.sft_data import SFTDataset, sft_collate_fn
 
         ckpt_dir = Path(active_config.checkpoint_path)
         base_model_id = "answerdotai/ModernBERT-base"

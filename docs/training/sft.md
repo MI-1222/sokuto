@@ -52,7 +52,7 @@ flowchart TD
 ## 2. 3 系統 Differential LR (層別学習率制御)
 
 モデルの各層は初期状態と役割が大きく異なるため、
-単一の学習率ではなく 3 系統の Differential Learning Rate を設定しています([`train/training/optim.py`](../../train/training/optim.py))。
+単一の学習率ではなく 3 系統の Differential Learning Rate を設定しています([`train/training/sft/optim.py`](../../train/training/sft/optim.py))。
 
 | パラメータグループ | 推奨学習率 | 主な対象層                                                                           | 設計意図・過去の改善理由                                                                                   |
 | :----------------- | :--------- | :----------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------- |
@@ -69,7 +69,7 @@ flowchart TD
 ## 3. 複合損失エンジン (`JevMultiTaskLoss`)
 
 可変候補数に対応するバッチにおいて、
-パディング領域への確率漏洩を遮断しつつ、各決定タスクに適合した損失を計算します([`train/training/loss.py`](../../train/training/loss.py))。
+パディング領域への確率漏洩を遮断しつつ、各決定タスクに適合した損失を計算します([`train/training/losses/loss.py`](../../train/training/losses/loss.py))。
 
 既定の損失は、Choice が CE、Score が RPS、Noul が BCE です。
 ラベル平滑化、Focal Loss、EMD、ASL、InfoNCE は、設定で指定したときだけ使う任意の損失です。
@@ -143,7 +143,7 @@ State の文脈埋め込み $h_{\text{state}}$ と、
 
 ### 5.1 設定ファイル (`config.yaml`)
 
-基本設定は [`train/training/config.py`](../../train/training/config.py) に定義されていますが、
+基本設定は [`train/training/sft/config.py`](../../train/training/sft/config.py) に定義されていますが、
 パラメータを一括カスタマイズしたい場合は、
 以下のような YAML ファイルを作成して `--config <設定ファイルパス>` で読み込ませることができます。
 
@@ -194,7 +194,7 @@ output_dir: 'runs/sft'
 
 ### 5.2 コマンドライン実行
 
-`train/` ディレクトリに移動し、`main.py` または `training.run_sft` を実行します。
+`train/` ディレクトリに移動し、`main.py` または `training.sft.run_sft` を実行します。
 
 ```bash
 cd train
@@ -221,7 +221,7 @@ uv run python main.py \
 ### 5.3 検証メトリクスと最良モデルの選定
 
 検証フェーズでは、各エポック終了時に Choice(50%)、Score(25%)、Noul(25%)の加重平均からなる複合メトリクス `composite_metric` を算出し、
-最良チェックポイント(`best_checkpoint/`)を自動保存します([`train/training/metrics.py`](../../train/training/metrics.py))。
+最良チェックポイント(`best_checkpoint/`)を自動保存します([`train/training/sft/metrics.py`](../../train/training/sft/metrics.py))。
 
 $$\text{composite\_metric} = 0.50 \times \text{Acc}_{\text{choice}} + 0.25 \times \max(0.0, 1.0 - \min(\text{MAE}_{\text{score}}, 1.0)) + 0.25 \times \text{Acc}_{\text{noul}}$$
 

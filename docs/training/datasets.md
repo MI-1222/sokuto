@@ -67,7 +67,7 @@ classDiagram
 
 > [!NOTE]
 > 配布中の Tier 1 / Tier 2 は、JGLUE の 4 種 (`jglue_marc_ja`、`jglue_jnli`、`jglue_jsts`、`jglue_jcommonsenseqa`) だけで学習しています。
-> `train/training/config.py` の `dataset_names` の既定も、この 4 種です。
+> `train/training/sft/config.py` の `dataset_names` の既定も、この 4 種です。
 > `banking77`、`clinc150`、`sst5`、`mnli_*`、`ag_news` は英語のコーパスで、配布モデルの学習には使っていません。
 > `synthetic_*` を指定しても、`synthetic_all.jsonl` が無い場合は、警告を出して 0 件として扱います。
 

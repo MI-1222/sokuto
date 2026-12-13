@@ -259,7 +259,7 @@ class TestUnifiedDatasetBuilderIntegration:
     def test_builder_negative_injection(self) -> None:
         """`stream_samples` の結果を `negative_injector.inject` に渡すと、train にだけ混入されることを検証する。
 
-        train は `training.sft_data` と同じ手順である。validation は、`inject` が混入しないことを確かめる。
+        train は `training.sft.sft_data` と同じ手順である。validation は、`inject` が混入しないことを確かめる。
         """
         dummy_samples = [_create_dummy_choice_sample(f"choice_{i}") for i in range(60)]
         builder = UnifiedDatasetBuilder(seed=42, negative_ratio=0.15)

@@ -45,7 +45,7 @@ from testing.onnx_graphs import (
     constant_weight_matmul_names,
     two_stage_model,
 )
-from training.rlcd_config import RLCDConfig
+from training.rlcd.rlcd_config import RLCDConfig
 
 
 @pytest.mark.parametrize("head_op", ["MatMul", "Gemm"])

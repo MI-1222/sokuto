@@ -47,7 +47,7 @@ flowchart TD
 
 ## 2. 厳密適格スコアリング規則 (Strictly Proper Scoring Rules)
 
-`train/training/scoring.py` に実装されている 4 種類の適格スコアリング関数を解説します。
+`train/training/rlcd/scoring.py` に実装されている 4 種類の適格スコアリング関数を解説します。
 各スコアリング関数の理論的証明については、
 [アーキテクチャ: プリミティブ数理 (docs/architecture/primitives.md)](../architecture/primitives.md) を参照してください。
 
@@ -83,7 +83,7 @@ $$S_{\text{rps}}(p, y) = 1.0 - \frac{1}{K-1} \sum_{m=1}^{K-1} \left( \sum_{k=1}^
 
 ## 3. 最適化方式: GRPO と Listwise DPO
 
-`train/training/rlcd_trainer.py` では 2 種類の最適化方式をサポートしています。
+`train/training/rlcd/rlcd_trainer.py` では 2 種類の最適化方式をサポートしています。
 
 1. **GRPO (Group Relative Policy Optimization)**:
    単一の入力サンプルに対し、ロジット空間でガウス摂動 $\mathcal{N}(0, \sigma^2)$(デフォルト $\sigma=0.10$)を加えた $G$ 個の摂動出力候補を生成。グループ内の平均報酬 $\bar{R}$ と標準偏差 $\sigma_R$ で正規化した相対アドバンテージ $A_g = \frac{R_g - \bar{R}}{\sigma_R}$ を用いて方策勾配更新を行います。
@@ -116,13 +116,13 @@ RLCD が較正誤差や位置バイアスを減らすかどうかは、現行の
 
 ### 5.1 コマンドライン実行
 
-SFT で出力された最良チェックポイントを指定し、`training.run_rlcd` を実行します。
+SFT で出力された最良チェックポイントを指定し、`training.rlcd.run_rlcd` を実行します。
 
 ```bash
 cd train
 
 # Tier 2 (310M) RLCD (GRPO モード) の実行
-uv run python -m training.run_rlcd \
+uv run python -m training.rlcd.run_rlcd \
   --checkpoint-dir runs/sft_tier2/best_checkpoint \
   --output-dir runs/rlcd_tier2 \
   --optimization-mode grpo \
@@ -132,7 +132,7 @@ uv run python -m training.run_rlcd \
   --learning-rate 5.0e-5
 
 # (参考) Listwise DPO モードでの実行
-uv run python -m training.run_rlcd \
+uv run python -m training.rlcd.run_rlcd \
   --checkpoint-dir runs/sft_tier2/best_checkpoint \
   --output-dir runs/rlcd_tier2_dpo \
   --optimization-mode listwise_dpo \
@@ -148,10 +148,10 @@ uv run python -m training.run_rlcd \
 cd train
 
 # 厳密適格スコア関数のユニットテスト
-uv run pytest training/test_scoring.py -v
+uv run pytest training/rlcd/test_scoring.py -v
 
 # RLCD パイプライン・損失関数のユニットテスト
-uv run pytest training/test_rlcd.py -v
+uv run pytest training/rlcd/test_rlcd.py -v
 ```
 
 RLCD 完了後、

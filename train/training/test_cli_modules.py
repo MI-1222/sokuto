@@ -9,12 +9,12 @@ from testing.cli import (
     assert_import_leaves_root_logger_unconfigured,
     assert_main_configures_logging_and_reads_argv,
 )
-from training import run_sft
+from training.sft import run_sft
 
 CLI_MODULES: tuple[str, ...] = (
-    "training.run_sft",
-    "training.run_hierarchical_sft",
-    "training.run_rlcd",
+    "training.sft.run_sft",
+    "training.hierarchical.run_hierarchical_sft",
+    "training.rlcd.run_rlcd",
 )
 """確かめるコマンドのモジュール。"""
 
@@ -58,7 +58,7 @@ def test_main_entry_delegates_to_run_sft_main(monkeypatch: pytest.MonkeyPatch) -
 
 def test_run_rlcd_exits_with_usage_error_without_sft_config(tmp_path: Path) -> None:
     """チェックポイントに SFT の設定が無い場合は、学習を始めずに終了コード 2 で止まる。"""
-    from training import run_rlcd
+    from training.rlcd import run_rlcd
 
     with pytest.raises(SystemExit, match="SFT 設定が見つかりません") as raised:
         run_rlcd.main(["--checkpoint-dir", str(tmp_path)])
@@ -69,9 +69,9 @@ def test_run_rlcd_exits_with_usage_error_without_sft_config(tmp_path: Path) -> N
 @pytest.mark.parametrize(
     ("module", "option"),
     [
-        ("training.run_sft", "--config"),
-        ("training.run_hierarchical_sft", "--config"),
-        ("training.run_hierarchical_sft", "--mapping-path"),
+        ("training.sft.run_sft", "--config"),
+        ("training.hierarchical.run_hierarchical_sft", "--config"),
+        ("training.hierarchical.run_hierarchical_sft", "--mapping-path"),
     ],
 )
 def test_training_commands_exit_with_usage_error_for_missing_files(

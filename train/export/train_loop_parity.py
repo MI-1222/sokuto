@@ -10,7 +10,7 @@
     3. 同じバッチを、学習時と同じトークン列のまま ONNX へ直接入れ、同じ集計を行う。
        `op_indices` の無効な枠は -1 にし、系列長はサーバーと同じ 4 の倍数にそろえる。
 
-指標の定義は、検証の分布指標 (`training.validation_metrics`) と同じである。
+指標の定義は、検証の分布指標 (`training.sft.validation_metrics`) と同じである。
 件数の少ない型では、ECE の区間の数を件数に合わせて決める。
 サーバーの HTTP 経路は通らない (State への基準時刻の付加など、入力の組み立ての差を含めないため)。
 """
@@ -46,10 +46,10 @@ from export.run_export import (
 )
 from export.sequence_padding import PADDING_TOKEN_ID, padded_sequence_length
 from models.decision_head import build_question_type_ids
-from training.config import SFTConfig
-from training.metrics import MetricsTracker
-from training.trainer import SFTTrainer
-from training.validation_metrics import ValidationSampleCollector
+from training.sft.config import SFTConfig
+from training.sft.metrics import MetricsTracker
+from training.sft.trainer import SFTTrainer
+from training.sft.validation_metrics import ValidationSampleCollector
 
 logger = logging.getLogger(__name__)
 

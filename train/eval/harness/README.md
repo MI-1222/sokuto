@@ -34,7 +34,7 @@ flowchart LR
   external["eval/external"] --> collect
   external --> query
   external --> significance["significance"]
-  training["training/validation_metrics.py"] --> metrics
+  training["training/sft/validation_metrics.py"] --> metrics
   export["export の確認（behavior_gate、fixture_gate）"] --> query
   export --> server_py["server"]
   suite --> server_py

@@ -26,7 +26,7 @@ AI システムが自律的に業務判断を下す現場において、
 
 モデルの事前学習済みバックボーン
 (Tier 1: `sbintuitions/modernbert-ja-130m`、Tier 2: `sbintuitions/modernbert-ja-310m`)
-に対する指示学習(SFT)では、次の JGLUE の 4 種だけを使っています ([`train/data/builders.py`](../../train/data/builders.py), [`train/training/config.py`](../../train/training/config.py))。
+に対する指示学習(SFT)では、次の JGLUE の 4 種だけを使っています ([`train/data/builders.py`](../../train/data/builders.py), [`train/training/sft/config.py`](../../train/training/sft/config.py))。
 Tier 2 の配布モデルの元と推定される学習ランでは、訓練サンプルが 21,764 件、検証サンプルが 10,010 件でした
 (検証は JNLI 2,434 + JSTS 1,457 + JCommonsenseQA 1,119 + MARC-ja 5,000)。
 
@@ -69,7 +69,7 @@ JGLUE の 4 種以外 (MASSIVE、Banking77-ja、JSQuAD など) は学習に使�
 2. **動的ランダムシャッフル (`train/data/formatter.py`)**:
    - 提示順序バイアスを減らすため、Choice 型の Criteria 候補順序を訓練バッチ生成ごとにランダムシャッフルし、正解インデックスを追跡更新します(※順序自体が意味を持つ Score 型および真偽二値の Noul 型はシャッフルを無効化)。
 3. **データバランシング**:
-   - 各データセットの最大取得件数を `max_samples_per_dataset = 5000` に揃えてマルチタスク結合を行います([`train/training/config.py`](../../train/training/config.py))。
+   - 各データセットの最大取得件数を `max_samples_per_dataset = 5000` に揃えてマルチタスク結合を行います([`train/training/sft/config.py`](../../train/training/sft/config.py))。
 
 ---
 
@@ -249,7 +249,7 @@ uv run pytest calibration/test_calibration.py -v -k "ece or metrics or regulariz
 uv run pytest models/test_decision_head.py -v -k "permutation_equivariance"
 
 # 4. 厳密適格スコアリング規則 (RLCD) 損失関数の数学的整合性検証
-uv run pytest training/test_scoring.py -v
+uv run pytest training/rlcd/test_scoring.py -v
 ```
 
 配布モデルの診断用評価は、`sokuto serve` を起動して `train/eval/` のモジュールを実行します

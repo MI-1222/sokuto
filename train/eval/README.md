@@ -70,7 +70,7 @@ flowchart LR
 
 `eval` の外では、`data` (評価セットの元のデータと識別子の規則)、`calibration` (バケットの式と、多クラスの評価の較正の指標)、`contract.py` (候補数の上限と `[OP]` の記号)、`models` (長文の検証のモデル)、`pipeline/self_evolution` (自己進化の基準) と、`common` (Git の状態、合否の文言、終了コード) を使います。
 `export` の出力前の確認 (`behavior_gate`、`fixture_gate`、`parity_gate`) は、`harness`、`suite` と、`robustness` のバッチのずれの判定を使います。
-学習中の検証の指標 (`training/validation_metrics.py`) は、`harness/metrics.py` と同じ定義を使うため、そこから import します。
+学習中の検証の指標 (`training/sft/validation_metrics.py`) は、`harness/metrics.py` と同じ定義を使うため、そこから import します。
 
 ## 担当する範囲
 
@@ -80,7 +80,7 @@ flowchart LR
 
 ## 担当しない範囲
 
-- 学習中の検証の指標 (`training/validation_metrics.py`)
+- 学習中の検証の指標 (`training/sft/validation_metrics.py`)
 - 温度の最適化と `calibration.json` の書き出し (`calibration/`)
 - ONNX の書き出し、量子化、PyTorch と ONNX の数値の一致の確認 (`export/`)
 - 学習データの作成と、評価セットとの重なりの検査 (`data/`)

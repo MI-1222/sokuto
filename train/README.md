@@ -40,7 +40,7 @@ uv run ty check
 
 | パス                                    | 内容                                                                                                                    |
 | :-------------------------------------- | :---------------------------------------------------------------------------------------------------------------------- |
-| `main.py`                               | SFT の入口 (`training.run_sft` と同じ)                                                                                  |
+| `main.py`                               | SFT の入口 (`training.sft.run_sft` と同じ)                                                                              |
 | `contract.py`                           | Rust のランタイムへ渡す成果物の契約 (ONNX のテンソル名と形状、`calibration.json` の形式)。テストは `test_contract.py`   |
 | [`common/`](common/README.md)           | 複数の工程が使う、工程に依存しない処理 (Git の情報、計算装置の名前、乱数のシード、合否の文言、終了コード)               |
 | [`data/`](data/README.md)               | データセットの変換 (`converters/`)、合成データの生成 (`synthetic/`)、ベンチマークのデータ、トークナイズとバッチの組み方 |
@@ -115,9 +115,9 @@ flowchart LR
 | 工程            | モジュール                                                   | 詳細                                                                                               |
 | :-------------- | :----------------------------------------------------------- | :------------------------------------------------------------------------------------------------- |
 | 合成データ      | `data.synthetic.run_synthetic`                               | [datasets.md](../docs/training/datasets.md)                                                        |
-| SFT             | `training.run_sft` (`uv run python main.py` でも同じ)        | [sft.md](../docs/training/sft.md)                                                                  |
-| RLCD            | `training.run_rlcd`                                          | [rlcd.md](../docs/training/rlcd.md)                                                                |
-| 粗密 SFT        | `training.run_hierarchical_sft`                              | モジュールの docstring                                                                             |
+| SFT             | `training.sft.run_sft` (`uv run python main.py` でも同じ)    | [sft.md](../docs/training/sft.md)                                                                  |
+| RLCD            | `training.rlcd.run_rlcd`                                     | [rlcd.md](../docs/training/rlcd.md)                                                                |
+| 粗密 SFT        | `training.hierarchical.run_hierarchical_sft`                 | モジュールの docstring                                                                             |
 | 温度の較正      | `notebooks/04_temperature_scaling.py` (`uv run marimo edit`) | [calibration.md](../docs/training/calibration.md)。`calibration.json` はこのノートブックが出力する |
 | 較正の評価      | `calibration.eval_exit_criteria`、`calibration.run_eval`     | [calibration.md](../docs/training/calibration.md)                                                  |
 | ONNX の書き出し | `export.run_export`                                          | [quantization.md](../docs/training/quantization.md)                                                |

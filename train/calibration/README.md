@@ -50,4 +50,4 @@ flowchart LR
 
 - `calibration.json` の形式の定義 (`contract.py` の `CalibrationConfig`)。Rust のランタイムとの契約です
 - 配布モデル (INT8 の ONNX) をサーバー経由で測る較正の評価 (`eval/`)
-- 学習中の検証の指標 (`training/validation_metrics.py`)
+- 学習中の検証の指標 (`training/sft/validation_metrics.py`)

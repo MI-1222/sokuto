@@ -75,14 +75,18 @@ train/
 │   ├── backbone.py             # ModernBERT 日本語バックボーンローダー
 │   └── decision_head.py        # 型の FiLM・SAB・スカラー MLP からなるデシジョンヘッド
 ├── training/                   # 学習ループ・最適化エンジン
-│   ├── config.py               # SFT ハイパーパラメータ設定
-│   ├── loss.py                 # 幾何学的複合損失エンジン (JevMultiTaskLoss)
-│   ├── trainer.py              # SFT トレーナー本体
-│   ├── run_sft.py              # SFT 実行スクリプト
-│   ├── scoring.py              # 厳密適格スコアリング規則エンジン
-│   ├── rlcd_config.py          # RLCD / Listwise DPO 設定
-│   ├── rlcd_trainer.py         # RLCD トレーナー本体
-│   └── run_rlcd.py             # RLCD 実行スクリプト
+│   ├── losses/
+│   │   └── loss.py             # 幾何学的複合損失エンジン (JevMultiTaskLoss)
+│   ├── sft/
+│   │   ├── config.py           # SFT ハイパーパラメータ設定
+│   │   ├── trainer.py          # SFT トレーナー本体
+│   │   └── run_sft.py          # SFT 実行スクリプト
+│   ├── rlcd/
+│   │   ├── scoring.py          # 厳密適格スコアリング規則エンジン
+│   │   ├── rlcd_config.py      # RLCD / Listwise DPO 設定
+│   │   ├── rlcd_trainer.py     # RLCD トレーナー本体
+│   │   └── run_rlcd.py         # RLCD 実行スクリプト
+│   └── hierarchical/           # 粗密の階層の SFT
 ├── calibration/                # 事後温度較正エンジン
 │   ├── config.py               # 較正バケット定義・設定
 │   ├── optimizer.py            # Bounded Brent 法による温度最適化
@@ -146,12 +150,12 @@ uv run pytest -v -m "not slow"
 > [!TIP]
 > **Tier の切り替え方法**
 >
-> SFT 学習 (`training.run_sft` / `main.py`) では、`--model-name-or-path` 引数により Tier を切り替えます。
+> SFT 学習 (`training.sft.run_sft` / `main.py`) では、`--model-name-or-path` 引数により Tier を切り替えます。
 >
 > - Tier 2 (標準): `--model-name-or-path sbintuitions/modernbert-ja-310m`
 > - Tier 1 (軽量): `--model-name-or-path sbintuitions/modernbert-ja-130m`
 >
-> 後続の RLCD 学習 (`training.run_rlcd`) では、
+> 後続の RLCD 学習 (`training.rlcd.run_rlcd`) では、
 > `--checkpoint-dir` で該当 Tier のチェックポイントを引き継ぎます。
 > ONNX エクスポート (`export.run_export`) では、
 > チェックポイント同梱の `config.json` からバックボーンが自動判定されます (明示指定時は `--backbone` 引数を使用)。

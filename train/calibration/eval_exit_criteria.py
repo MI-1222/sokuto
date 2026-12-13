@@ -19,8 +19,8 @@ from calibration.optimizer import TemperatureOptimizer
 from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
 from models.backbone import prepare_backbone_and_tokenizer
 from models.decision_head import JevDecisionModel
-from training.config import SFTConfig
-from training.trainer import SFTTrainer
+from training.sft.config import SFTConfig
+from training.sft.trainer import SFTTrainer
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:

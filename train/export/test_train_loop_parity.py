@@ -47,9 +47,9 @@ from export.type_switch_task import (
     overfit_type_switch,
 )
 from models.decision_head import JevDecisionModel
-from training.config import SFTConfig
-from training.sft_data import SFTDataset, sft_collate_fn
-from training.trainer import SFTTrainer
+from training.sft.config import SFTConfig
+from training.sft.sft_data import SFTDataset, sft_collate_fn
+from training.sft.trainer import SFTTrainer
 
 CPU = torch.device("cpu")
 

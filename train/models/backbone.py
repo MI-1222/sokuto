@@ -79,7 +79,7 @@ def prepare_backbone_and_tokenizer(
 ) -> tuple[PreTrainedModel, PreTrainedTokenizerFast, int]:
     """バックボーンエンコーダとトークナイザーを準備し、`[OP]` 特殊トークンを登録する。
 
-    内部処理の流れ:
+    処理の内容は次のとおりである。
     1. トークナイザーをロードし、語彙に `[OP]` が存在しない場合は追加登録する。
     2. バックボーンモデルをロードする。
     3. 語彙数の拡張に応じてモデルの入力埋め込み層 (`input_embeddings`) をリサイズする。

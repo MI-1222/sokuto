@@ -127,7 +127,7 @@ class LogitCache:
 def compute_bucket_chance_level(op_mask: Tensor) -> float:
     """バケット内の有効候補マスクから期待偶然確率 (Chance Level) を動的に算出する。
 
-    数理仕様:
+    Mathematical Specification:
     バケット内に候補数 K_i が異なるサンプルが混在する場合でも、
     各サンプルの偶然確率 1 / K_i の算術平均をとることで公平なチャンスレベルを導出する。
     $$\\text{Chance Level} = \\frac{1}{N} \\sum_{i=1}^N \\frac{1}{K_i}$$

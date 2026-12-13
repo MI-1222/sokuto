@@ -79,7 +79,7 @@ DEFAULT_ENERGY_THRESHOLD: float = -1.0
 def compute_normalized_entropy(probabilities: list[float] | tuple[float, ...]) -> float:
     """確率分布から候補数 K に非依存な正規化シャノンエントロピー H_norm を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     $$H_{\\text{norm}}(p) = \\begin{cases} 0.0 & (K = 1) \\\\ \\frac{-\\sum_{k=1}^K p_k \\ln p_k}{\\ln K} & (K \\ge 2) \\end{cases}$$
 
     Args:
@@ -119,7 +119,7 @@ def compute_normalized_entropy(probabilities: list[float] | tuple[float, ...]) -
 def compute_top_margin(probabilities: list[float] | tuple[float, ...]) -> float:
     """確率分布から上位2候補の確率差 (Top-Margin) M(p) を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     $$M(p) = \\begin{cases} 1.0 & (K = 1) \\\\ p_{(1)} - p_{(2)} & (K \\ge 2) \\end{cases}$$
 
     Args:
@@ -162,7 +162,7 @@ def compute_composite_confidence(
 ) -> float:
     """正規化エントロピーと Top-Margin を統合した複合確信度スコア S_confidence を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     $$S_{\\text{confidence}}(p) = (1.0 - H_{\\text{norm}}(p)) \\times M(p)$$
 
     Args:

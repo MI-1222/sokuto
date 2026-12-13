@@ -18,7 +18,7 @@ def get_optimizer_grouped_parameters(
 ) -> list[dict[str, Any]]:
     """バックボーン、埋め込み層、およびデシジョンヘッドの学習率を分離し、重み減衰をグループ化する。
 
-    内部ロジック:
+    処理の内容は次のとおりである。
     1. バイアス項および正規化層(LayerNorm / RMSNorm / norm)の重みは weight_decay=0.0 とする。
        FiLM の埋め込み (`FILM_PARAMETER_NAME` を名前に含むもの) も weight_decay=0.0 とする。
     2. 埋め込み層 (embeddings / tok_embeddings) には lr_embed を適用する。

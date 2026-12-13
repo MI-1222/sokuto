@@ -18,7 +18,7 @@ def compute_masked_loss(
 ) -> Tensor:
     """有効候補マスクを適用してクロスエントロピー損失を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     $$z_i^{\\text{masked}} = \\begin{cases} z_i & (\\text{op\\_mask}_i = \\text{True}) \\\\ \\text{mask\\_value} & (\\text{op\\_mask}_i = \\text{False}) \\end{cases}$$
     $$\\mathcal{L} = -\\log \\left( \\frac{\\exp(z_{\\text{label}}^{\\text{masked}})}{\\sum_k \\exp(z_k^{\\text{masked}})} \\right)$$
 
@@ -78,7 +78,7 @@ class MaskedCrossEntropyLoss(nn.Module):
 class LabelSmoothedFocalLoss(nn.Module):
     """可変候補数に対応した動的ラベル平滑化および多クラス Focal Loss 層。
 
-    数理仕様:
+    Mathematical Specification:
     正解ラベル $y$ に対し、有効候補数 $K$ に応じた平滑化ターゲットを生成する：
     $$\\tilde{y}_k = (1 - \\epsilon) \\cdot \\mathbb{I}(k = y) + \\frac{\\epsilon}{K}$$
     予測対数確率 $\\ln p_k = \\text{log\\_softmax}(z)_k$ に対し、Focal 変調係数 $(1 - p_k)^\\gamma$ を適用する：

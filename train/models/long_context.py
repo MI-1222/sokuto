@@ -28,7 +28,7 @@ class YaRNScaledRotaryEmbedding(nn.Module):
     長波長 (低周波・大域関係) のみをスケーリング倍率 s に応じて補間する。
     さらに系列拡張に伴うアテンションエントロピー爆発を防ぐ温度補正係数 mscale を適用する。
 
-    数理仕様:
+    Mathematical Specification:
     $$s = L_{\\text{target}} / L_{\\text{original}}$$
     $$r(i) = L_{\\text{original}} / \\lambda_i$$
     $$\\gamma(r(i)) = \\mathrm{clamp}\\left(\\frac{r(i) - \\alpha}{\\beta - \\alpha}, 0, 1\\right)$$
@@ -156,16 +156,16 @@ def apply_yarn_to_modernbert(
     相対距離が常に 128 トークン以内であるため元の周波数を完全に固定保護する。
     大域注意層 (global_rope_theta = 160,000) のみ周波数帯域分割補間と温度補正 (mscale) を適用する。
 
-    注意:
-        rotary_emb の inv_freq バッファをインプレースで書き換えるため、
-        モデルを Accelerator や DDP/FSDP、または特定デバイスへ転送 (.to(device)) する前に
-        本関数を実行してください (初期化順序: バックボーン生成 -> YaRN 適用 -> Accelerator 準備)。
-
     Args:
         model (PreTrainedModel): 対象の ModernBERT バックボーンモデル。
         target_max_position (int): 拡張後の目標最大位置長 (デフォルト: 16,384)。
         alpha (float): YaRN 補間下限パラメータ。
         beta (float): YaRN 補間上限パラメータ。
+
+    Notes:
+        rotary_emb の inv_freq バッファをインプレースで書き換えるため、
+        モデルを Accelerator や DDP/FSDP、または特定デバイスへ転送 (.to(device)) する前に
+        本関数を実行してください (初期化順序: バックボーン生成 -> YaRN 適用 -> Accelerator 準備)。
     """
 
     config = getattr(model, "config", None)
@@ -241,7 +241,7 @@ class LateChunkingPooling(nn.Module):
     各条項・段落の境界スパン [t_start, t_end] に対応するトークン表現を集約する。
     Mean Pooling (算術平均) および学習可能な Attention-Weighted Pooling に対応する。
 
-    数理仕様:
+    Mathematical Specification:
     - Mean Pooling:
       $$v_{\\text{mean}}^{(k)} = \\frac{1}{t_{\\text{end}}^{(k)} - t_{\\text{start}}^{(k)} + 1} \\sum_{t=t_{\\text{start}}^{(k)}}^{t_{\\text{end}}^{(k)}} h_t$$
     - Attention-Weighted Pooling:

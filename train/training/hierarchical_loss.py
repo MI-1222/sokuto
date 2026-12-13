@@ -17,7 +17,7 @@ from training.choice_losses import LabelSmoothedFocalLoss
 class HierarchicalConsistencyLoss(nn.Module):
     """大分類と細分類の予測整合性を強制する正則化損失層。
 
-    数理仕様:
+    Mathematical Specification:
     1. 周辺化確率整合性 (Marginal Consistency):
        細分類 Softmax 確率 p_F を各スロットの親大分類 ID (fine_parent_indices) に基づき
        クラスタごとに集約した周辺化確率 \\tilde{p}_{C_j} と、大分類予測確率 p_{C_j} (detach 適用)

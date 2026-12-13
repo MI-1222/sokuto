@@ -32,7 +32,7 @@ def get_normalized_probabilities(
 ) -> Tensor:
     """有効候補マスクと温度を適用して正規化された Softmax 確率分布を算出する。
 
-    内部ロジック:
+    処理の内容は次のとおりである。
     1. 温度パラメータ tau でロジットを除算する。
     2. パディング領域 (~op_mask) に負のマスキング値を代入して Softmax を適用する。
     3. 無効候補の確率質量を厳密にゼロにクリップして返却する。
@@ -63,7 +63,7 @@ def compute_bounded_log_score(
 ) -> Tensor:
     """有界対数スコア (Bounded Logarithmic Score) を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     正解ラベルインデックス $y$ に対する確率 $p_y$ を下限値 $\\max(\\epsilon, e^{\\text{min\\_log\\_score}})$
     でクランプし、対数スコアの発散 ($-\\infty$) および勾配爆発を防止する。
     $$S_{\\log} = \\max(\\ln(p_y), \\text{min\\_log\\_score})$$
@@ -105,7 +105,7 @@ def compute_spherical_score(
 ) -> Tensor:
     """球面スコア (Spherical Score) を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     予測確率ベクトルの $L_2$ ノルムで正規化された正解確率を算出する。
     値域は常に $[0, 1]$ に収まり、急峻な勾配発散を起こさない安定したアンカーとして機能する。
     $$S_{\\text{sph}} = \\frac{p_y}{\\sqrt{\\sum_{k \\in \\text{valid}} p_k^2 + \\epsilon_{\\text{div}}}}$$
@@ -136,7 +136,7 @@ def compute_brier_score(
 ) -> Tensor:
     """Brier スコア損失 (Quadratic Loss) を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     予測確率ベクトル $p$ と真の正解ワンホットベクトル $y^*$ との平均二乗誤差 (MSE) を算出する。
     値域は $[0, 2]$ であり、完全正解時に $0.0$ (最良)、完全誤答時に $2.0$ (最悪) となる。
     $$\\mathcal{L}_{\\text{brier}} = \\sum_{k \\in \\text{valid}} (p_k - \\mathbf{1}(k = y^*))^2$$
@@ -167,7 +167,7 @@ def compute_brier_reward(
 ) -> Tensor:
     """Brier 報酬 (Quadratic Reward) を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     RLCD 強化学習ポリシー更新に適した報酬形式 (大きいほど望ましい) で算出する。
     厳密適格スコアの二次規則:
     $$R_{\\text{brier}} = 2 p_{y^*} - \\sum_{k \\in \\text{valid}} p_k^2 - 1 = -\\mathcal{L}_{\\text{brier}}$$
@@ -199,7 +199,7 @@ def compute_rps_loss(
 ) -> Tensor:
     """順位確率スコア損失 (Ranked Probability Score Loss) を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     順序尺度 (Score 型) において、予測確率分布の累積分布関数 (CDF) $P_m$ と、
     真の累積ステップ関数 $Y_m = \\mathbf{1}(y \\le m)$ の二乗誤差累積を評価する。
     サンプルの有効候補数 $K_i$ を用いて厳密に正規化する。
@@ -256,7 +256,7 @@ def compute_rps_reward(
 ) -> Tensor:
     """順位確率スコア報酬 (RPS Reward) を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     RLCD 強化学習ポリシー更新に適した報酬形式 (大きいほど望ましい) として、
     $$R_{\\text{rps}} = 1.0 - \\mathcal{L}_{\\text{rps}}$$
     を算出する。完全正解時は $1.0$、最悪逆転時は $0.0$ となる。
@@ -456,7 +456,7 @@ def compute_composite_scores(
 ) -> dict[str, Tensor]:
     """質問タイプ別の動的ルーティングを適用して複合スコアを算出する。
 
-    内部ロジック:
+    処理の内容は次のとおりである。
     1. 温度付き Softmax で正規化確率分布を算出する。
     2. ProperScoringEngine を用いて適格スコア群を一括計算する。
     3. composite, s_log, s_sph, s_rps, s_brier, probs を格納した辞書を返却する。

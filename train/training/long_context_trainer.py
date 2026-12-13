@@ -100,7 +100,7 @@ class LongContextTrainer:
     ) -> tuple[Tensor, dict[str, float]]:
         """1 ステップの順伝播とマルチタスク損失 (タスク損失 + InSeNT 損失) を計算する。
 
-        内部ロジック:
+        処理の内容は次のとおりである。
         1. バックボーンの隠れ状態を出力し、[OP] マーカー位置と質問の型から決定ロジットを算出。
         2. 全文隠れ状態から LateChunkingPooling によりチャンク表現 V_chunks を抽出。
         3. タスク損失 L_task (Choice/Score/Noul) を計算。

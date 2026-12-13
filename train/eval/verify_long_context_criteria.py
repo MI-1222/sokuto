@@ -776,7 +776,7 @@ def verify_memory_and_cache(
 ) -> tuple[CriterionResult, dict[str, Any]]:
     """8,192 トークンの `State` 特徴量に対する L3 キャッシュ保護と実メモリ量を検証する。
 
-    数理仕様:
+    Mathematical Specification:
         FP32 生テンソル: 1 * 8,192 * 768 * 4 bytes = 25,165,824 bytes = 25.17 MB (L3 キャッシュ破壊)。
         FP16 圧縮保持: 1 * 8,192 * 768 * 2 bytes = 12,582,912 bytes = 12.58 MB。
         INT8 対称量子化:

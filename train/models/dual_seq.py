@@ -42,7 +42,7 @@ class CrossAttentionBlock(nn.Module):
     として受け取り、Scaled Dot-Product Cross-Attention を計算する。
     残差接続、2層 FeedForward ネットワーク、および LayerNorm (`eps=1e-5`) を含む。
 
-    数理仕様:
+    Mathematical Specification:
     $$A = \\text{Softmax}\\left(\\frac{Q K^T}{\\sqrt{d_k}} + M_{\\text{state}}\\right) V$$
     $$H_1 = \\text{LayerNorm}(Q + \\text{Dropout}(W_o A))$$
     $$H_2 = \\text{LayerNorm}(H_1 + \\text{FFN}(H_1))$$
@@ -100,7 +100,7 @@ class CrossAttentionBlock(nn.Module):
     ) -> Tensor:
         """Query 表現と State 表現間で多頭交差注意を計算する。
 
-        内部ロジック:
+        処理の内容は次のとおりである。
         1. Query を線形変換し [B, num_heads, L_q, head_dim] に展開する。
         2. Key および Value を線形変換し [B, num_heads, L_s, head_dim] に展開する。
         3. Scaled Dot-Product 注意スコア [B, num_heads, L_q, L_s] を計算する。
@@ -227,7 +227,7 @@ class ContextAwareGating(nn.Module):
     を入力適応型の Sigmoid ゲート $G$ で動的合成する。
     State 参照が不要な質問文自体の構文構造破壊を抑止する。
 
-    数理仕様:
+    Mathematical Specification:
     $$G = \\sigma(W_g [H_{\\text{query}} \\,\\Vert{}\\; H_{\\text{cross}}] + b_g)$$
     $$H_{\\text{fused}} = G \\odot H_{\\text{cross}} + (1 - G) \\odot H_{\\text{query}}$$
     """

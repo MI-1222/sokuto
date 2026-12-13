@@ -65,7 +65,7 @@ def test_option_gather_layer() -> None:
 def test_set_attention_block_permutation_equivariance() -> None:
     """SetAttentionBlock が提示順序に対して置換同変性 (Permutation Equivariance) を保持するか検証する。
 
-    数理仕様:
+    Mathematical Specification:
     任意の置換 $\\Pi$ に対し、$\\text{SAB}(\\Pi X) = \\Pi \\text{SAB}(X)$ が厳密に成立すること。
     """
     hidden_size = 64

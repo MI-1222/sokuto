@@ -10,7 +10,7 @@ from contract import DEFAULT_MASK_VALUE
 class EarthMoverDistanceLoss(nn.Module):
     """順序尺度空間での累積分布関数 (CDF) 差分に基づく Earth Mover's Distance (EMD) 損失層。
 
-    数理仕様:
+    Mathematical Specification:
     予測確率分布 $p = \\text{Softmax}(z)$ と正解 One-hot ベクトル $q$ の累積分布を算出する：
     $$P_k = \\sum_{j=0}^k p_j, \\quad Q_k = \\sum_{j=0}^k q_j \\quad (k = 0, \\dots, K-2)$$
     確率の総和は常に 1.0 であるため、最後の要素 $k=K-1$ は必ず $P_{K-1} - Q_{K-1} = 0$ となり除外する。
@@ -116,7 +116,7 @@ class RankedProbabilityScoreLoss(nn.Module):
     CDF の差の絶対値を足す Wasserstein-1 距離とは異なり、差を二乗するため、
     判定の大きな逆転 (例: 段階 5 を段階 1 と誤認) ほど強く罰する。
 
-    数理仕様:
+    Mathematical Specification:
     予測確率ベクトル $p = \\text{Softmax}(z) \\in \\mathbb{R}^K$、正解 One-hot $q \\in \\mathbb{R}^K$。
     累積分布関数 $P_m = \\sum_{j=0}^m p_j, \\quad Q_m = \\sum_{j=0}^m q_j \\quad (m = 0, \\dots, K-2)$。
     $$\\mathcal{L}_{\\text{RPS}} = \\frac{1}{K-1} \\sum_{m=0}^{K-2} (P_m - Q_m)^2$$

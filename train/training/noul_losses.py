@@ -8,7 +8,7 @@ from torch import Tensor, nn
 class AsymmetricBCELoss(nn.Module):
     """Noul 型向けの非対称重み付き二値クロスエントロピー損失層。
 
-    数理仕様:
+    Mathematical Specification:
     `formatter.py` の規約 (`["true", "false"]` で True=0, False=1) に基づき、
     ロジット差分 $\\Delta z = z_0 - z_1 = z_{\\text{true}} - z_{\\text{false}}$ を入力とする。
     正解ターゲットは True (label 0) のとき 1.0、False (label 1) のとき 0.0 とし、
@@ -134,7 +134,7 @@ class AsymmetricLoss(nn.Module):
 
     容易な負例をハードマージンで切り捨て、不均衡データでの正例の学習を安定化する。
 
-    数理仕様:
+    Mathematical Specification:
     $$p = \\sigma(\\Delta z)$$
     $$p_m = \\max(p - m, 0)$$
     $$\\mathcal{L}_{\\text{ASL}} = - y (1 - p)^{\\gamma_+} \\ln(p + \\epsilon) - (1 - y) (p_m)^{\\gamma_-} \\ln(1 - p_m + \\epsilon)$$

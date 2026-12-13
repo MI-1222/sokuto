@@ -4,7 +4,7 @@ Late Chunking による「文脈平均化による段落間コントラスト希
 同一文書内の別チャンクを最も判別が困難な Hard Negative とする In-Sequence 対照損失 L_seq と、
 バッチ内他文書のチャンクを負例とする In-Batch 対照損失 L_batch を線形結合して最適化する。
 
-数理仕様:
+Mathematical Specification:
 $$s(q, k) = \\frac{q \\cdot k}{\\|q\\|_2 \\|k\\|_2 \\tau}$$
 $$\\mathcal{L}_{\\text{seq}} = -\\log \\frac{\\exp(s(q, k^+))}{\\exp(s(q, k^+)) + \\sum_{k_i \\in N_{\\text{seq}} \\setminus \\{k^+\\}} \\exp(s(q, k_i))}$$
 $$\\mathcal{L}_{\\text{batch}} = -\\log \\frac{\\exp(s(q, k^+))}{\\exp(s(q, k^+)) + \\sum_{k_j \\in N_{\\text{batch}}} \\exp(s(q, k_j))}$$

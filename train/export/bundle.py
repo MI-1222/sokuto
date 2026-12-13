@@ -107,7 +107,7 @@ def create_artifact_bundle(
 ) -> Path:
     """Rust ランタイム用成果物バンドルを生成する。
 
-    内部処理手順:
+    処理の内容は次のとおりである。
     1. 出力先ディレクトリを作成する。
     2. `model.onnx` を指定ディレクトリに配置する。
     3. トークナイザー設定 (`tokenizer.json`, `tokenizer_config.json` 等) を出力する。

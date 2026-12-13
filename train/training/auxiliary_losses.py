@@ -69,7 +69,7 @@ class SymmetryRegularizationLoss(nn.Module):
     元の入力に対する予測確率分布と、候補順序をシャッフルした入力に対する
     予測確率分布の置換結果との間の KL ダイバージェンスを計算し、位置バイアスを解消する。
 
-    数理仕様:
+    Mathematical Specification:
     $$\\mathcal{L}_{\\text{sym}} = D_{\\text{KL}}(\\pi(\\text{Softmax}(z)) \\parallel \\text{Softmax}(z_\\pi))$$
     """
 
@@ -122,7 +122,7 @@ class SymmetryRegularizationLoss(nn.Module):
 class InfoNCEContrastiveLoss(nn.Module):
     """State 文脈ベクトルと候補マーカーベクトル間の InfoNCE 類似度対照損失層。
 
-    数理仕様:
+    Mathematical Specification:
     文脈ベクトル $h_{\\text{State}} \\in \\mathbb{R}^D$ と各候補マーカーベクトル $h_{\\text{op}, k} \\in \\mathbb{R}^D$
     の $L_2$ 正規化コサイン類似度を行列化し、正解インデックス $y$ に対するクロスエントロピーを算出する：
     $$\\mathcal{L} = - \\ln \\frac{\\exp(\\text{sim}(h_{\\text{State}}, h_{\\text{op}, y}) / \\tau_c)}{\\sum_{k=0}^{K-1} \\exp(\\text{sim}(h_{\\text{State}}, h_{\\text{op}, k}) / \\tau_c)}$$

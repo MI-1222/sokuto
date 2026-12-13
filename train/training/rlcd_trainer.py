@@ -77,7 +77,7 @@ def compute_expected_calibration_error(
 ) -> float:
     """予測確信度と精度の期待較正誤差 (Expected Calibration Error: ECE) を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     Top-1 確信度 c_i = max_k(p_k) を [0, 1] 区間の M 個のビンに分割し、
     各ビンにおける平均確信度と正解率の絶対誤差を加重平均する。
     $$ECE = \\sum_{m=1}^M \\frac{|B_m|}{N} |\\text{acc}(B_m) - \\text{conf}(B_m)|$$
@@ -123,7 +123,7 @@ def create_rlcd_optimizer_param_groups(
 ) -> list[dict[str, Any]]:
     """層別学習率 (Differential LR) および重み減衰除外を考慮したパラメータグループを構築する。
 
-    数理仕様:
+    処理の内容は次のとおりである。
     1. デシジョンヘッド層 (decision_head / gather_layer):
        学習率 lr_head (デフォルト: config.learning_rate)。
     2. 入力埋め込み層 ([OP] トークンを含む Embedding Layer):
@@ -238,7 +238,6 @@ def _forward_decision_model(
 ) -> Tensor:
     """決定モデルの前方計算を安全に呼び出し、ロジットを取得する。
 
-    数理・実装仕様:
     モデルが `question_type` や `op_mask` 引数をサポートしている場合 (JevDecisionModel 等) は
     質問タイプと有効候補マスクをモデルに渡す。
     単体テスト用ダミーモデルなど追加引数を受け取らないモデルに対しては

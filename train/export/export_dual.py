@@ -55,7 +55,7 @@ def export_dual_models(
 ) -> tuple[Path, Path]:
     """StateEncoder と QueryEvaluator を 2 つの独立した ONNX グラフとしてエクスポートする。
 
-    内部処理手順:
+    処理の内容は次のとおりである。
     1. 両モデルを評価モード (`eval()`) に設定し勾配追跡を無効化する。
     2. バックボーンのアテンション実装を `eager` に設定して未サポートカーネルを回避する。
     3. `build_dummy_inputs` で、3 つの型と -1 の候補を含む質問側のダミー入力を生成する。

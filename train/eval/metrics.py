@@ -303,7 +303,7 @@ def adaptive_bin_count(
 def normalized_rps(probabilities: FloatArray, labels: NDArray[np.int64]) -> float:
     """累積確率の二乗誤差から求める、正規化した Ranked Probability Score の平均を計算する。
 
-    数理仕様:
+    Mathematical Specification:
     $$\\text{RPS} = \\frac{1}{M-1}\\sum_{k=0}^{M-2}(F_k - \\mathbb{1}[y \\le k])^2$$
 
     Args:
@@ -331,7 +331,7 @@ def mean_predictive_std(probabilities: FloatArray) -> float:
     段階の添字 (0 から始まる) を値とみなし、サンプルごとの標準偏差を求めて平均する。
     単位は段階の幅である。丸め誤差で分散が僅かに負になる場合は、0 で下限を取る。
 
-    数理仕様:
+    Mathematical Specification:
     $$\\sigma = \\sqrt{\\sum_k p_k k^2 - \\left(\\sum_k p_k k\\right)^2}$$
 
     Args:
@@ -388,7 +388,7 @@ def quadratic_weighted_kappa(
 ) -> float | None:
     """二次重み付きカッパ (QWK) を計算する。
 
-    数理仕様:
+    Mathematical Specification:
     $$\\kappa = 1 - \\frac{\\sum_{i,j} w_{ij} O_{ij}}{\\sum_{i,j} w_{ij} E_{ij}},\\quad
     w_{ij} = \\frac{(i-j)^2}{(M-1)^2}$$
 
@@ -475,7 +475,7 @@ def risk_coverage(
 def aurc(confidences: FloatArray, correct: NDArray[np.bool_]) -> float:
     """リスク・網羅率曲線の下の面積 (AURC) を計算する。
 
-    数理仕様:
+    Mathematical Specification:
     上位 i 件の誤り率 $r_i$ を、網羅率 $i/N$ の各点で平均する。
     $$\\text{AURC} = \\frac{1}{N}\\sum_{i=1}^{N} r_i$$
 

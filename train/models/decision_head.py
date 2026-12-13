@@ -139,7 +139,7 @@ class OptionGatherLayer(nn.Module):
     def forward(self, hidden_states: Tensor, op_indices: Tensor) -> Tensor:
         """隠れ状態テンソルから op_indices で指定された位置のベクトルを抽出する。
 
-        内部ロジック:
+        処理の内容は次のとおりである。
         1. 隠れ層の次元数 `hidden_size` を取得する。
         2. `op_indices` を 0 以上にクランプして安全なインデックス列を生成する。
         3. `torch.gather` を系列長次元 (`dim=1`) に適用してマーカーベクトルを抽出する。
@@ -168,7 +168,7 @@ class SetAttentionBlock(nn.Module):
     ONNX エクスポート互換性を最大化するため、未サポートカーネルを回避し
     標準的なテンソル演算 (MatMul, Softmax, Transpose) で自己注意を構成する。
 
-    数理仕様:
+    Mathematical Specification:
     位置埋め込みを含めない自己注意機構と残差接続・LayerNorm により構成される：
     $$H_{\\text{sab}} = \\text{LayerNorm}(H_{\\text{op}} + \\text{MHA}(Q=H_{\\text{op}}, K=H_{\\text{op}}, V=H_{\\text{op}}))$$
     任意の置換行列 $\\Pi$ に対し、$\\text{SAB}(\\Pi H) = \\Pi \\text{SAB}(H)$ が厳密に成立する。
@@ -212,7 +212,7 @@ class SetAttentionBlock(nn.Module):
     ) -> Tensor:
         """候補マーカーベクトルに対して置換同変自己注意を適用する。
 
-        内部ロジック:
+        処理の内容は次のとおりである。
         1. Q, K, V を線形変換し、[B, num_heads, K, head_dim] に転置する。
         2. Scaled Dot-Product Attention を計算する: scores = Q K^T / sqrt(d_k)。
         3. `op_mask` が提供されている場合、無効候補位置の注意重みを `DEFAULT_MASK_VALUE` で遮断する。
@@ -275,7 +275,7 @@ class SetAttentionBlock(nn.Module):
 class ChoiceHead(nn.Module):
     """2層 MLP による Choice プリミティブ向け候補ロジット射影ヘッド。
 
-    数理仕様:
+    Mathematical Specification:
     $$z_i = W_2 \\cdot \\text{GELU}(W_1 h_i + b_1) + b_2$$
     無効候補スロットに対しては負のマスク値 (既定は `DEFAULT_MASK_VALUE`) を付与する。
     """
@@ -669,7 +669,7 @@ class JevDecisionModel(nn.Module):
     ) -> Tensor | tuple[Tensor, Tensor, Tensor]:
         """単一フォワードパスで決定ロジットを算出する。
 
-        内部ロジック:
+        処理の内容は次のとおりである。
         1. `question_type` を検査し、サンプルごとの型の番号に変換する。
         2. バックボーンエンコーダで全系列の隠れ状態 `last_hidden_state` を取得する。
         3. `OptionGatherLayer` で `op_indices` に対応する各候補マーカーの隠れベクトルを抽出する。

@@ -232,7 +232,7 @@ class JevMultiTaskLoss(nn.Module):
     ) -> Tensor | tuple[Tensor, dict[str, float]] | tuple[Tensor, TypeLosses]:
         """異種タスク混在バッチに対する複合数理損失を算出する。
 
-        内部ロジック:
+        処理の内容は次のとおりである。
         1. 各サンプル $i$ の有効候補数 $K_i$ を `op_mask` から求め、前提 (有効候補が先頭から連続すること、
            Noul の有効候補数が 2 であること、Choice と Score の正解が $[0, K_i)$ に収まること) を検査する。
            検査と型別の件数の取り出しは、ホストへの 1 回の転送で行う。

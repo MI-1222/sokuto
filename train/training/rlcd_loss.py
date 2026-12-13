@@ -26,7 +26,7 @@ def sample_perturbed_logits(
 ) -> Tensor:
     """決定ロジット空間にガウシアン摂動を注入し、G 個の候補ロジットを生成する。
 
-    内部ロジック:
+    処理の内容は次のとおりである。
     1. ロジットテンソル `[B, K]` を `[B, G, K]` に拡張する。
     2. 平均 0、標準偏差 perturbation_std の正規乱数ノイズを加算する。
     3. パディング無効候補領域 (`~op_mask`) に mask_value を厳密に再適用する。
@@ -76,7 +76,7 @@ def compute_group_advantages(
 ) -> tuple[Tensor, Tensor, Tensor]:
     """同一サンプル内の G 個の摂動報酬から相対アドバンテージを算出する。
 
-    数理仕様:
+    Mathematical Specification:
     タスク間の報酬スケール差による歪みを防ぐため、バッチ全体ではなく
     必ず同一サンプル内 (dim=1) で平均 mu と標準偏差 sigma を計算する。
     $$A_{i, g} = \\frac{R_{i, g} - \\mu_i}{\\sigma_i + \\epsilon_{\\text{div}}}$$
@@ -114,7 +114,7 @@ def compute_masked_kl_divergence(
 ) -> Tensor:
     """有効候補空間上のみで順方向 KL ダイバージェンス D_KL(p_theta || p_ref) を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     パディング位置による NaN/Inf を防ぐため、op_mask == True の候補のみを集約する。
     $$D_{\\text{KL}}(p_\\theta \\parallel p_{\\text{ref}}) = \\sum_{k \\in \\text{valid}} p_\\theta(k) \\ln \\left( \\frac{p_\\theta(k) + \\epsilon}{p_{\\text{ref}}(k) + \\epsilon} \\right)$$
 
@@ -143,7 +143,7 @@ def compute_entropy(
 ) -> Tensor:
     """有効候補空間におけるシャノンエントロピー H(p) を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     確信度 100% 張り付き (過信) を防ぎ、適切な探索を維持するためのエントロピー。
     $$H(p) = -\\sum_{k \\in \\text{valid}} p(k) \\ln (p(k) + \\epsilon)$$
 
@@ -173,7 +173,7 @@ def compute_listwise_dpo_loss(
 ) -> tuple[Tensor, dict[str, Tensor]]:
     """Plackett-Luce ランキング選好モデルに基づく Listwise DPO 損失を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     参照モデルのロジット z_ref と学習対象モデルのロジット z_theta から暗黙の報酬 (Implicit Reward) を定義する:
     $$r(x, c_k) = \\beta \\cdot (z_\\theta(x)_k - z_{\\text{ref}}(x)_k)$$
     サンプリング温度 tau によるスケーリング:
@@ -291,7 +291,7 @@ class RLCDLoss(nn.Module):
     ) -> tuple[Tensor, dict[str, Tensor]]:
         """RLCD ポリシー更新損失および詳細メトリクスを算出する。
 
-        内部ロジック:
+        処理の内容は次のとおりである。
         1. config.optimization_mode に応じて "grpo" または "listwise_dpo" のパイプラインを実行する。
         2. "grpo" モード:
            - G 系統のロジット摂動テンソル z^(g) を生成し、無効候補マスクを再適用する。

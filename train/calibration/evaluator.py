@@ -23,7 +23,7 @@ def get_masked_probabilities(
 ) -> Tensor:
     """温度適用後に無効候補をマスクし、正規化された Softmax 確率分布を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     温度スケーリング後にマスクを適用することで、無効候補への確率漏れを完全に遮断する。
     $$z_i^{\\text{scaled}} = z_i / \\tau$$
     $$\\tilde{z}_i = \\begin{cases} z_i^{\\text{scaled}} & (\\text{op\\_mask}_i = \\text{True}) \\\\ \\text{mask\\_value} & (\\text{op\\_mask}_i = \\text{False}) \\end{cases}$$
@@ -106,7 +106,7 @@ def compute_ece(
 ) -> float:
     """期待較正誤差 (Expected Calibration Error: ECE) を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     Top-1 予測確信度 $c_i = \\max_{k} p_{ik}$ を $M$ 個の等幅ビンに分割し、
     各ビンにおける平均精度と平均確信度の差の絶対値をサンプル数で加重平均する。
     $$ECE = \\sum_{m=1}^M \\frac{|B_m|}{N} |\\text{acc}(B_m) - \\text{conf}(B_m)|$$
@@ -156,7 +156,7 @@ def compute_brier_score(
 ) -> float:
     """マルチクラス Brier スコアを算出する。
 
-    数理仕様:
+    Mathematical Specification:
     有効候補における予測確率ベクトルと真のワンホットベクトルとの二乗差の和を算出する。
     $$BS = \\frac{1}{N} \\sum_{i=1}^N \\sum_{k \\in \\text{valid}} (p_{ik} - y_{ik})^2$$
 
@@ -252,7 +252,7 @@ def compute_adaptive_ece(
 ) -> float:
     """等頻度ビン分割 (Adaptive / Quantile ECE) による期待較正誤差を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     サンプルが集中する高確信度帯と過疎になりがちな低確信度帯のサンプル疎密歪みを解消するため、
     確信度昇順にソートしたサンプル列を均等な要素数を持つ $M$ 個のビンに分割して較正誤差を算出する。
     $$ECE_{\\text{adaptive}} = \\sum_{m=1}^M \\frac{|B_m|}{N} |\\text{acc}(B_m) - \\text{conf}(B_m)|$$
@@ -304,7 +304,7 @@ def compute_rps(
 ) -> float:
     """順位確率スコア (Ranked Probability Score: RPS) の平均値を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     Score 型（順序尺度）における累積分布関数 (CDF) 間の二乗誤差を、K-1 個の境界で平均した値を算出する。
     $$RPS = \\frac{1}{N} \\sum_{i=1}^N \\mathcal{L}_{\\text{rps}}(p_i, y_i)$$
 
@@ -331,7 +331,7 @@ def compute_expected_score_mae(
 ) -> float:
     """Score 型の連続値期待スコアと真のラベル間の平均絶対誤差 (MAE) を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     予測確率ベクトル $p_i$ による重み付き平均期待値 $\\hat{s}_i = \\sum_{k=0}^{K-1} k \\cdot p_{ik}$ を算出し、
     正解インデックス $y_i$ との絶対誤差の平均を計算する。
     $$MAE = \\frac{1}{N} \\sum_{i=1}^N |\\hat{s}_i - y_i|$$
@@ -401,7 +401,7 @@ def compute_binary_diagram_data(
 ) -> list[dict[str, Any]]:
     """Noul 型（二値判定）専用の絶対確率に対する信頼性ダイアグラムデータを算出する。
 
-    数理仕様:
+    Mathematical Specification:
     正例クラス（インデックス 1）の言明確率 $P(\\text{true}) \\in [0.0, 1.0]$ そのものを $M$ 分割し、
     各ビン内の実際の Positive ラベル比率と平均予測確率を比較する。
     Wilson スコア信頼区間も併せて算出する。
@@ -508,7 +508,7 @@ def compute_accuracy_at_confidence(
 ) -> dict[str, Any]:
     """目標確信度周辺のローカルウィンドウにおける実正答率と統計量を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     Exit Criteria の「確信度 0.8 近傍で実正答率が 78% 〜 82%」を検証するため、
     $[\\text{target\\_conf} - \\text{window}, \\text{target\\_conf} + \\text{window}]$ の
     確信度区間に入るサンプルを抽出し、精度および Wilson 信頼区間を計算する。
@@ -676,7 +676,7 @@ class CalibrationEvaluator:
 def compute_batch_normalized_entropy(probs: Tensor, op_mask: Tensor) -> Tensor:
     """バッチテンソルに対する正規化シャノンエントロピー H_norm [N] を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     $$H_{\\text{norm}}(p) = \\begin{cases} 0.0 & (K_i = 1) \\\\ \\frac{-\\sum_{k \\in \\text{valid}} p_{ik} \\ln p_{ik}}{\\ln K_i} & (K_i \\ge 2) \\end{cases}$$
 
     Args:
@@ -707,7 +707,7 @@ def compute_batch_normalized_entropy(probs: Tensor, op_mask: Tensor) -> Tensor:
 def compute_batch_top_margin(probs: Tensor, op_mask: Tensor) -> Tensor:
     """バッチテンソルに対する Top-Margin M(p) [N] を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     $$M(p) = \\begin{cases} 1.0 & (K_i = 1) \\\\ p_{i,(1)} - p_{i,(2)} & (K_i \\ge 2) \\end{cases}$$
 
     Args:
@@ -739,7 +739,7 @@ def compute_batch_top_margin(probs: Tensor, op_mask: Tensor) -> Tensor:
 def compute_batch_composite_confidence(probs: Tensor, op_mask: Tensor) -> Tensor:
     """バッチテンソルに対する複合確信度スコア S_confidence [N] を算出する。
 
-    数理仕様:
+    Mathematical Specification:
     $$S_{\\text{confidence}}(p) = (1.0 - H_{\\text{norm}}(p)) \\times M(p)$$
 
     Args:

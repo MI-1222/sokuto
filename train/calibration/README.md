@@ -6,15 +6,15 @@
 
 ## ファイル
 
-| ファイル                | 内容                                                                                                                                                                                                                       |
-| :---------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `config.py`             | 較正の設定 (`CalibrationRunConfig`)。探索の範囲、バケットの定義と、バケットの式 (`matches_bucket_expr`)                                                                                                                    |
-| `optimizer.py`          | 検証データのロジットを集め (`LogitCache`)、バケットごとに NLL を最小にする温度を求める (`TemperatureOptimizer`)                                                                                                            |
-| `evaluator.py`          | 較正の指標。ECE (等幅と等頻度)、NLL、Brier スコア、確信度の区間ごとの正解率、Wilson の信頼区間、信頼性図のデータ                                                                                                           |
-| `reporter.py`           | 達成条件の合否の判定 (`evaluate_exit_criteria`) と、JSON と Markdown のレポート                                                                                                                                            |
-| `diagram.py`            | 信頼性図と、較正の前後の比較の図の描画                                                                                                                                                                                     |
-| `run_eval.py`           | コマンド。保存済みの指標から、図、合否、レポートを作る                                                                                                                                                                     |
-| `eval_exit_criteria.py` | コマンド。チェックポイントを検証データで評価し、固定の基準で合否を表示する (`calibration.json` は書き出さない)。Rust のガードレールのテスト (`cargo test -p sokuto-server --test guardrails`) も実行し、結果を合否に入れる |
+| ファイル                   | 内容                                                                                                                                                                                                                       |
+| :------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config.py`                | 較正の設定 (`CalibrationRunConfig`)。探索の範囲、バケットの定義と、バケットの式 (`matches_bucket_expr`)                                                                                                                    |
+| `optimizer.py`             | 検証データのロジットを集め (`LogitCache`)、バケットごとに NLL を最小にする温度を求める (`TemperatureOptimizer`)                                                                                                            |
+| `evaluator.py`             | 較正の指標。ECE (等幅と等頻度)、NLL、Brier スコア、確信度の区間ごとの正解率、Wilson の信頼区間、信頼性図のデータ                                                                                                           |
+| `reporter.py`              | 達成条件の合否の判定 (`evaluate_exit_criteria`) と、JSON と Markdown のレポート                                                                                                                                            |
+| `diagram.py`               | 信頼性図と、較正の前後の比較の図の描画                                                                                                                                                                                     |
+| `run_eval.py`              | コマンド。保存済みの指標から、図、合否、レポートを作る                                                                                                                                                                     |
+| `verify_model_criteria.py` | コマンド。チェックポイントを検証データで評価し、固定の基準で合否を表示する (`calibration.json` は書き出さない)。Rust のガードレールのテスト (`cargo test -p sokuto-server --test guardrails`) も実行し、結果を合否に入れる |
 
 ## 関係図
 
@@ -24,7 +24,7 @@
 flowchart LR
   run_eval["run_eval（コマンド）"] --> reporter["reporter"]
   run_eval --> diagram["diagram"]
-  exit["eval_exit_criteria（コマンド）"] --> optimizer["optimizer"]
+  exit["verify_model_criteria（コマンド）"] --> optimizer["optimizer"]
   exit --> config["config"]
   notebook["notebooks/04_temperature_scaling"] --> optimizer
   notebook --> config

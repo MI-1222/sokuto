@@ -13,7 +13,10 @@ from testing.cli import (
 LOGGING_CLI_MODULES: tuple[str, ...] = ("calibration.run_eval",)
 """ログの設定も確かめるコマンドのモジュール。"""
 
-CLI_MODULES: tuple[str, ...] = (*LOGGING_CLI_MODULES, "calibration.eval_exit_criteria")
+CLI_MODULES: tuple[str, ...] = (
+    *LOGGING_CLI_MODULES,
+    "calibration.verify_model_criteria",
+)
 """引数の受け取りを確かめるコマンドのモジュール。"""
 
 LOG_FORMAT = "[%(asctime)s] %(levelname)s - %(name)s: %(message)s"

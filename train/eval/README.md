@@ -12,18 +12,18 @@ uv run python -m eval.choice.choice_diagnostic --base-url http://127.0.0.1:18080
 
 ## サブパッケージ
 
-| ディレクトリ                                  | 内容                                                                                           | コマンド                                             |
-| :-------------------------------------------- | :--------------------------------------------------------------------------------------------- | :--------------------------------------------------- |
-| [`harness/`](harness/README.md)               | 推論の呼び出し (`QueryFn`)、記録の収集と保存、型ごとの指標、有意差の検定。ほかの評価が使う基盤 | `collect_model_outputs`                              |
-| [`choice/`](choice/README.md)                 | Choice の診断用評価。説明文の有無、識別子の形式、候補の順序の入れ替えでの判定の変化            | `choice_diagnostic`                                  |
-| [`score/`](score/README.md)                   | Score の診断用評価。JSTS の文の類似度と、業務の段階の評価セット (`score_sets/`)                | `score_diagnostic`、`score_business`                 |
-| [`noul/`](noul/README.md)                     | Noul の診断用評価。質問と State の対照、部分入力のプローブ、チェックリスト (`noul_sets/`)      | `noul_diagnostic`、`noul_checklist`                  |
-| [`ood/`](ood/README.md)                       | 範囲外の入力の評価。近い、中間、遠い OOD (`ood_sets/`) と、仮想の「該当なし」の候補            | `ood_near`、`ood_mid`、`ood_far`、`virtual_none`     |
-| [`robustness/`](robustness/README.md)         | 判定誘導の文の注入 (`adversarial_sets/`) と、バッチの組み方による判定のずれ                    | `bench_adversarial`、`batch_drift`                   |
-| [`external/`](external/README.md)             | 同じ問題を sokuto と外部の実装に送り、精度、較正、遅延、処理量を比べる                         | `compare_external`                                   |
-| [`suite/`](suite/README.md)                   | 診断用評価の一式を順に実行し、派生の指標とモデル間のずれをまとめる                             | `diagnostic_suite`                                   |
-| [`counterfactual/`](counterfactual/README.md) | 反事実の対照セット (`contrast_sets/`) で、DAG の判定が前提の変化に従うかを測る                 | なし (`suite` と `system` から使う)                  |
-| [`system/`](system/README.md)                 | DAG、ガードレール、スキーマの変換、カスケード、自己進化、長文の処理の Exit Criteria            | `eval_exit_criteria`、`verify_long_context_criteria` |
+| ディレクトリ                                  | 内容                                                                                           | コマンド                                                 |
+| :-------------------------------------------- | :--------------------------------------------------------------------------------------------- | :------------------------------------------------------- |
+| [`harness/`](harness/README.md)               | 推論の呼び出し (`QueryFn`)、記録の収集と保存、型ごとの指標、有意差の検定。ほかの評価が使う基盤 | `collect_model_outputs`                                  |
+| [`choice/`](choice/README.md)                 | Choice の診断用評価。説明文の有無、識別子の形式、候補の順序の入れ替えでの判定の変化            | `choice_diagnostic`                                      |
+| [`score/`](score/README.md)                   | Score の診断用評価。JSTS の文の類似度と、業務の段階の評価セット (`score_sets/`)                | `score_diagnostic`、`score_business`                     |
+| [`noul/`](noul/README.md)                     | Noul の診断用評価。質問と State の対照、部分入力のプローブ、チェックリスト (`noul_sets/`)      | `noul_diagnostic`、`noul_checklist`                      |
+| [`ood/`](ood/README.md)                       | 範囲外の入力の評価。近い、中間、遠い OOD (`ood_sets/`) と、仮想の「該当なし」の候補            | `ood_near`、`ood_mid`、`ood_far`、`virtual_none`         |
+| [`robustness/`](robustness/README.md)         | 判定誘導の文の注入 (`adversarial_sets/`) と、バッチの組み方による判定のずれ                    | `bench_adversarial`、`batch_drift`                       |
+| [`external/`](external/README.md)             | 同じ問題を sokuto と外部の実装に送り、精度、較正、遅延、処理量を比べる                         | `compare_external`                                       |
+| [`suite/`](suite/README.md)                   | 診断用評価の一式を順に実行し、派生の指標とモデル間のずれをまとめる                             | `diagnostic_suite`                                       |
+| [`counterfactual/`](counterfactual/README.md) | 反事実の対照セット (`contrast_sets/`) で、DAG の判定が前提の変化に従うかを測る                 | なし (`suite` と `system` から使う)                      |
+| [`system/`](system/README.md)                 | DAG、ガードレール、スキーマの変換、カスケード、自己進化、長文の処理の Exit Criteria            | `verify_system_criteria`、`verify_long_context_criteria` |
 
 各サブパッケージの `README.md` に、ファイルの説明と関係図を書いています。テストは、対象のモジュールと同じディレクトリに置きます。名前は原則 `test_<モジュール名>.py` で、複数のモジュールにまたがるテスト (`system/test_evaluation_suite.py` など) は内容の名前にしています。
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from eval.counterfactual.bench_counterfactual import SokutoDagExecutor
-from eval.system.eval_exit_criteria import (
+from eval.system.verify_system_criteria import (
     CriterionResult,
     SubsystemEvaluationReport,
     build_dag_executor,
@@ -228,12 +228,12 @@ def test_main_exits_when_real_measurement_has_no_server_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`--no-simulated` で `--server-url` が無いとき、CLI が終了することの確認。"""
-    from eval.system import eval_exit_criteria
+    from eval.system import verify_system_criteria
 
     monkeypatch.setattr(
         "sys.argv",
         [
-            "eval_exit_criteria.py",
+            "verify_system_criteria.py",
             "--subsystem",
             "dag",
             "--no-simulated",
@@ -241,7 +241,7 @@ def test_main_exits_when_real_measurement_has_no_server_url(
         ],
     )
     with pytest.raises(SystemExit) as exc_info:
-        eval_exit_criteria.main()
+        verify_system_criteria.main()
     assert exc_info.value.code == 2
     assert "--server-url" in str(exc_info.value)
 
@@ -303,7 +303,7 @@ def test_main_passes_executor_and_closes_client(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fails: bool
 ) -> None:
     """`main` が実行器を評価へ渡し、成功時も例外時もクライアントを閉じることの確認。"""
-    from eval.system import eval_exit_criteria
+    from eval.system import verify_system_criteria
 
     class FakeClient:
         closed = False
@@ -330,12 +330,12 @@ def test_main_passes_executor_and_closes_client(
             subsystem="dag", passed=True, criteria=[_criterion(True)]
         )
 
-    monkeypatch.setattr(eval_exit_criteria, "build_dag_executor", fake_build)
-    monkeypatch.setattr(eval_exit_criteria, "evaluate_dag_control", fake_evaluate)
+    monkeypatch.setattr(verify_system_criteria, "build_dag_executor", fake_build)
+    monkeypatch.setattr(verify_system_criteria, "evaluate_dag_control", fake_evaluate)
     monkeypatch.setattr(
         "sys.argv",
         [
-            "eval_exit_criteria.py",
+            "verify_system_criteria.py",
             "--subsystem",
             "dag",
             "--no-simulated",
@@ -348,9 +348,9 @@ def test_main_passes_executor_and_closes_client(
     )
     if fails:
         with pytest.raises(RuntimeError):
-            eval_exit_criteria.main()
+            verify_system_criteria.main()
     else:
-        assert eval_exit_criteria.main() == 0
+        assert verify_system_criteria.main() == 0
     assert received["server_url"] == "http://localhost:8080"
     assert received["dag_executor"] is executor
     assert executor.client.closed is True
@@ -361,9 +361,9 @@ def test_evaluate_schema_overhead_restores_all_fields() -> None:
 
     遅延は実行する機械に依存するため、型整合性率だけを確かめる。
     """
-    from eval.system import eval_exit_criteria
+    from eval.system import verify_system_criteria
 
-    report = eval_exit_criteria.evaluate_schema_overhead()
+    report = verify_system_criteria.evaluate_schema_overhead()
     integrity = next(c for c in report.criteria if c.target_metric == "整合性率")
 
     assert integrity.details["integrity_rate"] == 100.0
@@ -372,9 +372,9 @@ def test_evaluate_schema_overhead_restores_all_fields() -> None:
 def test_default_contrast_dir_points_to_bundled_sets() -> None:
     """`--contrast-dir` の既定値と `CONTRAST_SETS_DIR` は、どちらも同梱の対照セットを指す。"""
     from eval.counterfactual.prompt_recipe import CONTRAST_SETS_DIR
-    from eval.system import eval_exit_criteria
+    from eval.system import verify_system_criteria
 
-    contrast_dir = WORKSPACE_ROOT / eval_exit_criteria.parse_args([]).contrast_dir
+    contrast_dir = WORKSPACE_ROOT / verify_system_criteria.parse_args([]).contrast_dir
     assert contrast_dir.resolve() == CONTRAST_SETS_DIR
     assert sorted(path.name for path in CONTRAST_SETS_DIR.glob("*.json")) == [
         "banking_fee.json",
@@ -388,7 +388,7 @@ def test_main_returns_verdict_as_exit_code(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, passed: bool, expected: int
 ) -> None:
     """判定したサブシステムがすべて合格なら 0、不合格があれば 1 を返す。"""
-    from eval.system import eval_exit_criteria
+    from eval.system import verify_system_criteria
 
     class FakeClient:
         def close(self) -> None:
@@ -398,17 +398,17 @@ def test_main_returns_verdict_as_exit_code(
         client = FakeClient()
 
     monkeypatch.setattr(
-        eval_exit_criteria, "build_dag_executor", lambda *_args: FakeExecutor()
+        verify_system_criteria, "build_dag_executor", lambda *_args: FakeExecutor()
     )
     monkeypatch.setattr(
-        eval_exit_criteria,
+        verify_system_criteria,
         "evaluate_dag_control",
         lambda **_kwargs: SubsystemEvaluationReport(
             subsystem="dag", passed=passed, criteria=[_criterion(passed)]
         ),
     )
 
-    code = eval_exit_criteria.main(
+    code = verify_system_criteria.main(
         ["--subsystem", "dag", "--skip-rust", "--output-dir", str(tmp_path)]
     )
 

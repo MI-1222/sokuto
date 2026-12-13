@@ -14,7 +14,7 @@
 flowchart LR
   self_evolution["self_evolution"] --> data["data（Dataset、整形、スキーマ）"]
   self_evolution --> contract["contract.py（マスク値）"]
-  exit["eval/system/eval_exit_criteria"] --> self_evolution
+  exit["eval/system/verify_system_criteria"] --> self_evolution
 ```
 
 ## 担当する範囲

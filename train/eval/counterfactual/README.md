@@ -1,7 +1,7 @@
 # eval/counterfactual
 
 反事実の対照セットの評価です。前提を 1 つだけ少し変えると判定が変わる組 (対照セット) で、判定が前提の変化に従うかを測ります。小さな判断を重ねる DAG の判定と、規約の全文を 1 つの質問にした単一パスの判定を比べます。
-コマンドは持たず、診断用評価の一式 (`eval/suite`) と、システム全体の Exit Criteria の判定 (`eval/system/eval_exit_criteria.py`) から使います。
+コマンドは持たず、診断用評価の一式 (`eval/suite`) と、システム全体の Exit Criteria の判定 (`eval/system/verify_system_criteria.py`) から使います。
 
 ## ファイル
 
@@ -21,7 +21,7 @@ flowchart LR
   recipe -->|"読む"| sets["contrast_sets/"]
   suite["eval/suite"] --> bench
   suite --> recipe
-  exit["eval/system/eval_exit_criteria"] --> bench
+  exit["eval/system/verify_system_criteria"] --> bench
   rust["crates/sokuto-runtime/tests/counterfactual_dag.rs"] -.->|"読む"| sets
 ```
 

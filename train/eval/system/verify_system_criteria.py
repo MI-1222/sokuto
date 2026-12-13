@@ -310,7 +310,7 @@ def evaluate_dag_control(
         )
     print("\n▶ [1/5] 複合推論制御 (DAG Routing & Contrast Sets) 評価中...")
 
-    # 1. 多クラス意図分類ベンチマーク
+    # 1. 多クラス意図分類ベンチマーク。
     multi_evaluator = MulticlassEvaluator()
     multi_results = multi_evaluator.evaluate_all(
         dataset_path=banking77_path,
@@ -318,7 +318,7 @@ def evaluate_dag_control(
     )
     hier_res = multi_results["hierarchical_soft_beam"]
 
-    # 2. 前提可変対照テスト
+    # 2. 前提可変対照テスト。
     cf_evaluator = CounterfactualEvaluator()
     cf_result = cf_evaluator.evaluate_directory(
         contrast_dir=contrast_dir,
@@ -326,7 +326,7 @@ def evaluate_dag_control(
         dag_executor=dag_executor,
     )
 
-    # 3. Rust ランタイム側のオーバーヘッド検証
+    # 3. Rust ランタイム側のオーバーヘッド検証。
     rust_passed = True
     rust_msg = "スキップ (未実行)"
     if not skip_rust:
@@ -630,7 +630,7 @@ def evaluate_cascade_efficiency() -> SubsystemEvaluationReport:
     """System 1 / System 2 カスケード運用効率 & 精度の定量評価を実行する。
 
     Exit Criteria:
-    - 全リクエスト LLM 投下比で API コスト >= 80.0% 削減
+    - 全リクエスト LLM 投下比で API コスト >= 80.0% 削減。
     - JBE-QA 等のカスケード後総合精度 >= 92.0% (フロンティア LLM 単体比等価以上)
 
     Returns:
@@ -785,7 +785,7 @@ def evaluate_self_evolution() -> SubsystemEvaluationReport:
 
     Exit Criteria:
     - 既存タスク自動回帰テストの精度低下 0.00%
-    - 難例エスカレーション発生率 >= 30.0% 削減
+    - 難例エスカレーション発生率 >= 30.0% 削減。
     - プライバシー予算の目安 epsilon <= 3.0 (近似式の値で、差分プライバシーの保証ではない)。
 
     Returns:
@@ -912,7 +912,7 @@ def generate_reports(
         overall_status = "REJECTED"
         overall_status_label = "❌ 不合格 (REJECTED)"
 
-    # 1. JSON レポート生成
+    # 1. JSON レポート生成。
     report_data = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "overall_status": overall_status,
@@ -943,7 +943,7 @@ def generate_reports(
         json.dumps(report_data, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
-    # 2. Markdown レポート生成
+    # 2. Markdown レポート生成。
     not_applicable_criteria = report_data["summary"]["not_applicable_criteria"]
     pass_rate_percent = (
         passed_criteria / total_criteria * 100.0 if total_criteria > 0 else 0.0
@@ -1064,7 +1064,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         rep_self_evo = evaluate_self_evolution()
         subsystem_reports.append(rep_self_evo)
 
-    # レポート生成
+    # レポート生成。
     md_path, json_path = generate_reports(subsystem_reports, output_dir)
 
     all_passed = all(sr.passed for sr in subsystem_reports)

@@ -91,7 +91,7 @@ train/
 │   ├── config.py               # 較正バケット定義・設定
 │   ├── optimizer.py            # Bounded Brent 法による温度最適化
 │   ├── evaluator.py            # ECE・Brier・信頼性ダイアグラム評価
-│   ├── eval_exit_criteria.py   # 検証データでの合否判定の一括評価 CLI (calibration.json は出力しない)
+│   ├── verify_model_criteria.py # 検証データでの合否判定の一括評価 CLI (calibration.json は出力しない)
 │   └── run_eval.py             # 保存済みのメトリクスから、図とレポートを生成する CLI
 └── export/                     # ONNX 出力・量子化
     ├── exporter.py             # ONNX 動的軸エクスポート

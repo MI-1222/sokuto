@@ -203,7 +203,7 @@ uv run marimo edit notebooks/04_temperature_scaling.py
 > バックボーンの識別子は、チェックポイントの**親ディレクトリ**の `config.json` から読みます。無い場合 (RLCD の出力など) は、英語の `answerdotai/ModernBERT-base` になります。
 > また、デシジョンヘッドの `mlp_hidden_size` を渡さないため、これを指定して学習したチェックポイントは読み込めません。
 
-### 5.2 合否判定の一括評価 (`eval_exit_criteria`)
+### 5.2 合否判定の一括評価 (`verify_model_criteria`)
 
 訓練済みチェックポイントを検証データで評価し、固定の基準で合否を表示します。
 **`calibration.json` は出力しません。** 温度は、評価のためにメモリ上で求めるだけです。
@@ -212,7 +212,7 @@ uv run marimo edit notebooks/04_temperature_scaling.py
 cd train
 
 # Tier 2 (310M) チェックポイントに対する一括評価
-uv run python -m calibration.eval_exit_criteria \
+uv run python -m calibration.verify_model_criteria \
   --checkpoint-dir runs/rlcd_tier2/best_checkpoint \
   --batch-size 64
 ```

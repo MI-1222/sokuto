@@ -5,7 +5,7 @@ import pytest
 from testing.cli import assert_main_reads_argv
 
 CLI_MODULES: tuple[str, ...] = (
-    "eval.system.eval_exit_criteria",
+    "eval.system.verify_system_criteria",
     "eval.system.verify_long_context_criteria",
 )
 """確かめるコマンドのモジュール。"""

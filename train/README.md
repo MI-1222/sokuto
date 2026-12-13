@@ -119,7 +119,7 @@ flowchart LR
 | RLCD            | `training.rlcd.run_rlcd`                                     | [rlcd.md](../docs/training/rlcd.md)                                                                |
 | 粗密 SFT        | `training.hierarchical.run_hierarchical_sft`                 | モジュールの docstring                                                                             |
 | 温度の較正      | `notebooks/04_temperature_scaling.py` (`uv run marimo edit`) | [calibration.md](../docs/training/calibration.md)。`calibration.json` はこのノートブックが出力する |
-| 較正の評価      | `calibration.eval_exit_criteria`、`calibration.run_eval`     | [calibration.md](../docs/training/calibration.md)                                                  |
+| 較正の評価      | `calibration.verify_model_criteria`、`calibration.run_eval`  | [calibration.md](../docs/training/calibration.md)                                                  |
 | ONNX の書き出し | `export.run_export`                                          | [quantization.md](../docs/training/quantization.md)                                                |
 | INT8 量子化     | `export.quantize`                                            | [quantization.md](../docs/training/quantization.md)                                                |
 | 診断用評価      | `eval.suite.diagnostic_suite`                                | [eval/suite/README.md](eval/suite/README.md)                                                       |

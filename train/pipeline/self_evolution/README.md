@@ -4,7 +4,7 @@
 個人情報の匿名化、2 つの LLM による照合、過去のデータとの混ぜ方、回帰の品質の判定を含みます。
 
 このパイプラインを実行するコマンドはありません。
-`eval/system/eval_exit_criteria.py` が、設定、記録、品質の判定 (`config.py`、`log_store.py`、`quality_gate.py`) を使って、健全性の基準を判定します。
+`eval/system/verify_system_criteria.py` が、設定、記録、品質の判定 (`config.py`、`log_store.py`、`quality_gate.py`) を使って、健全性の基準を判定します。
 それ以外のモジュール (クライアント、蒸留、学習、統合の実行) は、テストからだけ呼ばれます。
 
 ## ファイル
@@ -46,7 +46,7 @@ flowchart LR
   verifier --> log_store
   cot --> verifier
   replay --> config
-  exit["eval/system/eval_exit_criteria"] --> quality_gate
+  exit["eval/system/verify_system_criteria"] --> quality_gate
   exit --> log_store
   exit --> config
 ```

@@ -6,7 +6,7 @@
 
 | ファイル                          | 内容                                                                                     |
 | :-------------------------------- | :--------------------------------------------------------------------------------------- |
-| `eval_exit_criteria.py`           | コマンド。DAG の制御、ガードレール、スキーマの変換、カスケード、自己進化の基準を判定する |
+| `verify_system_criteria.py`       | コマンド。DAG の制御、ガードレール、スキーマの変換、カスケード、自己進化の基準を判定する |
 | `verify_long_context_criteria.py` | コマンド。State と質問を分けた構成と、中間の特徴量のキャッシュの基準を判定する           |
 | `bench_multiclass.py`             | 多クラスの意図の分類のベンチマーク                                                       |
 
@@ -16,7 +16,7 @@
 
 ```mermaid
 flowchart LR
-  exit["eval_exit_criteria"] --> counterfactual["eval/counterfactual（対照セット）"]
+  exit["verify_system_criteria"] --> counterfactual["eval/counterfactual（対照セット）"]
   exit --> multiclass["bench_multiclass"]
   exit --> sdk[["sokuto-sdk（sokuto.schema、cascade）"]]
   exit --> self_evolution["pipeline/self_evolution"]

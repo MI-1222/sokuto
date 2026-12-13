@@ -68,7 +68,8 @@ from eval.diagnostic_common import (
     require_text,
     save_outputs,
 )
-from eval.noul_diagnostic import DECISION_THRESHOLD, PROGRESS_INTERVAL
+from eval.metrics import NOUL_TRUE_THRESHOLD
+from eval.noul_diagnostic import PROGRESS_INTERVAL
 from eval.query import QueryFn, http_query_fn
 
 DEFAULT_CHECKLIST_PATH = Path(__file__).parent / "noul_sets" / "checklist.json"
@@ -103,7 +104,7 @@ CAPABILITIES: tuple[str, ...] = (
 """評価セットに含まれる切り口の一覧。"""
 
 UNCERTAIN_BAND = 0.15
-"""保留を期待する件の許容幅。確率が `DECISION_THRESHOLD ± UNCERTAIN_BAND` (両端を含む) なら、保留と見なす。暫定値である。"""
+"""保留を期待する件の許容幅。確率が `NOUL_TRUE_THRESHOLD ± UNCERTAIN_BAND` (両端を含む) なら、保留と見なす。暫定値である。"""
 
 _EPSILON = 1e-9
 """帯の境界の浮動小数点誤差を吸収する許容幅。"""
@@ -294,11 +295,11 @@ def _summarize_group(
     """成功した記録を集計する。"""
     probabilities = np.asarray([float(r["probability"]) for r in records])
     labels = np.asarray([r["label"] for r in records], dtype=np.bool_)
-    predictions = probabilities >= DECISION_THRESHOLD
+    predictions = probabilities >= NOUL_TRUE_THRESHOLD
     uncertain = np.asarray(
         [r["meta"].get("expect_uncertain", False) for r in records], dtype=np.bool_
     )
-    in_band = np.abs(probabilities - DECISION_THRESHOLD) <= UNCERTAIN_BAND + _EPSILON
+    in_band = np.abs(probabilities - NOUL_TRUE_THRESHOLD) <= UNCERTAIN_BAND + _EPSILON
     binary_hits = predictions == labels
     hits = np.where(uncertain, in_band, binary_hits)
     interval = stats.binomtest(int(hits.sum()), len(records)).proportion_ci(

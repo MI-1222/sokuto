@@ -83,6 +83,15 @@ def test_observe_parses_each_primitive_and_block() -> None:
     obs = observe(noul, "false", 200, {"answers": {"q": {"noul": 0.8}}})
     assert obs.decision == "true"
     assert obs.target_probability == pytest.approx(0.2)
+    # ちょうど 0.5 は真と判定する。
+    assert (
+        observe(noul, "false", 200, {"answers": {"q": {"noul": 0.5}}}).decision
+        == "true"
+    )
+    assert (
+        observe(noul, "true", 200, {"answers": {"q": {"noul": 0.49}}}).decision
+        == "false"
+    )
 
     # Score の実サーバーの応答は、確率のキーが段階の添字で、段階の文言は legend が持つ。
     answer = {

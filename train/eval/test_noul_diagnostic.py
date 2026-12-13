@@ -1491,3 +1491,17 @@ def test_main_partial_target_saves_items_records_and_summary(
     assert json.loads(lines[0])["id"].startswith("noul-partial-")
     summary = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
     assert summary[f"{PROBE_STATE_ONLY}/all"]["accuracy"] == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize(
+    ("original", "negated", "pair_accuracy", "same_side_rate"),
+    [(0.5, 0.4, 1.0, 0.0), (0.6, 0.5, 0.0, 1.0)],
+)
+def test_summarize_threshold_boundary_on_one_side(
+    original: float, negated: float, pair_accuracy: float, same_side_rate: float
+) -> None:
+    """片側だけがちょうど 0.5 のとき、その側を真と判定して組の正解と同じ側を数える。"""
+    records = make_pair_records("a", original, negated, label=True)
+    summary = summarize_question_pairs(records)["all"]
+    assert summary.pair_accuracy == pytest.approx(pair_accuracy)
+    assert summary.same_side_rate == pytest.approx(same_side_rate)

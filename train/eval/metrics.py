@@ -46,6 +46,9 @@ DEFAULT_MIN_SAMPLES_PER_BIN = 20
 DEFAULT_TARGET_ACCURACIES: tuple[float, ...] = (0.95, 0.98)
 """選択的分類で、自動実行率を求める選択精度の既定値。"""
 
+NOUL_TRUE_THRESHOLD = 0.5
+"""Noul を真と判定する確率の下限。ちょうど 0.5 は真とする。ランタイムの真偽の判定と同じ。"""
+
 PROBABILITY_FLOOR = 1e-12
 """NLL の計算で、確率の対数を取る前に下限として適用する値。"""
 
@@ -787,7 +790,7 @@ def compute_noul_metrics(
     return NoulMetrics(
         count=labels.size,
         skipped=skipped,
-        accuracy=float(((probabilities >= 0.5) == labels).mean()),
+        accuracy=float(((probabilities >= NOUL_TRUE_THRESHOLD) == labels).mean()),
         auc=roc_auc(probabilities, labels),
         adaptive_ece=adaptive_ece(probabilities, labels, num_bins),
         bias=float(probabilities.mean()) - positive_rate,
@@ -828,7 +831,7 @@ def compute_selective_metrics(
     skipped += noul_skipped
     if noul_labels.size:
         confidences.append(np.maximum(noul_probabilities, 1.0 - noul_probabilities))
-        correct.append((noul_probabilities >= 0.5) == noul_labels)
+        correct.append((noul_probabilities >= NOUL_TRUE_THRESHOLD) == noul_labels)
 
     if not confidences:
         raise ValueError("選択的分類の指標を計算できる記録がありません。")

@@ -71,6 +71,35 @@ def test_build_jsts_items_falls_back_to_index_without_pair_id() -> None:
     assert build_jsts_items([row])[0].item_id == "jsts-dev-0"
 
 
+def test_load_jsts_dev_rows_reads_jglue_validation_from_hub(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """パスを省略すると、JGLUE の JSTS の validation を Parquet の版から読むことの確認。"""
+    import datasets
+
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def fake_load_dataset(*args: Any, **kwargs: Any) -> datasets.Dataset:
+        calls.append((args, kwargs))
+        return datasets.Dataset.from_list(ROWS[:2])
+
+    monkeypatch.setattr(datasets, "load_dataset", fake_load_dataset)
+
+    rows = load_jsts_dev_rows()
+
+    assert calls == [
+        (
+            ("shunk031/JGLUE",),
+            {
+                "data_dir": "JSTS",
+                "revision": "refs/convert/parquet",
+                "split": "validation",
+            },
+        )
+    ]
+    assert [row["sentence_pair_id"] for row in rows] == ["p0", "p1"]
+
+
 def test_load_jsts_dev_rows_reads_jsonl(tmp_path: Path) -> None:
     """JSONL から空行を除いて行を読み込めることの確認。"""
     path = tmp_path / "jsts.jsonl"

@@ -47,6 +47,7 @@ from eval.collect_model_outputs import (
     write_jsonl,
 )
 from eval.metrics import (
+    NOUL_TRUE_THRESHOLD,
     compute_choice_metrics,
     compute_noul_metrics,
     compute_score_metrics,
@@ -55,9 +56,6 @@ from eval.query import QueryFn, http_query_fn
 
 DEFAULT_BATCH_SIZES: tuple[int, ...] = (2, 3, 4, 5, 6, 7, 8)
 """基準 (`batch_size=1`) と比べるバッチサイズの既定値。"""
-
-NOUL_DECISION_THRESHOLD = 0.5
-"""Noul の真偽を判定する確率のしきい値。"""
 
 
 @dataclass(frozen=True)
@@ -116,7 +114,7 @@ def _decision(record: dict[str, Any]) -> Any:
         return record["selected"]
     if record["type"] == "score":
         return int(np.argmax(record["probabilities"]))
-    return bool(record["probability"] >= NOUL_DECISION_THRESHOLD)
+    return bool(record["probability"] >= NOUL_TRUE_THRESHOLD)
 
 
 def _probability_vector(record: dict[str, Any]) -> np.ndarray:

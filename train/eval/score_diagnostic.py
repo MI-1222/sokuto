@@ -26,7 +26,13 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from data.converters.jglue_jsts import JSTS_CRITERIA, JSTS_SCALE_MAX, JSTS_SCALE_MIN
+from data.converters.jglue import JGLUE_REPOSITORY, JGLUE_REVISION
+from data.converters.jglue_jsts import (
+    JSTS_CRITERIA,
+    JSTS_SCALE_MAX,
+    JSTS_SCALE_MIN,
+    JGlueJSTSConverter,
+)
 from eval.collect_model_outputs import (
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SEC,
@@ -128,9 +134,9 @@ def load_jsts_dev_rows(path: Path | None = None) -> list[dict[str, Any]]:
     from datasets import Dataset, load_dataset
 
     dataset = load_dataset(
-        "shunk031/JGLUE",
-        data_dir="JSTS",
-        revision="refs/convert/parquet",
+        JGLUE_REPOSITORY,
+        data_dir=JGlueJSTSConverter.subset,
+        revision=JGLUE_REVISION,
         split="validation",
     )
     assert isinstance(dataset, Dataset)

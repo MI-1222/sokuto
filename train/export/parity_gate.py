@@ -51,6 +51,7 @@ from eval.diagnostic_suite import (
     build_steps,
 )
 from eval.metrics import (
+    NOUL_TRUE_THRESHOLD,
     compute_choice_metrics,
     compute_noul_metrics,
     compute_score_metrics,
@@ -61,9 +62,6 @@ from models.decision_head import NUM_QUESTION_TYPES, JevDecisionModel
 
 DEFAULT_TORCH_ONNX_MAX_ABS_ERROR: float = 1.0e-4
 """PyTorch と FP32 ONNX のロジットの最大絶対誤差の上限 (この値未満を合格とする)。"""
-
-NOUL_TRUE_THRESHOLD: float = 0.5
-"""Noul を真と判定する確率の下限。ちょうど 0.5 は真とする (`eval/suite_metrics.py` と同じ)。"""
 
 RECORD_TYPES: tuple[str, ...] = ("choice", "score", "noul")
 """突き合わせる記録の型。"""

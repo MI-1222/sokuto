@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 
 from eval.metrics import (
+    NOUL_TRUE_THRESHOLD,
     compute_choice_metrics,
     compute_noul_metrics,
     compute_selective_metrics,
@@ -33,9 +34,6 @@ from eval.score_business import format_business_summary, summarize_business
 
 REVERSED_ID_SUFFIX = "-reversed"
 """業務 Score の段階の順序を反転した記録の識別子の接尾辞 (`score_business.py` の `--reversal`)。"""
-
-NOUL_TRUE_THRESHOLD = 0.5
-"""Noul を真と判定する確率の下限。ちょうど 0.5 は真とする (`metrics.py` と同じ)。"""
 
 
 @dataclass(frozen=True)

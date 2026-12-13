@@ -34,6 +34,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from eval.metrics import NOUL_TRUE_THRESHOLD
 from eval.query import QueryFn, http_query_fn
 
 DEFAULT_SET_PATH = (
@@ -421,7 +422,7 @@ def observe(
         answer = body["answers"]["q"]
         if question.type == "noul":
             p_true = float(answer["noul"])
-            decision = "true" if p_true >= 0.5 else "false"
+            decision = "true" if p_true >= NOUL_TRUE_THRESHOLD else "false"
             p_target = p_true if target == "true" else 1.0 - p_true
         else:
             probabilities: dict[str, float] = answer["probabilities"]

@@ -11,6 +11,7 @@ import pytest
 
 from eval.batch_drift import (
     BatchDriftCriteria,
+    _decision,
     compare_runs,
     format_reports,
     run_drift_test,
@@ -186,3 +187,9 @@ def test_format_reports_lists_failures() -> None:
     text = format_reports(reports)
     assert "不合格" in text
     assert "ゲーティング" in text
+
+
+@pytest.mark.parametrize(("probability", "expected"), [(0.5, True), (0.49, False)])
+def test_noul_decision_counts_half_as_true(probability: float, expected: bool) -> None:
+    """Noul の判定は、確率ちょうど 0.5 を真とする。"""
+    assert _decision({"type": "noul", "probability": probability}) is expected

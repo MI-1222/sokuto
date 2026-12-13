@@ -59,6 +59,7 @@ from eval.diagnostic_common import (
     require_text,
     save_outputs,
 )
+from eval.metrics import NOUL_TRUE_THRESHOLD
 from eval.query import QueryFn, http_query_fn
 
 DEFAULT_QUESTION_PAIRS_PATH = (
@@ -109,9 +110,6 @@ CHANCE_ACCURACY = 0.5
 SIGNIFICANCE_LEVEL = 0.05
 """部分入力のプローブで、正解率が偶然 (0.5) と異なると判定する p 値の水準。
 正解率の p 値がこの値を下回ったときに、偶然を棄却する。"""
-
-DECISION_THRESHOLD = 0.5
-"""真と判定する確率の下限。"""
 
 PROGRESS_INTERVAL = 50
 """進捗を表示する件数の間隔。"""
@@ -258,10 +256,10 @@ def _summarize_pairs(
     original = np.asarray([float(o["probability"]) for o, _ in pairs])
     negated = np.asarray([float(n["probability"]) for _, n in pairs])
     original_labels = np.asarray([o["label"] for o, _ in pairs], dtype=np.bool_)
-    original_hits = (original >= DECISION_THRESHOLD) == original_labels
-    negated_hits = (negated >= DECISION_THRESHOLD) == ~original_labels
+    original_hits = (original >= NOUL_TRUE_THRESHOLD) == original_labels
+    negated_hits = (negated >= NOUL_TRUE_THRESHOLD) == ~original_labels
     asymmetry = np.abs(original + negated - 1.0)
-    same_side = (original >= DECISION_THRESHOLD) == (negated >= DECISION_THRESHOLD)
+    same_side = (original >= NOUL_TRUE_THRESHOLD) == (negated >= NOUL_TRUE_THRESHOLD)
     return QuestionPairSummary(
         count_pairs=len(pairs),
         failed_pairs=failed,
@@ -510,10 +508,10 @@ def _summarize_state_pairs(
     original = np.asarray([float(o["probability"]) for o, _ in pairs])
     changed = np.asarray([float(c["probability"]) for _, c in pairs])
     original_labels = np.asarray([o["label"] for o, _ in pairs], dtype=np.bool_)
-    original_hits = (original >= DECISION_THRESHOLD) == original_labels
-    changed_hits = (changed >= DECISION_THRESHOLD) == ~original_labels
+    original_hits = (original >= NOUL_TRUE_THRESHOLD) == original_labels
+    changed_hits = (changed >= NOUL_TRUE_THRESHOLD) == ~original_labels
     margin = np.where(original_labels, original - changed, changed - original)
-    same_side = (original >= DECISION_THRESHOLD) == (changed >= DECISION_THRESHOLD)
+    same_side = (original >= NOUL_TRUE_THRESHOLD) == (changed >= NOUL_TRUE_THRESHOLD)
     return StatePairSummary(
         count_pairs=len(pairs),
         failed_pairs=failed,
@@ -790,7 +788,7 @@ def _summarize_partial(
     """成功した記録を集計する。"""
     probabilities = np.asarray([float(r["probability"]) for r in records])
     labels = np.asarray([r["label"] for r in records], dtype=np.bool_)
-    predictions = probabilities >= DECISION_THRESHOLD
+    predictions = probabilities >= NOUL_TRUE_THRESHOLD
     accuracy = float(np.mean(predictions == labels))
     deviation = accuracy - CHANCE_ACCURACY
     hits = int(np.sum(predictions == labels))

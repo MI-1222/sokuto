@@ -697,3 +697,11 @@ def test_adaptive_bin_count_rejects_non_positive_arguments(
     """件数、ビン数の上限、1 ビンあたりの件数のいずれかが 1 未満の場合に、ValueError になることの確認。"""
     with pytest.raises(ValueError, match="1 以上"):
         adaptive_bin_count(count, max_bins, min_samples_per_bin)
+
+
+def test_noul_metrics_count_half_as_true() -> None:
+    """Noul の正解率と選択的分類は、確率ちょうど 0.5 を真と判定する。"""
+    records = [noul_record("n1", 0.5, True), noul_record("n2", 0.49, False)]
+
+    assert compute_noul_metrics(records, num_bins=1).accuracy == pytest.approx(1.0)
+    assert compute_selective_metrics(records).error_rate == pytest.approx(0.0)

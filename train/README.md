@@ -36,20 +36,77 @@ uv run ty check
 
 ## ディレクトリ
 
-| パス                       | 内容                                                                                                |
-| :------------------------- | :-------------------------------------------------------------------------------------------------- |
-| `main.py`                  | SFT の入口 (`training.run_sft` と同じ)                                                              |
-| `contract.py`              | Rust のランタイムへ渡す成果物の契約 (ONNX のテンソル名と形状、`calibration.json` の形式)            |
-| `common/`                  | 複数の工程が使う、工程に依存しない処理 (Git の情報、計算装置の名前、乱数のシード、合否の文言、終了コード) |
-| `data/`                    | データセットの変換 (`converters/`)、合成データの生成 (`synthetic/`)、ベンチマークのデータ           |
-| `models/`                  | バックボーンの読み込みと、決定ヘッド (FiLM、SAB、スカラー MLP)                                      |
-| `training/`                | SFT、RLCD、粗密マルチタスク SFT の学習ループと損失                                                  |
-| `calibration/`             | 温度の最適化と、ECE などの較正の評価                                                                |
-| `export/`                  | ONNX の書き出し、INT8 量子化、パリティ検証、バンドルの生成、Hugging Face Hub への公開               |
-| `eval/`                    | 配布モデルの評価 (Choice、Score、Noul、OOD の診断用評価など)。多くは HTTP で `sokuto-server` を呼ぶ |
-| `pipeline/self_evolution/` | CoT の自己進化蒸留のパイプライン (匿名化、品質の判定、リプレイバッファ)                             |
-| `notebooks/`               | marimo のノートブック (SFT、スコアリング規則、RLCD、温度スケーリング)                               |
-| `runs/`                    | 学習と評価の出力先 (git の管理外)                                                                   |
+各ディレクトリの `README.md` に、ファイルの説明、関係図、担当する範囲としない範囲を書いています。
+
+| パス                                    | 内容                                                                                                                    |
+| :-------------------------------------- | :---------------------------------------------------------------------------------------------------------------------- |
+| `main.py`                               | SFT の入口 (`training.run_sft` と同じ)                                                                                  |
+| `contract.py`                           | Rust のランタイムへ渡す成果物の契約 (ONNX のテンソル名と形状、`calibration.json` の形式)。テストは `test_contract.py`   |
+| [`common/`](common/README.md)           | 複数の工程が使う、工程に依存しない処理 (Git の情報、計算装置の名前、乱数のシード、合否の文言、終了コード)               |
+| [`data/`](data/README.md)               | データセットの変換 (`converters/`)、合成データの生成 (`synthetic/`)、ベンチマークのデータ、トークナイズとバッチの組み方 |
+| [`models/`](models/README.md)           | バックボーンの読み込みと、決定ヘッド (FiLM、SAB、スカラー MLP)                                                          |
+| [`training/`](training/README.md)       | SFT、RLCD、粗密マルチタスク SFT の学習ループと損失                                                                      |
+| [`calibration/`](calibration/README.md) | 温度の最適化と、ECE などの較正の評価                                                                                    |
+| [`export/`](export/README.md)           | ONNX の書き出し、INT8 量子化、パリティ検証、バンドルの生成、Hugging Face Hub への公開                                   |
+| [`eval/`](eval/README.md)               | 配布モデルの評価 (Choice、Score、Noul、OOD の診断用評価など)。多くは HTTP で `sokuto-server` を呼ぶ                     |
+| [`pipeline/`](pipeline/README.md)       | 運用で使うパイプライン (CoT の自己進化蒸留)                                                                             |
+| [`notebooks/`](notebooks/README.md)     | marimo のノートブック (SFT、スコアリング規則、RLCD、温度スケーリング)                                                   |
+| [`testing/`](testing/README.md)         | テストで共有する補助関数と軽い部品 (共有するフィクスチャは `conftest.py`)                                               |
+| `runs/`                                 | 学習と評価の出力先 (git の管理外)                                                                                       |
+
+## 関係図
+
+矢印は import の向きです (主なものだけ)。`common/` (コマンドを持つパッケージが使う) と `contract.py` (多くのパッケージが使う) は省きます。
+
+```mermaid
+flowchart LR
+  data["data"]
+  models["models"]
+  training["training"]
+  calibration["calibration"]
+  export["export"]
+  eval["eval"]
+  notebooks["notebooks"]
+  pipeline["pipeline"]
+  testing["testing（テストの部品）"]
+  sdk[["sokuto-sdk（sdk/python）"]]
+  server[["sokuto-server（Rust）"]]
+
+  models --> data
+  training --> data
+  training --> models
+  training -->|"検証の指標の定義"| eval
+  calibration --> training
+  calibration --> models
+  calibration --> data
+  export --> models
+  export --> data
+  export --> training
+  export --> eval
+  eval --> data
+  eval --> calibration
+  eval --> models
+  eval --> sdk
+  eval -->|"HTTP"| server
+  eval --> pipeline
+  notebooks --> training
+  notebooks --> calibration
+  notebooks --> models
+  notebooks --> data
+  pipeline --> data
+  testing --> models
+```
+
+## 担当する範囲
+
+- 判断モデルの学習、較正、評価と、Rust のランタイムが読む成果物の書き出し
+- 学習データの変換と合成
+
+## 担当しない範囲
+
+- 推論の実行とサーバー (`crates/`)
+- 利用者向けの SDK (`sdk/`)。`train/` の評価は、SDK を依存として使う
+- 公開の文書 (`docs/`)。手順の詳細はそちらに書く
 
 ## 主なコマンド
 
@@ -65,17 +122,17 @@ uv run ty check
 | 較正の評価      | `calibration.eval_exit_criteria`、`calibration.run_eval`     | [calibration.md](../docs/training/calibration.md)                                                  |
 | ONNX の書き出し | `export.run_export`                                          | [quantization.md](../docs/training/quantization.md)                                                |
 | INT8 量子化     | `export.quantize`                                            | [quantization.md](../docs/training/quantization.md)                                                |
-| 診断用評価      | `eval.suite.diagnostic_suite`                                | [eval/README.md](eval/README.md)                                                                   |
+| 診断用評価      | `eval.suite.diagnostic_suite`                                | [eval/suite/README.md](eval/suite/README.md)                                                       |
 
 ## 終了コード
 
 コマンドは、次の終了コードで終わります (`common/exit_codes.py`)。
 
-| 終了コード | 意味 |
-| :-- | :-- |
-| 0 | 成功。合否を判定するコマンドでは合格 |
-| 1 | 合否の判定が不合格、または実行中の失敗 |
-| 2 | 引数や前提の誤り (保存先が既に有る、必要な引数が足りないなど) |
+| 終了コード | 意味                                                          |
+| :--------- | :------------------------------------------------------------ |
+| 0          | 成功。合否を判定するコマンドでは合格                          |
+| 1          | 合否の判定が不合格、または実行中の失敗                        |
+| 2          | 引数や前提の誤り (保存先が既に有る、必要な引数が足りないなど) |
 
 `main` が実行の前に確かめる前提 (保存先、引数の組、設定のファイル) と、`UsageError` で知らせる引数の値の誤りは 2 です。それ以外の、処理の途中で送出された例外 (入力のファイルが読めない場合を含む) は、Python の既定どおり 1 になります。
 診断用評価 (`eval/` の `choice`、`score` など) が表示する「合格」「不合格」は参考の判定で、終了コードには反映しません。一括実行 (`eval.suite.diagnostic_suite`) で、1 つの判定の不合格を評価の失敗と区別するためです。

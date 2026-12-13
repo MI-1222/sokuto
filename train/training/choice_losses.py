@@ -1,4 +1,4 @@
-"""Choice の損失 (マスク付きのクロスエントロピー、ラベル平滑化と Focal Loss)。"""
+"""Choice の損失 (ラベル平滑化と Focal Loss)。"""
 
 import torch
 import torch.nn.functional as F

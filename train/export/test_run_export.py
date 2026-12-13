@@ -16,7 +16,8 @@ from contract import TOKEN_OPTION_MARKER, CalibrationConfig
 from export import run_export
 from export.exporter import DEFAULT_OPSET_VERSION, export_onnx_model
 from export.run_export import load_model_from_checkpoint, run_pipeline
-from export.validator import DEFAULT_ATOL, DEFAULT_RTOL, ValidationResult
+from export.validation_result import ValidationResult
+from export.validator import DEFAULT_ATOL, DEFAULT_RTOL
 from models.decision_head import JevDecisionModel
 from testing.cli import (
     assert_import_leaves_root_logger_unconfigured,

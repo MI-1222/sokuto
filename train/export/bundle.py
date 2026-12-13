@@ -11,7 +11,7 @@ import logging
 import platform
 import shutil
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import onnx
 import onnxruntime
@@ -21,10 +21,7 @@ from transformers import PreTrainedModel, PreTrainedTokenizerFast
 from common.file_hash import file_sha256
 from common.git_state import read_git_state
 from contract import METADATA_KEY_CONTRACT_VERSION, CalibrationConfig
-
-if TYPE_CHECKING:
-    # 検証のモジュールは、検証のゲートを経て本モジュールを読み込むため、型の注釈にだけ使う。
-    from export.validator import ValidationResult
+from export.validation_result import ValidationResult
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +99,7 @@ def create_artifact_bundle(
     tokenizer: PreTrainedTokenizerFast,
     backbone: PreTrainedModel,
     calibration_path: Path | str | None = None,
-    validation_result: "ValidationResult | None" = None,
+    validation_result: ValidationResult | None = None,
 ) -> Path:
     """Rust ランタイム用成果物バンドルを生成する。
 

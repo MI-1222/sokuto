@@ -23,32 +23,37 @@
 
 上のコマンドのほかに、次のモジュールがあります。
 
-| ファイル              | 内容                                                                                   |
-| :-------------------- | :------------------------------------------------------------------------------------- |
-| `exporter.py`         | `JevDecisionModel` を ONNX に書き出す (動的な軸はバッチ、系列長、候補数)               |
-| `validator.py`        | 書き出した ONNX を、PyTorch と比べて検証する                                           |
-| `bundle.py`           | 成果物のバンドル (`model.onnx`、トークナイザー、`calibration.json`、メタデータ) の生成 |
-| `graph_audit.py`      | ONNX のグラフの監査 (型の入力、決定ヘッドが FP32 のまま残ること、量子化の範囲)         |
-| `head_nodes.py`       | 量子化から除く決定ヘッドの演算を、グラフの接続から決める                               |
-| `sequence_padding.py` | ランタイムと同じ系列長の切り上げ (4 の倍数) とパディングの ID                          |
-| `type_switch_task.py` | 型で正解の規則が変わる人工のタスクと、それを過学習させる小さなモデル                   |
+| ファイル               | 内容                                                                                   |
+| :--------------------- | :------------------------------------------------------------------------------------- |
+| `exporter.py`          | `JevDecisionModel` を ONNX に書き出す (動的な軸はバッチ、系列長、候補数)               |
+| `validator.py`         | 書き出した ONNX を、PyTorch と比べて検証し、検証のゲートを実行する                     |
+| `validation_result.py` | 検証の結果の型 (`ValidationResult`、ゲートとテストケースの結果)                        |
+| `bundle.py`            | 成果物のバンドル (`model.onnx`、トークナイザー、`calibration.json`、メタデータ) の生成 |
+| `graph_audit.py`       | ONNX のグラフの監査 (型の入力、決定ヘッドが FP32 のまま残ること、量子化の範囲)         |
+| `head_nodes.py`        | 量子化から除く決定ヘッドの演算を、グラフの接続から決める                               |
+| `sequence_padding.py`  | ランタイムと同じ系列長の切り上げ (4 の倍数) とパディングの ID                          |
+| `type_switch_task.py`  | 型で正解の規則が変わる人工のタスクと、それを過学習させる小さなモデル                   |
 
 ## 関係図
 
-矢印は import の向きです (主なものだけ)。
+矢印は import の向きです (主なものだけ)。検証 (`validator`) はゲート (`behavior_gate`) を経てバンドルの生成と量子化 (`bundle`、`quantize`) を読み込むため、バンドルが要約を書き出す検証の結果の型は `validation_result` に分けて、循環を避けています。
 
 ```mermaid
 flowchart LR
   run_export["run_export"] --> exporter["exporter"]
   run_export --> validator["validator"]
   run_export --> bundle["bundle"]
+  validator --> result["validation_result"]
+  bundle --> result
   quantize["quantize"] --> bundle
   quantize --> graph_audit["graph_audit"]
   graph_audit --> head_nodes["head_nodes"]
   validator --> parity_gate["parity_gate"]
+  validator --> graph_audit
   validator --> behavior_gate["behavior_gate"]
   behavior_gate --> type_switch["type_switch_task"]
   behavior_gate --> quantize
+  behavior_gate --> bundle
   behavior_gate -->|"混在バッチの組み立て"| parity_gate
   parity_gate --> padding["sequence_padding"]
   generate["generate_parity_fixtures"] --> padding

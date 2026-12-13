@@ -28,8 +28,8 @@ from export.parity_gate import (
     build_mixed_type_batch,
 )
 from export.type_switch_task import build_tiny_decision_model
+from export.validation_result import ValidationResult
 from export.validator import (
-    ValidationResult,
     run_export_gates,
     validate_export,
     validate_onnx_parity,

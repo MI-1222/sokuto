@@ -2500,6 +2500,28 @@ wheels = [
 ]
 
 [[package]]
+name = "sokuto-sdk"
+version = "0.4.0b2"
+source = { editable = "../sdk/python" }
+dependencies = [
+    { name = "httpx" },
+    { name = "orjson" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "anyio", marker = "extra == 'dev'", specifier = ">=4.0.0" },
+    { name = "httpx", specifier = ">=0.27.0" },
+    { name = "orjson", specifier = ">=3.9.0" },
+    { name = "pydantic", specifier = ">=2.0.0" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.16.0" },
+    { name = "ty", marker = "extra == 'dev'", specifier = ">=0.0.80" },
+]
+provides-extras = ["dev"]
+
+[[package]]
 name = "sokuto-train"
 version = "0.4.0b2"
 source = { virtual = "." }
@@ -2516,6 +2538,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "scipy" },
+    { name = "sokuto-sdk" },
     { name = "torch" },
     { name = "transformers" },
 ]
@@ -2541,6 +2564,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.0.0" },
     { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "scipy", specifier = ">=1.18.1" },
+    { name = "sokuto-sdk", editable = "../sdk/python" },
     { name = "torch", specifier = ">=2.14.0" },
     { name = "transformers", specifier = ">=5.17.0" },
 ]

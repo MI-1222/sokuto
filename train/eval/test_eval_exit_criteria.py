@@ -353,3 +353,16 @@ def test_main_passes_executor_and_closes_client(
     assert received["server_url"] == "http://localhost:8080"
     assert received["dag_executor"] is executor
     assert executor.client.closed is True
+
+
+def test_evaluate_schema_overhead_restores_all_fields() -> None:
+    """スキーマの評価で、SDK が Score の下限値を足して戻した値が、期待する値と一致する。
+
+    遅延は実行する機械に依存するため、型整合性率だけを確かめる。
+    """
+    from eval import eval_exit_criteria
+
+    report = eval_exit_criteria.evaluate_schema_overhead()
+    integrity = next(c for c in report.criteria if c.target_metric == "整合性率")
+
+    assert integrity.details["integrity_rate"] == 100.0

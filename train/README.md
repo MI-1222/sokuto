@@ -18,6 +18,8 @@ cd train
 uv sync
 ```
 
+`uv sync` は、推論サーバーを呼ぶ評価が使う SDK (`sdk/python/` の `sokuto-sdk`) も、編集可能な依存として入れます。
+
 バックボーンとデータセットは、Hugging Face Hub から取得します。一部のテストもトークナイザーを取得するため、オフラインの環境では失敗することがあります。
 
 ## テストと静的検査
@@ -45,7 +47,6 @@ uv run ty check
 | `calibration/`             | 温度の最適化と、ECE などの較正の評価                                                                |
 | `export/`                  | ONNX の書き出し、INT8 量子化、パリティ検証、バンドルの生成、Hugging Face Hub への公開               |
 | `eval/`                    | 配布モデルの評価 (Choice、Score、Noul、OOD の診断用評価など)。多くは HTTP で `sokuto-server` を呼ぶ |
-| `schema/`                  | Pydantic のモデルから `sokuto-server` へのリクエストを作り、応答をモデルに戻すクライアント          |
 | `pipeline/self_evolution/` | CoT の自己進化蒸留のパイプライン (匿名化、品質の判定、リプレイバッファ)                             |
 | `notebooks/`               | marimo のノートブック (SFT、スコアリング規則、RLCD、温度スケーリング)                               |
 | `runs/`                    | 学習と評価の出力先 (git の管理外)                                                                   |

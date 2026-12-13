@@ -1300,15 +1300,17 @@ def test_run_counterfactual_with_real_evaluator(
     クライアントの通信だけを置き換える。DAG は判定なし (エスカレーション) を返し、
     単一パスは常に誤答とする。
     """
-    from schema.client import SokutoClient
+    from sokuto.schema.client import SokutoClient
 
     dag_calls: list[str] = []
     predict_calls: list[str] = []
+    clients: set[tuple[str, float]] = set()
 
     def fake_execute_dag(
         self: SokutoClient, dag_definition: dict[str, object], state: str
     ) -> dict[str, object]:
         dag_calls.append(state)
+        clients.add((self.base_url, self.timeout))
         return {
             "dag_id": "fake",
             "status": "escalated",
@@ -1331,6 +1333,7 @@ def test_run_counterfactual_with_real_evaluator(
     diagnostic_suite.run_counterfactual("http://127.0.0.1:1", step_dir, log_path, 5.0)
 
     result = json.loads((step_dir / "result.json").read_text(encoding="utf-8"))
+    assert clients == {("http://127.0.0.1:1", 5.0)}
     pairs = result["overall_total_pairs"]
     assert pairs >= 150
     assert len(dag_calls) == 2 * pairs

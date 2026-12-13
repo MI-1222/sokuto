@@ -17,6 +17,7 @@ on:
       - main
     paths:
       - 'train/**'
+      - 'sdk/python/**'
       - 'crates/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -27,6 +28,7 @@ on:
       - main
     paths:
       - 'train/**'
+      - 'sdk/python/**'
       - 'crates/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -83,11 +85,12 @@ jobs:
 
       # `uv.lock` のまま同期すると, Linux では CUDA のライブラリ (約 3 GB) も入る。
       # torch は CPU 版を指定し, ほかを含む全てのバージョンは `uv.lock` の値に固定する。
+      # SDK (`sokuto-sdk`) は編集可能なパスの依存で, 名前の無い要件は制約に書けないため, 制約からだけ除く。
       - name: Python の依存関係のインストール (CPU 版の torch)
         working-directory: train
         run: |
           pipx install uv==0.10.8
-          uv export --frozen --no-dev --no-emit-project --no-hashes \
+          uv export --frozen --no-dev --no-emit-project --no-emit-package sokuto-sdk --no-hashes \
             --output-file "${RUNNER_TEMP}/locked.txt" > /dev/null
           uv export --frozen --no-dev --no-emit-project --no-hashes --prune torch \
             --output-file "${RUNNER_TEMP}/without-torch.txt" > /dev/null

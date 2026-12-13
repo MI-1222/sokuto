@@ -678,8 +678,9 @@ def run_counterfactual(
     Raises:
         Exception: 評価が送出した例外 (通信の失敗など)。
     """
+    from sokuto.schema.client import SokutoClient
+
     from eval.bench_counterfactual import CounterfactualEvaluator, SokutoDagExecutor
-    from schema.client import SokutoClient
 
     with (
         SokutoClient(base_url=base_url, timeout=timeout_sec) as client,

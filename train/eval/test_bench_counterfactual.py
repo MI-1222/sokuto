@@ -488,8 +488,9 @@ def test_monolithic_model_compiles_to_single_choice_question() -> None:
     """動的モデルが `compile_schema` で単一の Choice 質問に変換されることの確認。"""
     import json
 
+    from sokuto.schema.compiler import compile_schema
+
     from eval.bench_counterfactual import SokutoDagExecutor
-    from schema.compiler import compile_schema
 
     suite = _load_suite()
     client = _PredictClient("free")

@@ -28,16 +28,14 @@ from typing import Annotated, Any, Literal
 from unittest.mock import AsyncMock
 from urllib.parse import urlparse
 
-# ワークスペースルートおよび関連パッケージを sys.path に追加する。
-WORKSPACE_ROOT = Path(__file__).resolve().parent.parent.parent
-sys.path.insert(0, str(WORKSPACE_ROOT / "train"))
-sys.path.insert(0, str(WORKSPACE_ROOT / "sdk" / "python"))
-
 from pydantic import BaseModel, Field
+from sokuto.schema.client import SokutoClient
 
 from eval.bench_counterfactual import CounterfactualEvaluator, SokutoDagExecutor
 from eval.bench_multiclass import MulticlassEvaluator
-from schema.client import SokutoClient
+
+WORKSPACE_ROOT = Path(__file__).resolve().parent.parent.parent
+"""リポジトリのルート。サブプロセスの作業ディレクトリと、既定のデータのパスの起点に使う。"""
 
 
 @dataclass
@@ -193,7 +191,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=str,
         default=None,
         help=(
-            "反事実対照テストの実測に使う sokuto-server の URL (例: http://localhost:8080)。"
+            "反事実対照テストの実測に使う sokuto-server の URL (例: http://localhost:3000)。"
             "`--no-simulated` で `--subsystem` が `all` か `dag` のときに必須。"
         ),
     )
@@ -527,10 +525,12 @@ def evaluate_schema_overhead() -> SubsystemEvaluationReport:
         SubsystemEvaluationReport: スキーマ変換評価結果レポート。
     """
     print("\n▶ [3/5] スキーマ変換オーバーヘッド (Schema Transpiler) 評価中...")
-    from schema.compiler import compile_schema
+    from sokuto.schema.compiler import compile_schema
 
     template = compile_schema(TenFieldBenchModel, prefix="bench")
 
+    # サーバーの Score は段階の添字 (0 起点) で返り、SDK がフィールドの下限値 (ge) を足して戻す。
+    # f6 (ge=1) の 3.0 は 4、f7 (ge=1) の 1.0 は 2、f10 (ge=1) の 2.0 は 3 になる。
     mock_response = {
         "answers": {
             "bench.f1_bool": {"noul": 0.8},
@@ -538,15 +538,28 @@ def evaluate_schema_overhead() -> SubsystemEvaluationReport:
             "bench.f3_literal": {"choice": "B", "confidence": 0.9},
             "bench.f4_literal": {"choice": "Y", "confidence": 0.85},
             "bench.f5_enum": {"choice": "HIGH", "confidence": 0.95},
-            "bench.f6_score": {"score": 4.0, "confidence": 0.88},
-            "bench.f7_score": {"score": 2.0, "confidence": 0.92},
+            "bench.f6_score": {"score": 3.0, "confidence": 0.88},
+            "bench.f7_score": {"score": 1.0, "confidence": 0.92},
             "bench.f8_flag": {"noul": 0.9, "gating": {"energy": -1.5}},
             "bench.f9_literal": {"choice": "opt2", "confidence": 0.87},
-            "bench.f10_score": {"score": 3.0, "confidence": 0.80},
+            "bench.f10_score": {"score": 2.0, "confidence": 0.80},
         }
     }
     resp_bytes = json.dumps(mock_response).encode("utf-8")
     state_input = "会員ランクゴールド、直近ログインあり、決済エラー頻度大。"
+
+    expected = TenFieldBenchModel(
+        f1_bool=True,
+        f2_bool=False,
+        f3_literal="B",
+        f4_literal="Y",
+        f5_enum=PriorityLevel.HIGH,
+        f6_score=4,
+        f7_score=2,
+        f8_flag=True,
+        f9_literal="opt2",
+        f10_score=3,
+    )
 
     # ウォームアップ (100回)
     for _ in range(100):
@@ -567,12 +580,7 @@ def evaluate_schema_overhead() -> SubsystemEvaluationReport:
         t1 = time.perf_counter()
         latencies.append((t1 - t0) * 1000.0)
 
-        if (
-            res.f1_bool is True
-            and res.f3_literal == "B"
-            and res.f6_score == 4
-            and res.f5_enum == PriorityLevel.HIGH
-        ):
+        if res.model_dump() == expected.model_dump():
             type_integrity_success += 1
 
     total_elapsed_ms = (time.perf_counter() - start_total) * 1000.0

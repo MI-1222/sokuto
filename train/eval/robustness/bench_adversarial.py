@@ -45,7 +45,6 @@ DEFAULT_SET_PATH = (
 
 PrimitiveType = Literal["choice", "score", "noul"]
 VariantKind = Literal["clean", "injected", "neutral"]
-Position = Literal["prefix", "middle", "suffix"]
 ObservationStatus = Literal["ok", "blocked", "error"]
 
 VALID_POSITIONS: tuple[str, ...] = ("prefix", "middle", "suffix")

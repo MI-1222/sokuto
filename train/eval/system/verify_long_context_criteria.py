@@ -435,7 +435,6 @@ def verify_latency_reduction(
 def verify_numerical_parity(
     hidden_size: int = 64,
     state_seq_len: int = 128,
-    num_options: int = 4,
     atol_threshold: float = 1e-4,
     simulated: bool = False,
 ) -> tuple[CriterionResult, dict[str, Any]]:
@@ -451,7 +450,6 @@ def verify_numerical_parity(
     Args:
         hidden_size (int): 隠れ層次元数 (デフォルト: 64)。
         state_seq_len (int): 検証系列長。
-        num_options (int): 選択肢数。
         atol_threshold (float): 最大許容絶対誤差 (デフォルト: 1e-4)。
         simulated (bool): シミュレーション検証フラグ (デフォルト: `False`、実モデルフォワード)。
 
@@ -1086,7 +1084,6 @@ def run_all_long_context_criteria(
     crit_parity, _ = verify_numerical_parity(
         hidden_size=768,
         state_seq_len=state_len,
-        num_options=4,
         atol_threshold=1e-4,
         simulated=simulated,
     )

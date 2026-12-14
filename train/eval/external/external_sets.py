@@ -30,9 +30,6 @@ from typing import Any, Literal
 
 from eval.harness.collect_model_outputs import EvalItem
 
-SetName = Literal["e1", "e1-ja", "e2"]
-"""問題セットの名前。"""
-
 SET_NAMES: tuple[str, ...] = ("e1", "e1-ja", "e2")
 """問題セットの名前の一覧。"""
 

@@ -430,7 +430,7 @@ class RLCDTrainer:
             if hasattr(dataset, "set_epoch"):
                 dataset.set_epoch(epoch)
 
-            train_metrics = self._train_epoch(epoch)
+            train_metrics = self._train_epoch()
 
             val_metrics: dict[str, float] = {}
             if self.val_dataloader is not None:
@@ -481,11 +481,8 @@ class RLCDTrainer:
             "history": self.history,
         }
 
-    def _train_epoch(self, epoch: int) -> dict[str, float]:
+    def _train_epoch(self) -> dict[str, float]:
         """単一エポックの RLCD 訓練ステップを実行する。
-
-        Args:
-            epoch (int): 現在のエポック番号。
 
         Returns:
             dict[str, float]: エポック内の平均訓練メトリクス。

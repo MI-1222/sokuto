@@ -47,7 +47,6 @@ def test_verify_numerical_parity() -> None:
     result, details = verify_numerical_parity(
         hidden_size=768,
         state_seq_len=128,
-        num_options=4,
         atol_threshold=1e-4,
         simulated=True,
     )
@@ -92,7 +91,6 @@ def test_verify_numerical_parity_real() -> None:
     result, details = verify_numerical_parity(
         hidden_size=64,
         state_seq_len=64,
-        num_options=4,
         atol_threshold=1e-4,
         simulated=False,
     )

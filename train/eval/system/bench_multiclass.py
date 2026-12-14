@@ -143,7 +143,7 @@ class MulticlassEvaluator:
         n = len(samples)
         all_fine_keys = self.mapping.all_fine_keys
         k = len(all_fine_keys)
-        key_to_idx = {k: i for i, k in enumerate(all_fine_keys)}
+        key_to_idx = {key: i for i, key in enumerate(all_fine_keys)}
 
         correct_count = 0
         latencies: list[float] = []
@@ -182,7 +182,7 @@ class MulticlassEvaluator:
                 correct_count += 1
 
         top1_acc = correct_count / n if n > 0 else 0.0
-        ece, brier = self._calculate_calibration(all_probs, all_labels, k)
+        ece, brier = self._calculate_calibration(all_probs, all_labels)
 
         return MulticlassBenchmarkResult(
             method_name="flat_1pass",
@@ -223,7 +223,7 @@ class MulticlassEvaluator:
         n = len(samples)
         all_fine_keys = self.mapping.all_fine_keys
         k = len(all_fine_keys)
-        key_to_idx = {k: i for i, k in enumerate(all_fine_keys)}
+        key_to_idx = {key: i for i, key in enumerate(all_fine_keys)}
 
         correct_count = 0
         latencies: list[float] = []
@@ -276,7 +276,7 @@ class MulticlassEvaluator:
                 correct_count += 1
 
         top1_acc = correct_count / n if n > 0 else 0.0
-        ece, brier = self._calculate_calibration(all_probs, all_labels, k)
+        ece, brier = self._calculate_calibration(all_probs, all_labels)
 
         return MulticlassBenchmarkResult(
             method_name="lexical_shortlist",
@@ -486,7 +486,7 @@ class MulticlassEvaluator:
             soft_beam_rescued / cascade_dropouts if cascade_dropouts > 0 else 1.0
         )
 
-        ece, brier = self._calculate_calibration(all_combined_probs, all_labels, fine_k)
+        ece, brier = self._calculate_calibration(all_combined_probs, all_labels)
 
         return MulticlassBenchmarkResult(
             method_name="hierarchical_soft_beam",
@@ -551,14 +551,12 @@ class MulticlassEvaluator:
         self,
         all_probs: list[np.ndarray],
         all_labels: list[int],
-        k: int,
     ) -> tuple[float, float]:
         """全候補空間に対する ECE および Brier スコアを算出する。
 
         Args:
             all_probs (list[np.ndarray]): 全サンプルの確率分布ベクトル。
             all_labels (list[int]): 正解インデックスリスト。
-            k (int): 全候補数 (77 等)。
 
         Returns:
             tuple[float, float]: (ECE, Brier スコア)。

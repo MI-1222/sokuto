@@ -549,12 +549,6 @@ def test_bundled_banking77_far_ood_items_exclude_catch_all_intent() -> None:
             assert item.meta["target"] != "other_or_unsupported", item.item_id
 
 
-def test_default_clinc_path_points_to_bundled_set() -> None:
-    """既定の CLINC150 のパスは、`train/` から見て同梱の評価セットを指す。"""
-    train_dir = Path(__file__).resolve().parents[2]
-    assert (train_dir / ood_far.DEFAULT_CLINC_PATH).is_file()
-
-
 def test_main_exits_with_usage_error_when_output_exists(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -632,3 +626,13 @@ def test_main_exits_with_usage_error_when_banking_samples_are_missing(
         )
 
     assert raised.value.code == 2
+
+
+def test_default_clinc_path_does_not_depend_on_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """既定の CLINC150 の日本語訳のファイルは、実行したディレクトリによらず、見つかる。"""
+    monkeypatch.chdir(tmp_path)
+
+    assert ood_far.DEFAULT_CLINC_PATH.is_absolute()
+    assert ood_far.DEFAULT_CLINC_PATH.is_file()

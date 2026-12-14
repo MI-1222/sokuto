@@ -69,8 +69,13 @@ DEFAULT_NUM_CANDIDATES = 8
 """1 問あたりの候補数の既定値。正解 1 件と不正解の候補から成る。"""
 
 
-DEFAULT_SAMPLES_PATH = Path("data/benchmarks/banking77_ja_test.jsonl")
-"""Banking77-ja のテスト発話の既定の場所 (`train/` からの相対パス)。"""
+DEFAULT_SAMPLES_PATH = (
+    Path(__file__).resolve().parent.parent.parent
+    / "data"
+    / "benchmarks"
+    / "banking77_ja_test.jsonl"
+)
+"""Banking77-ja のテスト発話の既定の場所。実行したディレクトリによらず、`train/data/benchmarks/` を指す。"""
 
 
 INSTRUCTIONS = "顧客の問い合わせの意図を分類してください。"

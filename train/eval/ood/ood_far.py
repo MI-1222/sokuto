@@ -116,7 +116,9 @@ JSQUAD_DOMAIN = "jsquad"
 CLINC_DOMAIN = "clinc150"
 """CLINC150 の日本語訳のドメイン名。評価項目の `meta` に入れる。"""
 
-DEFAULT_CLINC_PATH = Path("eval/ood/ood_sets/clinc150_oos_ja.json")
+DEFAULT_CLINC_PATH = (
+    Path(__file__).resolve().parent / "ood_sets" / "clinc150_oos_ja.json"
+)
 """CLINC150 の日本語訳の既定の場所。"""
 
 SYMBOL_DOMAIN = "banking77_symbols"

@@ -14,6 +14,7 @@ import pytest
 from eval.choice.choice_items import (
     BLANK_STYLES,
     CONDITIONS,
+    DEFAULT_SAMPLES_PATH,
     SYMBOLS,
     apply_blank_style,
     build_candidates,
@@ -663,3 +664,13 @@ def test_load_samples_counts_of_bundled_banking77(
         BANKING77_PATH, include_catch_all=include_catch_all
     )
     assert (len(samples), len(descriptions)) == (num_samples, num_intents)
+
+
+def test_default_samples_path_does_not_depend_on_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """既定の発話のファイルは、実行したディレクトリによらず、見つかる。"""
+    monkeypatch.chdir(tmp_path)
+
+    assert DEFAULT_SAMPLES_PATH.is_absolute()
+    assert DEFAULT_SAMPLES_PATH.is_file()

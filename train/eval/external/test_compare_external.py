@@ -1925,3 +1925,15 @@ def test_main_build_for_e1_does_not_require_banking77(tmp_path: Path) -> None:
         )
 
     assert raised.value.code == 2
+
+
+def test_default_banking77_path_does_not_depend_on_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """既定の Banking77-ja のファイルは、実行したディレクトリによらず、見つかる。"""
+    from eval.external import compare_external
+
+    monkeypatch.chdir(tmp_path)
+
+    assert compare_external.DEFAULT_BANKING77_PATH.is_absolute()
+    assert compare_external.DEFAULT_BANKING77_PATH.is_file()

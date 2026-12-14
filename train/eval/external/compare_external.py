@@ -164,8 +164,13 @@ DEFAULT_LATENCY_WARMUP = 10
 DEFAULT_LATENCY_REPEATS = 50
 """遅延の測定の回数の既定値。"""
 
-DEFAULT_BANKING77_PATH = Path("data/benchmarks/banking77_ja_test.jsonl")
-"""Banking77-ja の発話の既定のパス (`train/` から見た相対パス)。"""
+DEFAULT_BANKING77_PATH = (
+    Path(__file__).resolve().parent.parent.parent
+    / "data"
+    / "benchmarks"
+    / "banking77_ja_test.jsonl"
+)
+"""Banking77-ja の発話の既定のパス。実行したディレクトリによらず、`train/data/benchmarks/` を指す。"""
 
 ECE_BIN_COUNTS: tuple[int, ...] = (10, 15)
 """参考に併記する等幅ビンの ECE の区間の数。15 は Laya の公称値と同じである。"""

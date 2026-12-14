@@ -224,3 +224,14 @@ def test_main_saves_three_output_files(
     assert [record["id"] for record in records] == [item["id"] for item in items]
     summary = json.loads((output_dir / "summary.json").read_text("utf-8"))
     assert summary["count"] == len(ROWS)
+
+
+def test_main_exits_with_usage_error_when_samples_are_missing(tmp_path: Path) -> None:
+    """指定した JSTS dev の JSONL が無い場合は、推論せずに終了コード 2 で止まる。"""
+
+    with pytest.raises(
+        SystemExit, match="JSTS dev の JSONL が見つかりません"
+    ) as raised:
+        score_diagnostic.main(["--samples", str(tmp_path / "missing.jsonl")])
+
+    assert raised.value.code == 2

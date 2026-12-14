@@ -1031,6 +1031,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     target = args.subsystem
     if target in ("all", "dag"):
+        if not b77_path.is_file():
+            exit_usage_error(f"Banking77-ja の JSONL が見つかりません: {b77_path}。")
+        if not contrast_dir.is_dir():
+            exit_usage_error(
+                f"対照セットのディレクトリが見つかりません: {contrast_dir}。"
+            )
         try:
             dag_executor = build_dag_executor(args.simulated, args.server_url)
         except ValueError as e:

@@ -1642,6 +1642,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         exit_usage_error(str(error))
 
 
+def _input_files(args: argparse.Namespace) -> list[Path]:
+    """サブコマンドが読む入力のファイルを返す。
+
+    Args:
+        args (argparse.Namespace): `parse_args` の結果。
+
+    Returns:
+        list[Path]: 存在が必要な入力のファイル。省略できる引数が省略されている場合は含めない。
+    """
+    if args.command == "build":
+        return [args.banking77] if args.set_name == "e2" else []
+    if args.command == "run":
+        return [args.items, *([args.ids_file] if args.ids_file else [])]
+    if args.command == "summarize":
+        return list(args.records)
+    if args.command == "latency":
+        return [args.items]
+    if args.command == "load":
+        return [*args.items, *([args.long_items] if args.long_items else [])]
+    return list(args.results)
+
+
 def _run_command(args: argparse.Namespace) -> int:
     """サブコマンドを実行する。
 
@@ -1652,6 +1674,9 @@ def _run_command(args: argparse.Namespace) -> int:
         FileExistsError: 出力先が既にある場合。`main` が引数の誤りとして扱う。
         UsageError: サブコマンドの引数の誤り。`main` が引数の誤りとして扱う。
     """
+    for path in _input_files(args):
+        if not path.is_file():
+            exit_usage_error(f"入力のファイルが見つかりません: {path}。")
     if args.command == "build":
         key_style = args.key_style or ("label" if args.set_name == "e1" else "neutral")
         if args.set_name == "e1" and key_style != "label":

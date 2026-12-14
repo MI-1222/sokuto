@@ -573,3 +573,62 @@ def test_main_exits_with_usage_error_when_output_exists(
         )
 
     assert raised.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("scenario", "options", "message"),
+    [
+        (
+            "jsquad_in_banking",
+            ["--jsquad", "jsquad.json"],
+            "JSQuAD の JSON が見つかりません",
+        ),
+        (
+            "clinc_in_banking",
+            ["--clinc", "clinc.json"],
+            "CLINC150 の JSON が見つかりません",
+        ),
+        (
+            "clinc_in_massive",
+            ["--massive", "massive.parquet"],
+            "MASSIVE の parquet が見つかりません",
+        ),
+    ],
+)
+def test_main_exits_with_usage_error_when_input_is_missing(
+    tmp_path: Path, scenario: str, options: list[str], message: str
+) -> None:
+    """シナリオが読む入力のファイルが無い場合は、推論せずに終了コード 2 で止まる。"""
+    resolved = [
+        str(tmp_path / value) if not value.startswith("--") else value
+        for value in options
+    ]
+
+    with pytest.raises(SystemExit, match=message) as raised:
+        ood_far.main(["--scenarios", scenario, *resolved])
+
+    assert raised.value.code == 2
+
+
+def test_main_exits_with_usage_error_when_banking_samples_are_missing(
+    tmp_path: Path,
+) -> None:
+    """発話の JSONL が無い場合は、推論せずに終了コード 2 で止まる。"""
+    clinc = tmp_path / "clinc.json"
+    clinc.write_text(
+        '{"items": [{"id": "c1", "utterance": "天気は？"}]}', encoding="utf-8"
+    )
+
+    with pytest.raises(SystemExit, match="発話の JSONL が見つかりません") as raised:
+        ood_far.main(
+            [
+                "--scenarios",
+                "clinc_in_banking",
+                "--clinc",
+                str(clinc),
+                "--banking-samples",
+                str(tmp_path / "missing.jsonl"),
+            ]
+        )
+
+    assert raised.value.code == 2

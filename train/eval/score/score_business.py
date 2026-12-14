@@ -817,6 +817,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.output_dir is not None and args.output_dir.exists():
         exit_usage_error(f"保存先が既に存在します: {args.output_dir}。")
+    if not args.sets.is_file():
+        exit_usage_error(f"評価セットの JSON が見つかりません: {args.sets}。")
     items = build_business_items(
         load_business_topics(args.sets),
         tuple(args.scale_sizes),

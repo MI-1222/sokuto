@@ -1701,28 +1701,35 @@ def test_main_exits_with_usage_error_when_output_exists(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "argv",
+    ("argv", "message"),
     [
-        ["build", "--set", "e2", "--limit", "0"],
-        ["build", "--set", "e1", "--variant", "order"],
-        ["run", "--endpoint", "sokuto", "--items", "x.jsonl"],
+        (
+            ["build", "--set", "e2", "--banking77", "{items}", "--limit", "0"],
+            "limit",
+        ),
+        (["build", "--set", "e1", "--variant", "order"], "順序の評価がありません"),
+        (["run", "--endpoint", "sokuto", "--items", "{items}"], "ベース URL"),
     ],
     ids=["limit", "e1-order", "sokuto-without-base-url"],
 )
 def test_main_exits_with_usage_error_on_invalid_arguments(
-    tmp_path: Path, argv: list[str]
+    tmp_path: Path, argv: list[str], message: str
 ) -> None:
     """引数の値の誤りは、問題セットを読まずに、`UsageError` の理由を示して終了コード 2 で止まる。"""
     from eval.external import compare_external
 
+    items = tmp_path / "items.jsonl"
+    items.write_text("", encoding="utf-8")
     output_args = (
         ["--output", str(tmp_path / "out.jsonl")] if argv[0] == "build" else []
     )
     if argv[0] == "run":
         output_args = ["--output-dir", str(tmp_path / "out")]
 
-    with pytest.raises(SystemExit) as raised:
-        compare_external.main([*argv, *output_args])
+    with pytest.raises(SystemExit, match=message) as raised:
+        compare_external.main(
+            [*(item.format(items=items) for item in argv), *output_args]
+        )
 
     assert raised.value.code == 2
     # argparse の誤り (数値のコード) ではなく、値の検査の理由の文で止まったことを確かめる。
@@ -1741,6 +1748,8 @@ def test_main_run_rejects_invalid_counts_before_creating_output(
     from eval.external import compare_external
 
     output_dir = tmp_path / "out"
+    items = tmp_path / "items.jsonl"
+    items.write_text("", encoding="utf-8")
     argv = [
         "run",
         "--endpoint",
@@ -1748,14 +1757,171 @@ def test_main_run_rejects_invalid_counts_before_creating_output(
         "--base-url",
         "http://127.0.0.1:9",
         "--items",
-        str(tmp_path / "items.jsonl"),
+        str(items),
         "--output-dir",
         str(output_dir),
         *extra,
     ]
 
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(SystemExit, match="回数|0 以上|1 以上") as raised:
         compare_external.main(argv)
 
     assert raised.value.code == 2
     assert not output_dir.exists()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["build", "--set", "e2", "--banking77", "{missing}", "--output", "{out}"],
+        [
+            "run",
+            "--endpoint",
+            "sokuto",
+            "--base-url",
+            "http://127.0.0.1:9",
+            "--items",
+            "{missing}",
+            "--output-dir",
+            "{out}",
+        ],
+        ["summarize", "--records", "{missing}", "--output", "{out}"],
+        [
+            "latency",
+            "--endpoint",
+            "sokuto",
+            "--base-url",
+            "http://127.0.0.1:9",
+            "--items",
+            "{missing}",
+            "--item-id",
+            "x",
+            "--output",
+            "{out}",
+        ],
+        [
+            "load",
+            "--endpoint",
+            "sokuto",
+            "--base-url",
+            "http://127.0.0.1:9",
+            "--items",
+            "{missing}",
+            "--label",
+            "t",
+            "--output-dir",
+            "{out}",
+            "--",
+            "server",
+        ],
+        ["load-summary", "--results", "{missing}", "--output", "{out}"],
+    ],
+    ids=["build", "run", "summarize", "latency", "load", "load-summary"],
+)
+def test_main_exits_with_usage_error_when_input_file_is_missing(
+    tmp_path: Path, argv: list[str]
+) -> None:
+    """サブコマンドが読む入力のファイルが無い場合は、何も書かずに終了コード 2 で止まる。"""
+    from eval.external import compare_external
+
+    resolved = [
+        item.format(missing=tmp_path / "missing", out=tmp_path / "out") for item in argv
+    ]
+
+    with pytest.raises(SystemExit, match="入力のファイルが見つかりません") as raised:
+        compare_external.main(resolved)
+
+    assert raised.value.code == 2
+    assert not (tmp_path / "out").exists()
+
+
+def test_main_exits_with_usage_error_when_second_items_file_is_missing(
+    tmp_path: Path,
+) -> None:
+    """`load` の `--items` を複数指定して、2 つ目だけが無い場合も、終了コード 2 で止まる。"""
+    from eval.external import compare_external
+
+    first = tmp_path / "first.jsonl"
+    first.write_text("", encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="入力のファイルが見つかりません") as raised:
+        compare_external.main(
+            [
+                "load",
+                "--items",
+                str(first),
+                str(tmp_path / "missing.jsonl"),
+                "--endpoint",
+                "sokuto",
+                "--base-url",
+                "http://127.0.0.1:9",
+                "--label",
+                "t",
+                "--output-dir",
+                str(tmp_path / "out"),
+                "--",
+                "server",
+            ]
+        )
+
+    assert raised.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "option",
+    ["--ids-file", "--long-items"],
+)
+def test_main_exits_with_usage_error_when_optional_input_file_is_missing(
+    tmp_path: Path, option: str
+) -> None:
+    """省略できる入力のファイルは、指定した場合に限り、無ければ終了コード 2 で止まる。"""
+    from eval.external import compare_external
+
+    items = tmp_path / "items.jsonl"
+    items.write_text("", encoding="utf-8")
+    if option == "--ids-file":
+        argv = ["run", "--items", str(items), "--output-dir", str(tmp_path / "out")]
+    else:
+        argv = [
+            "load",
+            "--items",
+            str(items),
+            "--long-item-id",
+            "x",
+            "--label",
+            "t",
+            "--output-dir",
+            str(tmp_path / "out"),
+        ]
+    argv += ["--endpoint", "sokuto", "--base-url", "http://127.0.0.1:9"]
+    argv += [option, str(tmp_path / "missing")]
+    if option == "--long-items":
+        argv += ["--", "server"]
+
+    with pytest.raises(SystemExit, match="入力のファイルが見つかりません") as raised:
+        compare_external.main(argv)
+
+    assert raised.value.code == 2
+    assert not (tmp_path / "out").exists()
+
+
+def test_main_build_for_e1_does_not_require_banking77(tmp_path: Path) -> None:
+    """`build --set e1` は読まない `--banking77` が無くても、入力の誤りにしない。"""
+    from eval.external import compare_external
+
+    with pytest.raises(SystemExit, match="e1 には順序の評価がありません") as raised:
+        compare_external.main(
+            [
+                "build",
+                "--set",
+                "e1",
+                "--variant",
+                "order",
+                "--banking77",
+                str(tmp_path / "missing.jsonl"),
+                "--output",
+                str(tmp_path / "out.jsonl"),
+            ]
+        )
+
+    assert raised.value.code == 2

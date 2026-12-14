@@ -38,7 +38,7 @@ from transformers import (
 WORKSPACE_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(WORKSPACE_ROOT / "train"))
 
-from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
 from contract import TOKEN_OPTION_MARKER
 from data.benchmarks.niah_long import (
     DEFAULT_NEEDLE_BANK,
@@ -1144,6 +1144,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     args = parse_args(argv)
+    if args.checkpoint_dir is not None and not Path(args.checkpoint_dir).is_dir():
+        exit_usage_error(
+            f"チェックポイントのディレクトリが見つかりません: {args.checkpoint_dir}。"
+        )
     print("============================================================")
     print("定量的 Exit Criteria 自動検証スイート開始")
     print("============================================================\n")

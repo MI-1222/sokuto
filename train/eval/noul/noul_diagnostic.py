@@ -950,6 +950,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.output_dir is not None and args.output_dir.exists():
         exit_usage_error(f"保存先が既に存在します: {args.output_dir}。")
+    if args.target != TARGET_STATE and not args.question_pairs.is_file():
+        exit_usage_error(
+            f"質問の対の評価セットが見つかりません: {args.question_pairs}。"
+        )
+    if args.target != TARGET_QUESTION and not args.state_pairs.is_file():
+        exit_usage_error(
+            f"State の対の評価セットが見つかりません: {args.state_pairs}。"
+        )
     query = http_query_fn(args.base_url, args.timeout)
     if args.target == TARGET_PARTIAL:
         items, records, summary = run_partial_diagnostic(

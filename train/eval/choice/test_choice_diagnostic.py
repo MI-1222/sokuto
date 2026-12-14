@@ -1086,3 +1086,13 @@ def test_main_includes_catch_all_intent_only_when_requested(
     # 順序の入れ替えを測る場合は、1 発話につき元の並びと入れ替えた並びの 2 件になる。
     assert len(items) == (12 + int(expected)) * (2 if mode else 1)
     assert any(item["meta"]["sample_id"] == "s12" for item in items) is expected
+
+
+def test_main_exits_with_usage_error_when_samples_are_missing(tmp_path: Path) -> None:
+    """発話の JSONL が無い場合は、推論せずに終了コード 2 で止まる。"""
+    from eval.choice import choice_diagnostic
+
+    with pytest.raises(SystemExit, match="発話の JSONL が見つかりません") as raised:
+        choice_diagnostic.main(["--samples", str(tmp_path / "missing.jsonl")])
+
+    assert raised.value.code == 2

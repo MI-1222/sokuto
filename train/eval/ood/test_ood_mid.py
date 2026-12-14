@@ -541,3 +541,37 @@ def test_main_exits_with_usage_error_when_output_exists(
         )
 
     assert raised.value.code == 2
+
+
+def test_main_exits_with_usage_error_when_massive_is_missing(tmp_path: Path) -> None:
+    """MASSIVE の parquet が無い場合は、推論せずに終了コード 2 で止まる。"""
+    from eval.ood import ood_mid
+
+    with pytest.raises(
+        SystemExit, match="MASSIVE の parquet が見つかりません"
+    ) as raised:
+        ood_mid.main(["--massive", str(tmp_path / "missing.parquet")])
+
+    assert raised.value.code == 2
+
+
+def test_main_exits_with_usage_error_when_banking_samples_are_missing(
+    tmp_path: Path,
+) -> None:
+    """発話の JSONL が無い場合は、推論せずに終了コード 2 で止まる。"""
+    from eval.ood import ood_mid
+
+    massive = tmp_path / "massive.parquet"
+    massive.write_bytes(b"")
+
+    with pytest.raises(SystemExit, match="発話の JSONL が見つかりません") as raised:
+        ood_mid.main(
+            [
+                "--massive",
+                str(massive),
+                "--banking-samples",
+                str(tmp_path / "missing.jsonl"),
+            ]
+        )
+
+    assert raised.value.code == 2

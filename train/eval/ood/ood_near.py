@@ -492,6 +492,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.output_dir is not None and args.output_dir.exists():
         exit_usage_error(f"保存先が既に存在します: {args.output_dir}。")
+    if not args.samples.is_file():
+        exit_usage_error(f"発話の JSONL が見つかりません: {args.samples}。")
     samples, descriptions = load_samples(
         args.samples, include_catch_all=args.include_catch_all
     )

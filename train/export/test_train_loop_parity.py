@@ -1155,6 +1155,7 @@ def cli_run(
     checkpoint = run_dir / "best_checkpoint"
     checkpoint.mkdir(parents=True)
     SFTConfig(output_dir="unused").save_json(run_dir / "config.json")
+    (checkpoint / "model.pt").write_bytes(b"")
     trainer = make_trainer(tiny, tmp_path / "recording")
     (checkpoint / "metrics.json").write_text(
         json.dumps(recorded_metrics(trainer, tiny)), encoding="utf-8"
@@ -1358,7 +1359,7 @@ def test_main_exits_with_usage_error_without_recorded_metrics(
     """チェックポイントに検証値が無い場合は、終了コード 2 で止まる。"""
     checkpoint, fp32_dir, output = cli_run
     (checkpoint / "metrics.json").unlink()
-    with pytest.raises(SystemExit) as raised:
+    with pytest.raises(SystemExit, match="検証値が見つかりません") as raised:
         main(
             [
                 "--checkpoint",
@@ -1387,6 +1388,56 @@ def test_main_exits_with_usage_error_without_config(
                 str(tmp_path / "missing.json"),
                 "--fp32-dir",
                 str(fp32_dir),
+                "--output-dir",
+                str(output),
+            ]
+        )
+
+    assert raised.value.code == 2
+    assert not output.exists()
+
+
+def test_main_exits_with_usage_error_without_weights(
+    cli_run: tuple[Path, Path, Path],
+) -> None:
+    """チェックポイントに `model.pt` が無い場合は、終了コード 2 で止まる。"""
+    checkpoint, fp32_dir, output = cli_run
+    (checkpoint / "model.pt").unlink()
+
+    with pytest.raises(
+        SystemExit, match="チェックポイントの重みが見つかりません"
+    ) as raised:
+        main(
+            [
+                "--checkpoint",
+                str(checkpoint),
+                "--fp32-dir",
+                str(fp32_dir),
+                "--output-dir",
+                str(output),
+            ]
+        )
+
+    assert raised.value.code == 2
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("option", ["--fp32-dir", "--int8-dir"])
+def test_main_exits_with_usage_error_without_onnx_model(
+    cli_run: tuple[Path, Path, Path], tmp_path: Path, option: str
+) -> None:
+    """指定した ONNX モデルのディレクトリに `model.onnx` が無い場合は、終了コード 2 で止まる。"""
+    checkpoint, _, output = cli_run
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+
+    with pytest.raises(SystemExit, match="ONNX モデルが見つかりません") as raised:
+        main(
+            [
+                "--checkpoint",
+                str(checkpoint),
+                option,
+                str(empty_dir),
                 "--output-dir",
                 str(output),
             ]

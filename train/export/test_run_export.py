@@ -264,3 +264,19 @@ def test_main_returns_usage_error_for_missing_checkpoint(tmp_path: Path) -> None
 
     assert code == 2
     assert not output_dir.exists()
+
+
+def test_main_returns_usage_error_for_checkpoint_without_weights(
+    tmp_path: Path,
+) -> None:
+    """チェックポイントのディレクトリに `model.pt` が無い場合は、終了コード 2 を返し、何も書き出さない。"""
+    checkpoint = tmp_path / "ckpt"
+    checkpoint.mkdir()
+    output_dir = tmp_path / "out"
+
+    code = run_export.main(
+        ["--checkpoint", str(checkpoint), "--output-dir", str(output_dir)]
+    )
+
+    assert code == 2
+    assert not output_dir.exists()

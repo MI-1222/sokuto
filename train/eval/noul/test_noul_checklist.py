@@ -648,3 +648,14 @@ def test_bundled_checklist_regression_keeps_quickstart_churn_risk_state() -> Non
     assert (target.label, control.label) == (True, False)
     assert "解約" in target.state
     assert not any(word in control.state for word in ("解約", "契約解除", "乗り換え"))
+
+
+def test_main_exits_with_usage_error_when_checklist_is_missing(tmp_path: Path) -> None:
+    """評価セットの JSON が無い場合は、推論せずに終了コード 2 で止まる。"""
+
+    with pytest.raises(
+        SystemExit, match="CheckList の評価セットが見つかりません"
+    ) as raised:
+        noul_checklist.main(["--checklist", str(tmp_path / "missing.json")])
+
+    assert raised.value.code == 2

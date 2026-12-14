@@ -1514,3 +1514,50 @@ def test_summarize_threshold_boundary_on_one_side(
     summary = summarize_question_pairs(records)["all"]
     assert summary.pair_accuracy == pytest.approx(pair_accuracy)
     assert summary.same_side_rate == pytest.approx(same_side_rate)
+
+
+@pytest.mark.parametrize(
+    ("target", "missing_option", "message"),
+    [
+        ("question", "--question-pairs", "質問の対の評価セットが見つかりません"),
+        ("state", "--state-pairs", "State の対の評価セットが見つかりません"),
+        ("partial", "--question-pairs", "質問の対の評価セットが見つかりません"),
+        ("partial", "--state-pairs", "State の対の評価セットが見つかりません"),
+    ],
+)
+def test_main_exits_with_usage_error_when_pairs_are_missing(
+    tmp_path: Path, target: str, missing_option: str, message: str
+) -> None:
+    """対象が読む評価セットが無い場合は、推論せずに終了コード 2 で止まる。"""
+    from eval.noul import noul_diagnostic
+
+    with pytest.raises(SystemExit, match=message) as raised:
+        noul_diagnostic.main(
+            ["--target", target, missing_option, str(tmp_path / "missing.json")]
+        )
+
+    assert raised.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("target", "unused_option"),
+    [("question", "--state-pairs"), ("state", "--question-pairs")],
+)
+def test_main_ignores_pairs_that_the_target_does_not_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+    unused_option: str,
+) -> None:
+    """対象が読まない評価セットは、無くても、入力の誤りにしない。"""
+    from eval.noul import noul_diagnostic
+
+    def refuse(*_args: object) -> object:
+        raise AssertionError("推論を始めてはいけません。")
+
+    monkeypatch.setattr(noul_diagnostic, "http_query_fn", refuse)
+
+    with pytest.raises(AssertionError, match="推論を始めてはいけません"):
+        noul_diagnostic.main(
+            ["--target", target, unused_option, str(tmp_path / "missing.json")]
+        )

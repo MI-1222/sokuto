@@ -456,6 +456,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.output_dir is not None and args.output_dir.exists():
         exit_usage_error(f"保存先が既に存在します: {args.output_dir}。")
+    if not args.checklist.is_file():
+        exit_usage_error(f"CheckList の評価セットが見つかりません: {args.checklist}。")
     query = http_query_fn(args.base_url, args.timeout)
     items, records, summary = run_checklist_diagnostic(
         query, load_checklist(args.checklist)

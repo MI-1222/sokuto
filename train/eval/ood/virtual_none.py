@@ -539,6 +539,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.output_dir.exists():
         exit_usage_error(f"保存先が既に存在します: {args.output_dir}。")
+    if not args.input.is_file():
+        exit_usage_error(f"評価項目の JSONL が見つかりません: {args.input}。")
     items = load_items(args.input)
     calibration_path = args.model_dir / "calibration.json"
     if not calibration_path.is_file():

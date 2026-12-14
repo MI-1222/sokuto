@@ -33,8 +33,9 @@ from training.rlcd.rlcd_trainer import (
     compute_expected_calibration_error,
     create_rlcd_optimizer_param_groups,
 )
-from training.rlcd.run_rlcd import parse_args
+from training.rlcd.run_rlcd import main, parse_args
 from training.rlcd.scoring_config import ScoringConfig
+from training.sft.config import SFTConfig
 
 
 def test_rlcd_config_serialization() -> None:
@@ -764,6 +765,18 @@ def test_run_rlcd_parse_args_requires_checkpoint_dir(
     monkeypatch.setattr("sys.argv", ["run_rlcd"])
     with pytest.raises(SystemExit) as raised:
         parse_args()
+    assert raised.value.code == 2
+
+
+def test_run_rlcd_main_exits_with_usage_error_without_weights(tmp_path: Path) -> None:
+    """チェックポイントに `model.pt` が無い場合は、モデルを作らずに終了コード 2 で止まる。"""
+    SFTConfig(output_dir="unused").save_json(tmp_path / "config.json")
+
+    with pytest.raises(
+        SystemExit, match="チェックポイントの重みが見つかりません"
+    ) as raised:
+        main(["--checkpoint-dir", str(tmp_path)])
+
     assert raised.value.code == 2
 
 

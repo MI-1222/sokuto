@@ -866,3 +866,21 @@ def test_main_exits_with_usage_error_without_calibration(
 
     assert raised.value.code == 2
     assert server.requests == []
+
+
+def test_main_exits_with_usage_error_when_input_is_missing(tmp_path: Path) -> None:
+    """入力の JSONL が無い場合は、推論せずに終了コード 2 で止まる。"""
+
+    with pytest.raises(SystemExit, match="評価項目の JSONL が見つかりません") as raised:
+        main(
+            [
+                "--input",
+                str(tmp_path / "missing.jsonl"),
+                "--model-dir",
+                str(tmp_path),
+                "--output-dir",
+                str(tmp_path / "out"),
+            ]
+        )
+
+    assert raised.value.code == 2

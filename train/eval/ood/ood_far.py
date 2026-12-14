@@ -475,17 +475,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     if any(name.startswith("jsquad_") for name in args.scenarios):
         if args.jsquad is None:
             exit_usage_error("`jsquad_in_*` を測るには `--jsquad` が必要です。")
+        if not args.jsquad.is_file():
+            exit_usage_error(f"JSQuAD の JSON が見つかりません: {args.jsquad}。")
         jsquad_samples = load_jsquad_sentences(
             args.jsquad, args.num_sentences, args.sentence_seed
         )
     else:
         jsquad_samples = []
-    clinc_samples = (
-        load_clinc_sentences(args.clinc)
-        if any(name.startswith("clinc_") for name in args.scenarios)
-        else []
-    )
+    if any(name.startswith("clinc_") for name in args.scenarios):
+        if not args.clinc.is_file():
+            exit_usage_error(f"CLINC150 の JSON が見つかりません: {args.clinc}。")
+        clinc_samples = load_clinc_sentences(args.clinc)
+    else:
+        clinc_samples = []
     if args.massive is not None:
+        if not args.massive.is_file():
+            exit_usage_error(f"MASSIVE の parquet が見つかりません: {args.massive}。")
         massive_samples, massive_descriptions = load_massive_samples(
             args.massive, args.samples_per_intent
         )
@@ -494,6 +499,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if all(name.endswith("_in_massive") for name in args.scenarios):
         banking_samples, banking_descriptions = [], {}
     else:
+        if not args.banking_samples.is_file():
+            exit_usage_error(f"発話の JSONL が見つかりません: {args.banking_samples}。")
         banking_samples, banking_descriptions = load_samples(
             args.banking_samples, include_catch_all=args.include_catch_all
         )

@@ -871,6 +871,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     source_model = Path(args.model_dir) / "model.onnx"
     if not source_model.is_file():
         exit_usage_error(f"入力 ONNX モデルが見つかりません: {source_model}。")
+    source_tokenizer = Path(args.model_dir) / "tokenizer.json"
+    if not source_tokenizer.is_file():
+        exit_usage_error(f"トークナイザーが見つかりません: {source_tokenizer}。")
     checkpoint_file = Path(args.checkpoint) / CHECKPOINT_FILE_NAME
     if not checkpoint_file.is_file():
         exit_usage_error(

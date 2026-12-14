@@ -1087,6 +1087,24 @@ def test_main_exits_with_code_2_when_source_model_is_missing(
     assert not (tmp_path / "out").exists()
 
 
+def test_main_exits_with_code_2_when_source_tokenizer_is_missing(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """入力のトークナイザーが無い場合は、成果物を作らずに、終了コード 2 で終了することを検証する。"""
+    model, tokenizer = lightweight_model_and_tokenizer
+    argv = _prepare_cli_args(model, tokenizer, tmp_path, model.state_dict())
+    (tmp_path / "src" / "tokenizer.json").unlink()
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv)
+
+    assert exit_info.value.code == 2
+    assert "トークナイザーが見つかりません" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
 def test_main_exits_with_code_1_when_only_parity_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1108,6 +1126,7 @@ def test_main_exits_with_code_1_when_only_parity_fails(
     )
     monkeypatch.setattr("export.quantize.create_quantized_bundle", lambda **_: result)
     (tmp_path / "model.onnx").write_bytes(b"")
+    (tmp_path / "tokenizer.json").write_bytes(b"")
     (tmp_path / "model.pt").write_bytes(b"")
 
     assert main(["--model-dir", str(tmp_path), "--checkpoint", str(tmp_path)]) == 1

@@ -218,6 +218,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.output_dir is not None and args.output_dir.exists():
         exit_usage_error(f"保存先が既に存在します: {args.output_dir}。")
+    if args.samples is not None and not args.samples.is_file():
+        exit_usage_error(f"JSTS dev の JSONL が見つかりません: {args.samples}。")
     rows = load_jsts_dev_rows(args.samples)
     query = http_query_fn(args.base_url, args.timeout)
     items, records, metrics = run_jsts_diagnostic(query, rows)

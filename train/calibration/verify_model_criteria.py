@@ -66,6 +66,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     config_path = checkpoint_dir / "config.json"
     if not config_path.is_file():
         exit_usage_error(f"学習の設定が見つかりません: {config_path}。")
+    if not (checkpoint_dir / "model.pt").is_file():
+        exit_usage_error(
+            f"チェックポイントの重みが見つかりません: {checkpoint_dir / 'model.pt'}。"
+        )
     config = SFTConfig.from_json(config_path)
     config.evaluate_position_bias = True
     config.batch_size = args.batch_size

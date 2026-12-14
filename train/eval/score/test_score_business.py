@@ -1241,3 +1241,14 @@ def test_main_fails_with_code_one_for_unreadable_sets(
 
     with pytest.raises(json.JSONDecodeError):
         score_business.main(["--sets", str(broken)])
+
+
+def test_main_exits_with_usage_error_when_sets_are_missing(tmp_path: Any) -> None:
+    """評価セットの JSON が無い場合は、推論せずに終了コード 2 で止まる。"""
+
+    with pytest.raises(
+        SystemExit, match="評価セットの JSON が見つかりません"
+    ) as raised:
+        score_business.main(["--sets", str(tmp_path / "missing.json")])
+
+    assert raised.value.code == 2

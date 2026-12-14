@@ -753,6 +753,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         exit_usage_error(f"出力先が既に存在します: {args.output_dir}。")
 
     checkpoint: Path = args.checkpoint
+    if not (checkpoint / "model.pt").is_file():
+        exit_usage_error(
+            f"チェックポイントの重みが見つかりません: {checkpoint / 'model.pt'}。"
+        )
+    for exported_dir in (args.fp32_dir, args.int8_dir):
+        if exported_dir is not None and not (exported_dir / "model.onnx").is_file():
+            exit_usage_error(
+                f"ONNX モデルが見つかりません: {exported_dir / 'model.onnx'}。"
+            )
     config_path: Path = args.config or next(
         (
             candidate

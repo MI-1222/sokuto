@@ -447,6 +447,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.output_dir is not None and args.output_dir.exists():
         exit_usage_error(f"保存先が既に存在します: {args.output_dir}。")
+    if not args.massive.is_file():
+        exit_usage_error(f"MASSIVE の parquet が見つかりません: {args.massive}。")
+    if not args.banking_samples.is_file():
+        exit_usage_error(f"発話の JSONL が見つかりません: {args.banking_samples}。")
     massive_samples, massive_descriptions = load_massive_samples(
         args.massive, args.samples_per_intent
     )

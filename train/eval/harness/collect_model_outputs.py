@@ -461,6 +461,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         exit_usage_error(
             f"出力先が既に存在します: {args.output}。上書きするには --overwrite を指定してください。"
         )
+    if not args.input.is_file():
+        exit_usage_error(f"評価項目の JSONL が見つかりません: {args.input}。")
     items = load_items(args.input)
     query = http_query_fn(args.base_url, args.timeout)
     records = collect_outputs(

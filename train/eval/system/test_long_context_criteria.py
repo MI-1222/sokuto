@@ -424,3 +424,15 @@ def test_run_all_long_context_criteria_untrained_weights_is_partial() -> None:
     assert json_report["summary"]["not_applicable_criteria"] == 1
     assert [c.not_applicable for c in report.criteria].count(True) == 1
     assert all_passed is True
+
+
+def test_main_exits_with_usage_error_when_checkpoint_dir_is_missing(
+    tmp_path: Path,
+) -> None:
+    """指定したチェックポイントのディレクトリが無い場合は、評価を始めずに終了コード 2 で止まる。"""
+    with pytest.raises(
+        SystemExit, match="チェックポイントのディレクトリが見つかりません"
+    ) as raised:
+        verify_module.main(["--checkpoint-dir", str(tmp_path / "missing")])
+
+    assert raised.value.code == 2

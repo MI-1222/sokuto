@@ -216,6 +216,11 @@ def run_pipeline(args: argparse.Namespace) -> int:
             "有効なチェックポイントが見つかりません。--checkpoint でパスを指定してください。"
         )
         return EXIT_USAGE
+    if not (checkpoint_dir / "model.pt").is_file():
+        logger.error(
+            "チェックポイントの重みが見つかりません: %s。", checkpoint_dir / "model.pt"
+        )
+        return EXIT_USAGE
 
     logger.info("使用チェックポイント: %s", checkpoint_dir)
 

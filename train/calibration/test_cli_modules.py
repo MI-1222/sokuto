@@ -85,3 +85,20 @@ def test_run_eval_returns_verdict_as_exit_code(
     )
 
     assert code == expected
+
+
+def test_verify_model_criteria_exits_with_usage_error_without_weights(
+    tmp_path: Path,
+) -> None:
+    """チェックポイントに `model.pt` が無い場合は、モデルを作らずに終了コード 2 で止まる。"""
+    from calibration.verify_model_criteria import main
+    from training.sft.config import SFTConfig
+
+    SFTConfig(output_dir="unused").save_json(tmp_path / "config.json")
+
+    with pytest.raises(
+        SystemExit, match="チェックポイントの重みが見つかりません"
+    ) as raised:
+        main(["--checkpoint-dir", str(tmp_path)])
+
+    assert raised.value.code == 2

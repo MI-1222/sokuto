@@ -413,3 +413,48 @@ def test_main_returns_verdict_as_exit_code(
     )
 
     assert code == expected
+
+
+@pytest.mark.parametrize(
+    ("option", "message"),
+    [
+        ("--banking77-path", "Banking77-ja の JSONL が見つかりません"),
+        ("--contrast-dir", "対照セットのディレクトリが見つかりません"),
+    ],
+)
+def test_main_exits_with_usage_error_when_dag_input_is_missing(
+    option: str, message: str
+) -> None:
+    """DAG の評価が読む入力が無い場合は、評価を始めずに終了コード 2 で止まる。"""
+    from eval.system.verify_system_criteria import main
+
+    with pytest.raises(SystemExit, match=message) as raised:
+        main(["--subsystem", "dag", option, "no/such/path", "--simulated"])
+
+    assert raised.value.code == 2
+
+
+def test_main_ignores_dag_inputs_when_only_other_subsystem_is_measured(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """DAG を測らない場合は、DAG の入力が無くても、入力の誤りにしない。"""
+    from eval.system import verify_system_criteria
+
+    def refuse(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("測定を始めてはいけません。")
+
+    monkeypatch.setattr(verify_system_criteria, "evaluate_guardrails", refuse)
+
+    with pytest.raises(AssertionError, match="測定を始めてはいけません"):
+        verify_system_criteria.main(
+            [
+                "--subsystem",
+                "guardrail",
+                "--banking77-path",
+                "no/such/path",
+                "--contrast-dir",
+                "no/such/dir",
+                "--output-dir",
+                str(tmp_path),
+            ]
+        )

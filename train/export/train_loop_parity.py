@@ -10,7 +10,7 @@
     3. 同じバッチを、学習時と同じトークン列のまま ONNX へ直接入れ、同じ集計を行う。
        `op_indices` の無効な枠は -1 にし、系列長はサーバーと同じ 4 の倍数にそろえる。
 
-指標の定義は、検証の分布指標 (`training.validation_metrics`) と同じである。
+指標の定義は、検証の分布指標 (`training.sft.validation_metrics`) と同じである。
 件数の少ない型では、ECE の区間の数を件数に合わせて決める。
 サーバーの HTTP 経路は通らない (State への基準時刻の付加など、入力の組み立ての差を含めないため)。
 """
@@ -31,6 +31,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
 from contract import (
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
@@ -38,13 +39,17 @@ from contract import (
     TENSOR_QUESTION_TYPE,
 )
 from export.behavior_gate import onnx_logits_runner
-from export.run_export import load_model_from_checkpoint
+from export.run_export import (
+    LOG_DATE_FORMAT,
+    LOG_FORMAT,
+    load_model_from_checkpoint,
+)
 from export.sequence_padding import PADDING_TOKEN_ID, padded_sequence_length
 from models.decision_head import build_question_type_ids
-from training.config import SFTConfig
-from training.metrics import MetricsTracker
-from training.trainer import SFTTrainer
-from training.validation_metrics import ValidationSampleCollector
+from training.sft.config import SFTConfig
+from training.sft.metrics import MetricsTracker
+from training.sft.trainer import SFTTrainer
+from training.sft.validation_metrics import ValidationSampleCollector
 
 logger = logging.getLogger(__name__)
 
@@ -56,12 +61,6 @@ DEFAULT_TOLERANCE: float = 1.0e-4
 
 IGNORED_METRIC_PREFIXES: tuple[str, ...] = ("position_bias",)
 """学習時の検証値との比較から除く指標の接頭辞。選択肢の並べ替えを伴う評価で、ロジットから集計できない。"""
-
-PASSED_EXIT_CODE: int = 0
-"""全ての段階が成功した場合の終了コード。"""
-
-MISMATCH_EXIT_CODE: int = 2
-"""学習時の検証値を再現できなかった場合の終了コード。"""
 
 TORCH_STAGE_NAME: str = "torch"
 """PyTorch で読み直したモデルの段階の名前。"""
@@ -698,7 +697,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         argv (Sequence[str] | None): 引数。None なら `sys.argv[1:]`。
 
     Returns:
-        int: 終了コード。学習ループの検証値を再現できた場合は 0、できなかった場合は 2。
+        int: 終了コード (`common.exit_codes`)。学習ループの検証値を再現できた場合は 0、できなかった場合は 1。
     """
     parser = argparse.ArgumentParser(
         description="学習ループの検証値を、書き出したモデル (FP32 と INT8 の ONNX) で再現して比べる。"
@@ -751,9 +750,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.fp32_dir is None and args.int8_dir is None:
         parser.error("--fp32-dir か --int8-dir の少なくとも 1 つを指定してください。")
     if args.output_dir.exists():
-        raise FileExistsError(f"出力先が既に存在します: {args.output_dir}。")
+        exit_usage_error(f"出力先が既に存在します: {args.output_dir}。")
 
     checkpoint: Path = args.checkpoint
+    if not (checkpoint / "model.pt").is_file():
+        exit_usage_error(
+            f"チェックポイントの重みが見つかりません: {checkpoint / 'model.pt'}。"
+        )
+    for exported_dir in (args.fp32_dir, args.int8_dir):
+        if exported_dir is not None and not (exported_dir / "model.onnx").is_file():
+            exit_usage_error(
+                f"ONNX モデルが見つかりません: {exported_dir / 'model.onnx'}。"
+            )
     config_path: Path = args.config or next(
         (
             candidate
@@ -767,13 +775,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     metrics_path = checkpoint / "metrics.json"
     if not metrics_path.is_file():
-        raise FileNotFoundError(
-            f"チェックポイントの検証値が見つかりません: {metrics_path}。"
-        )
+        exit_usage_error(f"チェックポイントの検証値が見つかりません: {metrics_path}。")
+    if not config_path.is_file():
+        exit_usage_error(f"学習の設定が見つかりません: {config_path}。")
     recorded = json.loads(metrics_path.read_text(encoding="utf-8"))
     config = load_parity_config(config_path, args.output_dir)
 
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
     args.output_dir.mkdir(parents=True)
     model, tokenizer = load_model_from_checkpoint(
         checkpoint, backbone_name_or_path=config.model_name_or_path
@@ -804,7 +812,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         json.dumps(report.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
     )
     print(format_report(report))
-    return PASSED_EXIT_CODE if report.reproduced else MISMATCH_EXIT_CODE
+    return EXIT_SUCCESS if report.reproduced else EXIT_FAILURE
 
 
 if __name__ == "__main__":

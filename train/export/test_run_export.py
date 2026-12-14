@@ -16,8 +16,13 @@ from contract import TOKEN_OPTION_MARKER, CalibrationConfig
 from export import run_export
 from export.exporter import DEFAULT_OPSET_VERSION, export_onnx_model
 from export.run_export import load_model_from_checkpoint, run_pipeline
-from export.validator import DEFAULT_ATOL, DEFAULT_RTOL, ValidationResult
+from export.validation_result import ValidationResult
+from export.validator import DEFAULT_ATOL, DEFAULT_RTOL
 from models.decision_head import JevDecisionModel
+from testing.cli import (
+    assert_import_leaves_root_logger_unconfigured,
+    assert_main_configures_logging_and_reads_argv,
+)
 
 
 def _write_checkpoint(
@@ -227,3 +232,73 @@ def test_run_pipeline_skips_gates_with_skip_validation(
         (tmp_path / "bundle" / "export_metadata.json").read_text(encoding="utf-8")
     )
     assert metadata["validation_summary"] is None
+
+
+def test_run_export_import_leaves_root_logger_unconfigured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """読み込んだだけでは、ルートのロガーの設定を変えない。"""
+    assert_import_leaves_root_logger_unconfigured("export.run_export", monkeypatch)
+
+
+def test_run_export_main_configures_logging_and_reads_argv(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`main` は、引数を解析する前に、ログの出力を設定する。"""
+    assert_main_configures_logging_and_reads_argv(
+        "export.run_export",
+        "[%(asctime)s] [%(levelname)s] %(name)s: %(message)s",
+        "%Y-%m-%d %H:%M:%S",
+        monkeypatch,
+        capsys,
+    )
+
+
+def test_main_returns_usage_error_for_missing_checkpoint(tmp_path: Path) -> None:
+    """指定したチェックポイントが無い場合は、終了コード 2 を返し、何も書き出さない。"""
+    output_dir = tmp_path / "out"
+
+    code = run_export.main(
+        ["--checkpoint", str(tmp_path / "missing"), "--output-dir", str(output_dir)]
+    )
+
+    assert code == 2
+    assert not output_dir.exists()
+
+
+def test_main_returns_usage_error_for_checkpoint_without_weights(
+    tmp_path: Path,
+) -> None:
+    """チェックポイントのディレクトリに `model.pt` が無い場合は、終了コード 2 を返し、何も書き出さない。"""
+    checkpoint = tmp_path / "ckpt"
+    checkpoint.mkdir()
+    output_dir = tmp_path / "out"
+
+    code = run_export.main(
+        ["--checkpoint", str(checkpoint), "--output-dir", str(output_dir)]
+    )
+
+    assert code == 2
+    assert not output_dir.exists()
+
+
+def test_main_returns_usage_error_for_missing_calibration(tmp_path: Path) -> None:
+    """指定した較正設定のファイルが無い場合は、終了コード 2 を返し、既定の較正で書き出さない。"""
+    checkpoint = tmp_path / "ckpt"
+    checkpoint.mkdir()
+    (checkpoint / "model.pt").write_bytes(b"")
+    output_dir = tmp_path / "out"
+
+    code = run_export.main(
+        [
+            "--checkpoint",
+            str(checkpoint),
+            "--calibration",
+            str(tmp_path / "missing.json"),
+            "--output-dir",
+            str(output_dir),
+        ]
+    )
+
+    assert code == 2
+    assert not output_dir.exists()

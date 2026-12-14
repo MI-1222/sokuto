@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from data.converters.base import BaseDatasetConverter
+from data.converters.hash_split import keep_in_split
 from data.schema import QuestionType, UnifiedSample
 
 logger = logging.getLogger(__name__)
@@ -223,18 +224,9 @@ class JBEQAConverter(BaseDatasetConverter):
             chunk_spans = rec.get("chunk_spans", [])
             category = rec.get("category", "司法試験短答式")
 
-            # 決定論的スプリット分割 (zlib.crc32)
-            # サンプル数が少ない (<= 5) 場合は train に全件含め、validation/test にもフォールバック提供
-            if len(records) > 5:
-                import zlib
-
-                case_hash = zlib.crc32(case_id.encode()) % 100
-                if split in ("validation", "test"):
-                    if case_hash >= 20:
-                        continue
-                else:
-                    if case_hash < 20:
-                        continue
+            # ID のハッシュで訓練と検証に振り分ける。件数が 5 以下なら振り分けず、全てのスプリットに入れる。
+            if len(records) > 5 and not keep_in_split(case_id, split):
+                continue
 
             # 1. 枝問ごとの Noul 判定サンプル (真偽確率)
             if self.mode in ("both", "noul"):

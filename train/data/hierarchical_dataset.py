@@ -16,7 +16,8 @@ from torch.utils.data import Dataset
 from transformers import PreTrainedTokenizerFast
 
 from contract import MAX_SEQUENCE_LENGTH
-from data.formatter import _build_criteria_text, _get_special_tokens
+from data.epoch_seed import epoch_seed
+from data.formatter import build_criteria_text, get_special_tokens
 from data.hierarchical import HierarchicalMapping
 from data.schema import QuestionType, UnifiedSample
 
@@ -255,7 +256,7 @@ def _tokenize_hierarchical_sample(
     target_index = option_keys.index(sample.target)
 
     # Criteria 文字列の構築
-    criteria_text = _build_criteria_text(sample, option_keys)
+    criteria_text = build_criteria_text(sample, option_keys)
 
     prefix_text = "State: "
     suffix_text = f"\nInstructions: {sample.instructions}\nCriteria: {criteria_text}"
@@ -264,7 +265,7 @@ def _tokenize_hierarchical_sample(
     suffix_ids: list[int] = tokenizer.encode(suffix_text, add_special_tokens=False)
     state_ids: list[int] = tokenizer.encode(sample.state, add_special_tokens=False)
 
-    leading_special, trailing_special = _get_special_tokens(tokenizer)
+    leading_special, trailing_special = get_special_tokens(tokenizer)
     fixed_len = (
         len(leading_special) + len(prefix_ids) + len(suffix_ids) + len(trailing_special)
     )
@@ -400,13 +401,12 @@ class HierarchicalJevDataset(Dataset[dict[str, Any]]):
 
         should_shuffle = self.is_train
         seed_coarse = (
-            (self.base_seed + self.current_epoch * 1_000_003 + index * 2) & 0xFFFFFFFF
+            epoch_seed(self.base_seed, self.current_epoch, index * 2)
             if should_shuffle
             else None
         )
         seed_fine = (
-            (self.base_seed + self.current_epoch * 1_000_003 + index * 2 + 1)
-            & 0xFFFFFFFF
+            epoch_seed(self.base_seed, self.current_epoch, index * 2 + 1)
             if should_shuffle
             else None
         )

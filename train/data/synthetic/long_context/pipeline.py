@@ -6,12 +6,10 @@
 3. 最小反事実ペア生成 (ContrastSetGenerator)
 4. 最適比率 (12.5%〜15.0%) OOD 混入 (LongContextOODInjector)
 5. 統一スキーマ (UnifiedSample) 射影
-を段階的に実行し、高品質な長文意思決定学習データを生成・永続化する。
+を段階的に実行し、高品質な長文意思決定学習データを生成する。
 """
 
-import json
 import logging
-from pathlib import Path
 from typing import Any
 
 from data.schema import UnifiedSample
@@ -157,32 +155,3 @@ class LongContextSyntheticPipeline:
             )
             results.extend(samples)
         return results
-
-    def export_to_jsonl(
-        self,
-        samples: list[UnifiedSample],
-        output_path: str | Path,
-    ) -> Path:
-        """生成サンプルリストを JSONL ファイルへ永続化する。
-
-        Args:
-            samples (list[UnifiedSample]): サンプルリスト。
-            output_path (str | Path): 出力先ファイルパス。
-
-        Returns:
-            Path: 書き込み完了後の絶対パス。
-        """
-        path = Path(output_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-
-        with open(path, "w", encoding="utf-8") as f:
-            f.writelines(
-                json.dumps(s.to_dict(), ensure_ascii=False) + "\n" for s in samples
-            )
-
-        logger.info(
-            "JSONL ファイルに %d 件を書き込みました: %s",
-            len(samples),
-            path,
-        )
-        return path

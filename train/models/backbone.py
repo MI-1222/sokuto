@@ -46,8 +46,9 @@ def initialize_token_embedding_with_normalized_centroid(
     """既存語彙埋め込みのセントロイドを正規化し、指定トークンIDの埋め込みベクトルを初期化する。
 
     数理的背景:
-    既存語彙埋め込みの単純な平均ベクトル(セントロイド)は、各ベクトルの方向が分散しているために
-    高次元空間で相殺され、L2 ノルムが極端に縮退する。
+    既存語彙埋め込みの単純な平均ベクトル(セントロイド)は、各ベクトルの方向が分散しているため、
+    相殺されて L2 ノルムが既存トークンの平均より小さくなる。
+    事前学習済みの ModernBERT-ja の 130M と 310M では、平均 L2 ノルムの約 0.45〜0.48 倍である。
     そこで、セントロイドベクトルを L2 正規化して方向を取り出し、
     既存トークン群の平均 L2 ノルムでスケーリングすることで、
     既存埋め込み空間の中心的な指向性と健全な振幅(ノルム)を両立させた初期化を行う。
@@ -79,7 +80,7 @@ def prepare_backbone_and_tokenizer(
 ) -> tuple[PreTrainedModel, PreTrainedTokenizerFast, int]:
     """バックボーンエンコーダとトークナイザーを準備し、`[OP]` 特殊トークンを登録する。
 
-    内部処理の流れ:
+    処理の内容は次のとおりである。
     1. トークナイザーをロードし、語彙に `[OP]` が存在しない場合は追加登録する。
     2. バックボーンモデルをロードする。
     3. 語彙数の拡張に応じてモデルの入力埋め込み層 (`input_embeddings`) をリサイズする。
@@ -179,40 +180,3 @@ def save_tokenizer_for_runtime(
         export_path,
     )
     return export_path
-
-
-def verify_option_marker_tokenization(
-    tokenizer: PreTrainedTokenizerFast, op_token_id: int
-) -> bool:
-    """`[OP]` トークンが正しく単一IDとしてエンコード・デコードされるか検証する。
-
-    Args:
-        tokenizer (PreTrainedTokenizerFast): 検証対象のトークナイザー。
-        op_token_id (int): 登録された `[OP]` のトークンID。
-
-    Returns:
-        bool: 検証に合格した場合は True、失敗した場合は False。
-    """
-    sample_text = (
-        f"Criteria: {TOKEN_OPTION_MARKER} 返金要望 {TOKEN_OPTION_MARKER} 配送確認"
-    )
-    token_ids = cast(Tensor, tokenizer.encode(sample_text, add_special_tokens=False))
-    token_ids_list: list[int] = (
-        token_ids if isinstance(token_ids, list) else token_ids.tolist()
-    )
-
-    found_op_count = token_ids_list.count(op_token_id)
-    if found_op_count != 2:
-        logger.error(
-            "トークナイズ検証失敗: 期待される [OP] 出現数 2 回に対し、%d 回検出されました。",
-            found_op_count,
-        )
-        return False
-
-    decoded = tokenizer.decode(token_ids)
-    if TOKEN_OPTION_MARKER not in decoded:
-        logger.error("デコード検証失敗: [OP] が復元されませんでした: %s", decoded)
-        return False
-
-    logger.info("トークナイズ検証成功: [OP] が単一IDとして正常に保持されています。")
-    return True

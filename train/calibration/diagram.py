@@ -30,7 +30,6 @@ def plot_reliability_diagram(
 ) -> Figure:
     """単一モデルの信頼性ダイアグラムおよび確信度度数分布を描画する。
 
-    数理仕様:
     上段に各ビンの平均確信度 vs 実測正解率を棒グラフで配置し、完全較正線 $y = x$ からの乖離
     （過信: 赤系、過小評価: 青系）を塗り分ける。
     下段に各ビンのサンプル件数分布を表示し、モデルの予測尖鋭度 (Sharpness) を可視化する。
@@ -471,21 +470,5 @@ def export_all_diagrams(
             close_fig=True,
         )
         generated_files[b_key] = str(img_path)
-
-        # Noul 型の二値絶対確率ダイアグラム
-        if q_type == "noul" and "binary_reliability_diagram" in post_calib:
-            binary_data = post_calib["binary_reliability_diagram"]
-            noul_img_name = "reliability_diagram_noul_binary.png"
-            noul_img_path = out_dir / noul_img_name
-            plot_reliability_diagram(
-                diagram_data=binary_data,
-                title="Reliability Diagram: NOUL (P(True) Calibration)",
-                ece=post_calib.get("binary_ece"),
-                brier_score=post_calib.get("brier_score"),
-                accuracy=post_calib.get("accuracy"),
-                save_path=noul_img_path,
-                close_fig=True,
-            )
-            generated_files["noul_binary"] = str(noul_img_path)
 
     return generated_files

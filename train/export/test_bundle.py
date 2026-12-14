@@ -1,6 +1,7 @@
-"""成果物バンドルの `calibration.json` の書き出しのテスト。
+"""成果物バンドルの作成 (`export/bundle.py`) のテスト。
 
-モデルの契約の版と SHA-256 の記録、および他の項目の保持を、最小の ONNX モデルで確かめる。
+`calibration.json` の書き出し (契約の版と SHA-256 の記録、ほかの項目の保持) を最小の ONNX モデルで、
+バンドルのファイル一式を、軽量モデルを書き出したグラフで確かめる。
 """
 
 import hashlib
@@ -11,9 +12,18 @@ from typing import Any
 import onnx
 import pytest
 from onnx import TensorProto, helper
+from transformers import PreTrainedTokenizerFast
 
 from contract import CalibrationConfig
-from export.bundle import write_bundle_calibration
+from export import bundle
+from export.bundle import (
+    create_artifact_bundle,
+    get_git_info,
+    write_bundle_calibration,
+)
+from export.exporter import export_onnx_model
+from export.validator import validate_onnx_parity
+from models.decision_head import JevDecisionModel
 
 # 読み込みと保存を型経由で行うと失われる項目と、未知の項目を含む較正設定。
 SOURCE_CALIBRATION: dict[str, Any] = {
@@ -209,3 +219,83 @@ def test_write_bundle_calibration_missing_file(tmp_path: Path, missing: str) -> 
         write_bundle_calibration(source, model_path, dest)
 
     assert not dest.exists()
+
+
+def test_artifact_bundle_creation(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """成果物バンドルが完全なファイル一式を生成するか検証する。
+
+    検証項目:
+    - model.onnx, tokenizer.json, tokenizer_config.json, config.json, calibration.json, export_metadata.json が存在すること。
+    - calibration.json に契約の版と、配置した model.onnx の SHA-256 が記録されていること。
+    - export_metadata.json に環境情報および検証サマリーが正しく記録されていること。
+    """
+    model, tokenizer = lightweight_model_and_tokenizer
+    onnx_file = tmp_path / "src_model.onnx"
+    export_onnx_model(model=model, output_path=onnx_file)
+
+    val_result = validate_onnx_parity(
+        model=model,
+        onnx_path=onnx_file,
+        test_cases=[("簡易テスト", 1, 32, 2)],
+    )
+
+    bundle_dir = tmp_path / "bundle_output"
+    create_artifact_bundle(
+        output_dir=bundle_dir,
+        onnx_path=onnx_file,
+        tokenizer=tokenizer,
+        backbone=model.backbone,
+        calibration_path=None,
+        validation_result=val_result,
+    )
+
+    expected_files = [
+        "model.onnx",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "config.json",
+        "calibration.json",
+        "export_metadata.json",
+    ]
+
+    for fname in expected_files:
+        target_file = bundle_dir / fname
+        assert target_file.exists(), f"ファイルが存在しません: {fname}。"
+
+    calibration = json.loads(
+        (bundle_dir / "calibration.json").read_text(encoding="utf-8")
+    )
+    assert calibration["contract_version"] == "2.0"
+    assert (
+        calibration["model_sha256"]
+        == hashlib.sha256((bundle_dir / "model.onnx").read_bytes()).hexdigest()
+    )
+
+    metadata_path = bundle_dir / "export_metadata.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    assert "git_commit" in metadata
+    assert "environment" in metadata
+    assert metadata["validation_summary"]["passed"] is True
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (("abc123", True), ("abc123", True)),
+        (("abc123", False), ("abc123", False)),
+        ((None, None), ("unknown", False)),
+    ],
+    ids=["dirty", "clean", "unavailable"],
+)
+def test_get_git_info_falls_back_to_unknown(
+    state: tuple[str | None, bool | None],
+    expected: tuple[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Git の情報を取得できなければ、`unknown` と False を記録に使う。"""
+    monkeypatch.setattr(bundle, "read_git_state", lambda: state)
+
+    assert get_git_info() == expected

@@ -5,8 +5,8 @@
 成果物バンドルの完全性検証、FP32 モデルとのパリティ検証、量子化の前後のグラフの監査を実施する。
 
 パリティ検証かグラフの監査に不合格の場合は、`model.onnx` を `model.onnx.rejected` に改名して退避し、
-CLI は終了コード 2 で終了する (検証が例外で落ちた場合も改名する)。
-例外で終了した場合の終了コードは 1 である。
+CLI は終了コード 1 で終了する (検証が例外で落ちた場合も改名する)。
+例外で終了した場合の終了コードも 1 である。
 `--no-verify` はパリティ検証だけを省き、グラフの監査は省かない。
 """
 
@@ -17,7 +17,6 @@ import logging
 import os
 import shutil
 import sys
-from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +33,8 @@ _TRAIN_DIR = Path(__file__).resolve().parent.parent
 if str(_TRAIN_DIR) not in sys.path:
     sys.path.insert(0, str(_TRAIN_DIR))
 
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
+from common.verdict import format_verdict
 from contract import (
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
@@ -43,6 +44,12 @@ from contract import (
 )
 from data.schema import QuestionType
 from export.bundle import write_bundle_calibration
+from export.graph_audit import audit_exported_graph, audit_quantized_graph
+from export.head_nodes import (
+    HEAD_INITIALIZER_PREFIX,
+    QUANTIZED_OP_TYPES,
+    find_nodes_to_exclude,
+)
 from models.decision_head import (
     NUM_QUESTION_TYPES,
     QUESTION_TYPE_IDS,
@@ -51,14 +58,8 @@ from models.decision_head import (
 
 logger = logging.getLogger(__name__)
 
-HEAD_INITIALIZER_PREFIX: str = "decision_head."
-"""決定ヘッドの初期化子の名前の接頭辞。`JevDecisionModel` の属性名に対応する。"""
-
-QUANTIZED_OP_TYPES: tuple[str, ...] = ("MatMul", "Gemm")
-"""INT8 化の対象とする演算の種類。"""
-
-SHAPE_ONLY_OP_TYPES: tuple[str, ...] = ("Shape", "Size")
-"""入力の値を読まず、形だけを出力する演算の種類。"""
+DEFAULT_MODEL_DIR: Path = _TRAIN_DIR.parent / "models" / "default"
+"""`--model-dir` の既定値。実行したディレクトリによらず、リポジトリのルートの `models/default/` を指す (`export.run_export` の出力先と同じ)。"""
 
 CHECKPOINT_FILE_NAME: str = "model.pt"
 """チェックポイントのディレクトリに置く、重みのファイル名。"""
@@ -165,169 +166,6 @@ class QuantizeResult:
             "audit_violations": self.audit_violations,
             "rejected": self.rejected,
         }
-
-
-def map_producers(graph: onnx.GraphProto) -> dict[str, onnx.NodeProto]:
-    """テンソル名から、それを出力するノードを引く辞書を作る。
-
-    省略した任意の出力 (空文字の名前) は、テンソルではないため含めない。
-
-    Args:
-        graph (onnx.GraphProto): 対象のグラフ。
-
-    Returns:
-        dict[str, onnx.NodeProto]: テンソル名と生成元のノード。
-    """
-    return {out: node for node in graph.node for out in node.output if out}
-
-
-def collect_upstream(graph: onnx.GraphProto, tensor_name: str) -> set[str]:
-    """テンソルの計算に使われる全ノードの名前を、生成元を逆にたどって集める。
-
-    Args:
-        graph (onnx.GraphProto): 対象のグラフ。ノード名は空でなく、重複しない。
-        tensor_name (str): 起点のテンソル名。
-
-    Returns:
-        set[str]: 上流のノード名。
-    """
-    producers = map_producers(graph)
-    visited: set[str] = set()
-    pending = [tensor_name]
-    while pending:
-        node = producers.get(pending.pop())
-        if node is None or node.name in visited:
-            continue
-        visited.add(node.name)
-        pending.extend(node.input)
-    return visited
-
-
-def collect_downstream(graph: onnx.GraphProto, tensor_name: str) -> set[str]:
-    """テンソルの値に直接または間接に依存する全ノードの名前を集める。
-
-    形だけを読む演算 (`SHAPE_ONLY_OP_TYPES`) より先へはたどらない。エクスポートの方式によっては、
-    バックボーンの形状計算がバッチサイズを `op_indices` や `question_type` の形から求めるためである。
-
-    Args:
-        graph (onnx.GraphProto): 対象のグラフ。ノード名は空でなく、重複しない。
-        tensor_name (str): 起点のテンソル名。
-
-    Returns:
-        set[str]: 下流のノード名。
-    """
-    consumers: dict[str, list[onnx.NodeProto]] = {}
-    for node in graph.node:
-        # 省略した任意の入力 (空文字の名前) は、ほかのノードとつながらない。
-        for inp in filter(None, node.input):
-            consumers.setdefault(inp, []).append(node)
-
-    visited: set[str] = set()
-    pending = [tensor_name]
-    while pending:
-        for node in consumers.get(pending.pop(), []):
-            if node.op_type not in SHAPE_ONLY_OP_TYPES and node.name not in visited:
-                visited.add(node.name)
-                pending.extend(node.output)
-    return visited
-
-
-def _find_head_weight_nodes(graph: onnx.GraphProto) -> set[str]:
-    """決定ヘッドの初期化子の名前から分かる、ヘッドのノードを集める。
-
-    TorchScript のエクスポートでは線形層の重みの初期化子は改名され、バイアスの名前だけが残る。
-    このため、バイアスを加算する Add は、値を渡す側の MatMul もヘッドとみなす。
-
-    Args:
-        graph (onnx.GraphProto): 対象のグラフ。
-
-    Returns:
-        set[str]: ヘッドの初期化子を読むノードと、バイアスを加算される MatMul の名前。
-    """
-    head_initializers = {
-        init.name
-        for init in graph.initializer
-        if init.name.startswith(HEAD_INITIALIZER_PREFIX)
-    }
-    producers = map_producers(graph)
-
-    head_nodes: set[str] = set()
-    for node in graph.node:
-        read = head_initializers.intersection(node.input)
-        if not read:
-            continue
-        head_nodes.add(node.name)
-        if node.op_type == "Add" and any(name.endswith(".bias") for name in read):
-            head_nodes.update(
-                producers[inp].name
-                for inp in node.input
-                if inp in producers and producers[inp].op_type == "MatMul"
-            )
-    return head_nodes
-
-
-def find_nodes_to_exclude(model_proto: onnx.ModelProto) -> list[str]:
-    """量子化から除外するノード (決定ヘッド側の演算) を、グラフの接続から決める。
-
-    `logits` の計算に使われるノードのうち、次のいずれかを満たすものを除外する。
-    ノード名は、エクスポートの方式で付け方が変わるため、判定に使わない。
-
-    1. `op_indices` か `question_type` の値に依存する (バックボーンはこの 2 つの値を読まない)。
-    2. 名前が `decision_head.` で始まる初期化子を読む。
-    3. 2 のバイアスを加算する Add に、値を渡す MatMul である。
-
-    候補の抽出 (Gather)、型の FiLM、Set Attention Block、スカラー MLP は 1 に当たる。
-    `question_type` の入力を持たない旧契約のグラフにも、同じ規則を使う。
-
-    Args:
-        model_proto (onnx.ModelProto): 対象 ONNX モデルプロトコルバッファ。
-
-    Returns:
-        list[str]: 量子化から除外するノード名の一覧 (昇順)。
-
-    Raises:
-        ValueError: ノード名が空か重複する場合、入力 `op_indices` か出力 `logits` が無い場合、
-            または `logits` が `op_indices` に依存しない場合。
-    """
-    graph = model_proto.graph
-
-    # 除外は名前で指定するため、名前でノードを区別できないグラフは扱えない。
-    names = [node.name for node in graph.node]
-    if not all(names):
-        raise ValueError(
-            "名前の無いノードがあるため、量子化から除外するノードを指定できません。"
-        )
-    duplicated = sorted(name for name, count in Counter(names).items() if count > 1)
-    if duplicated:
-        raise ValueError(
-            f"ノードの名前が重複するため、量子化から除外するノードを指定できません: {duplicated}。"
-        )
-
-    input_names = [inp.name for inp in graph.input]
-    if TENSOR_OP_INDICES not in input_names:
-        raise ValueError(
-            f"グラフの入力に '{TENSOR_OP_INDICES}' がありません: {input_names}。"
-        )
-    output_names = [out.name for out in graph.output]
-    if TENSOR_LOGITS not in output_names:
-        raise ValueError(
-            f"グラフの出力に '{TENSOR_LOGITS}' がありません: {output_names}。"
-        )
-
-    contributing = collect_upstream(graph, TENSOR_LOGITS)
-    candidate_dependent = collect_downstream(graph, TENSOR_OP_INDICES)
-    # 依存が無いグラフを通すと、ヘッドが 1 つも除外されないまま量子化される。
-    if not contributing & candidate_dependent:
-        raise ValueError(
-            f"出力 '{TENSOR_LOGITS}' が入力 '{TENSOR_OP_INDICES}' に依存しません。"
-        )
-
-    head_nodes = (
-        candidate_dependent
-        | collect_downstream(graph, TENSOR_QUESTION_TYPE)
-        | _find_head_weight_nodes(graph)
-    )
-    return sorted(head_nodes & contributing)
 
 
 def quantize_onnx_model(
@@ -706,7 +544,7 @@ def verify_quantized_parity(
         mean_cos,
         max_err,
         mean_err,
-        "合格" if passed else "不合格",
+        format_verdict(passed),
     )
 
     return passed, agreement_rate, max_err, mean_err
@@ -804,9 +642,6 @@ def audit_quantized_bundle(
     Raises:
         ValueError: グラフの接続をたどれない場合。
     """
-    # `export.graph_audit` は、このモジュールの関数を import するため、循環を避けて呼び出し時に import する。
-    from export.graph_audit import audit_exported_graph, audit_quantized_graph
-
     fp32_proto = onnx.load_model(str(fp32_model_path))
     int8_proto = onnx.load_model(str(int8_model_path))
     violations = [f"fp32: {line}" for line in audit_exported_graph(fp32_proto, head)]
@@ -970,13 +805,16 @@ def create_quantized_bundle(
     return result
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI エントリーポイント。
 
-    パリティ検証か、グラフの監査に不合格の場合は、終了コード 2 で終了する。
+    パリティ検証か、グラフの監査に不合格の場合は、終了コード 1 で終了する。
 
     Args:
         argv (Sequence[str] | None): コマンドライン引数。省略時は `sys.argv` を使う。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
     """
     parser = argparse.ArgumentParser(
         description="Sokuto ONNX INT8 PTQ 量子化スクリプト。"
@@ -984,14 +822,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--model-dir",
         type=str,
-        default="models/default",
-        help="元モデルファイル群が存在するディレクトリパス。",
+        default=str(DEFAULT_MODEL_DIR),
+        help="元モデルファイル群が存在するディレクトリパス (デフォルト: リポジトリのルートの `models/default`)。",
     )
     parser.add_argument(
         "--output-dir",
         type=str,
-        default="models/quantized",
-        help="量子化後成果物バンドルの出力先ディレクトリパス。",
+        required=True,
+        help="量子化後成果物バンドルの出力先ディレクトリパス。既存の成果物を上書きしないよう、必ず指定する。",
     )
     parser.add_argument(
         "--checkpoint",
@@ -1033,6 +871,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         format="[%(asctime)s] [%(levelname)s] %(name)s: %(message)s",
     )
 
+    source_model = Path(args.model_dir) / "model.onnx"
+    if not source_model.is_file():
+        exit_usage_error(f"入力 ONNX モデルが見つかりません: {source_model}。")
+    source_tokenizer = Path(args.model_dir) / "tokenizer.json"
+    if not source_tokenizer.is_file():
+        exit_usage_error(f"トークナイザーが見つかりません: {source_tokenizer}。")
+    checkpoint_file = Path(args.checkpoint) / CHECKPOINT_FILE_NAME
+    if not checkpoint_file.is_file():
+        exit_usage_error(
+            f"チェックポイントファイルが見つかりません: {checkpoint_file}。"
+        )
+
     try:
         result = create_quantized_bundle(
             source_model_dir=args.model_dir,
@@ -1043,11 +893,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
         if result.rejected:
-            sys.exit(2)
+            return EXIT_FAILURE
     except Exception:
         logger.exception("量子化処理に失敗しました。")
-        sys.exit(1)
+        return EXIT_FAILURE
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

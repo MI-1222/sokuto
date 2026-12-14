@@ -80,55 +80,6 @@ class ClauseDAG:
     nodes: dict[str, ClauseNode] = field(default_factory=dict)
     edges: list[ClauseEdge] = field(default_factory=list)
 
-    def get_related_clauses(self, clause_id: str) -> list[str]:
-        """指定条項に直接または間接に関係する条項 ID リストを取得する。
-
-        Args:
-            clause_id (str): 基準条項 ID。
-
-        Returns:
-            list[str]: 関連条項 ID のリスト。
-        """
-        related = set()
-        for edge in self.edges:
-            if edge.source_id == clause_id:
-                related.add(edge.target_id)
-            elif edge.target_id == clause_id:
-                related.add(edge.source_id)
-        return list(related)
-
-    def find_multi_hop_paths(self, min_hops: int = 2) -> list[list[str]]:
-        """複数条項が連鎖する Multi-hop 経路 (例: 原則 -> 例外 -> 除外) を探索する。
-
-        Args:
-            min_hops (int): 最小ホップ数 (条項数 = ホップ数 + 1)。
-
-        Returns:
-            list[list[str]]: 条項 ID 列のリスト。
-        """
-        adj: dict[str, list[str]] = {node_id: [] for node_id in self.nodes}
-        for edge in self.edges:
-            adj[edge.source_id].append(edge.target_id)
-
-        paths: list[list[str]] = []
-
-        def dfs(current: str, path: list[str]) -> None:
-            if len(path) >= min_hops + 1:
-                paths.append(list(path))
-            if len(path) > 4:  # 深すぎる探索を打ち切り
-                return
-
-            for nxt in adj.get(current, []):
-                if nxt not in path:
-                    path.append(nxt)
-                    dfs(nxt, path)
-                    path.pop()
-
-        for start_node in self.nodes:
-            dfs(start_node, [start_node])
-
-        return paths
-
 
 class ClauseDAGExtractor:
     """契約書・規程テキストから条項依存関係 DAG を抽出する抽出器。

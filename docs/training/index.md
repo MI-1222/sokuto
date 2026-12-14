@@ -65,7 +65,9 @@ train/
 ├── uv.lock                     # 再現性を担保する厳密なロックファイル
 ├── contract.py                 # Python ↔ Rust ランタイム成果物引き渡し契約
 ├── main.py                     # SFT 学習の統一エントリーポイント
+├── common/                     # 複数の工程が使う、工程に依存しない処理 (Git の情報、乱数のシード、終了コードなど)
 ├── data/                       # データローダー・変換器・合成パイプライン
+│   ├── benchmarks/             # ベンチマークのデータと、その生成コマンド
 │   ├── converters/             # JGLUE / OSS コーパス変換器
 │   ├── synthetic/              # 合成データ生成パイプライン (生成済みのデータは同梱しない)
 │   ├── builders.py             # 統一データセットビルダー
@@ -75,26 +77,35 @@ train/
 │   ├── backbone.py             # ModernBERT 日本語バックボーンローダー
 │   └── decision_head.py        # 型の FiLM・SAB・スカラー MLP からなるデシジョンヘッド
 ├── training/                   # 学習ループ・最適化エンジン
-│   ├── config.py               # SFT ハイパーパラメータ設定
-│   ├── loss.py                 # 幾何学的複合損失エンジン (JevMultiTaskLoss)
-│   ├── trainer.py              # SFT トレーナー本体
-│   ├── run_sft.py              # SFT 実行スクリプト
-│   ├── scoring.py              # 厳密適格スコアリング規則エンジン
-│   ├── rlcd_config.py          # RLCD / Listwise DPO 設定
-│   ├── rlcd_trainer.py         # RLCD トレーナー本体
-│   └── run_rlcd.py             # RLCD 実行スクリプト
+│   ├── losses/
+│   │   └── loss.py             # 幾何学的複合損失エンジン (JevMultiTaskLoss)
+│   ├── sft/
+│   │   ├── config.py           # SFT ハイパーパラメータ設定
+│   │   ├── trainer.py          # SFT トレーナー本体
+│   │   └── run_sft.py          # SFT 実行スクリプト
+│   ├── rlcd/
+│   │   ├── scoring.py          # 厳密適格スコアリング規則エンジン
+│   │   ├── rlcd_config.py      # RLCD / Listwise DPO 設定
+│   │   ├── rlcd_trainer.py     # RLCD トレーナー本体
+│   │   └── run_rlcd.py         # RLCD 実行スクリプト
+│   └── hierarchical/           # 粗密の階層の SFT
 ├── calibration/                # 事後温度較正エンジン
 │   ├── config.py               # 較正バケット定義・設定
 │   ├── optimizer.py            # Bounded Brent 法による温度最適化
 │   ├── evaluator.py            # ECE・Brier・信頼性ダイアグラム評価
-│   ├── eval_exit_criteria.py   # 検証データでの合否判定の一括評価 CLI (calibration.json は出力しない)
+│   ├── verify_model_criteria.py # 検証データでの合否判定の一括評価 CLI (calibration.json は出力しない)
 │   └── run_eval.py             # 保存済みのメトリクスから、図とレポートを生成する CLI
-└── export/                     # ONNX 出力・量子化
-    ├── exporter.py             # ONNX 動的軸エクスポート
-    ├── quantize.py             # Head FP32 保護ハイブリッド動的 INT8 量子化
-    ├── validator.py            # PyTorch ↔ ONNX の形状の検証と、検証ゲート
-    ├── bundle.py               # Rust 配布バンドルパッケージャ
-    └── run_export.py           # FP32 の ONNX エクスポートとバンドル生成 CLI (量子化は export.quantize)
+├── export/                     # ONNX 出力・量子化
+│   ├── exporter.py             # ONNX 動的軸エクスポート
+│   ├── quantize.py             # Head FP32 保護ハイブリッド動的 INT8 量子化
+│   ├── validator.py            # PyTorch ↔ ONNX の形状の検証と、検証ゲート
+│   ├── bundle.py               # Rust 配布バンドルパッケージャ
+│   └── run_export.py           # FP32 の ONNX エクスポートとバンドル生成 CLI (量子化は export.quantize)
+├── eval/                       # 配布モデルの評価 (Choice・Score・Noul・OOD の診断用評価など)
+├── pipeline/                   # 運用で使うパイプライン (CoT の自己進化蒸留)
+├── notebooks/                  # marimo のノートブック
+├── testing/                    # テストで共有する補助関数と軽い部品
+└── runs/                       # 学習と評価の出力先 (git の管理外)
 ```
 
 ---
@@ -146,12 +157,12 @@ uv run pytest -v -m "not slow"
 > [!TIP]
 > **Tier の切り替え方法**
 >
-> SFT 学習 (`training.run_sft` / `main.py`) では、`--model-name-or-path` 引数により Tier を切り替えます。
+> SFT 学習 (`training.sft.run_sft` / `main.py`) では、`--model-name-or-path` 引数により Tier を切り替えます。
 >
 > - Tier 2 (標準): `--model-name-or-path sbintuitions/modernbert-ja-310m`
 > - Tier 1 (軽量): `--model-name-or-path sbintuitions/modernbert-ja-130m`
 >
-> 後続の RLCD 学習 (`training.run_rlcd`) では、
+> 後続の RLCD 学習 (`training.rlcd.run_rlcd`) では、
 > `--checkpoint-dir` で該当 Tier のチェックポイントを引き継ぎます。
 > ONNX エクスポート (`export.run_export`) では、
 > チェックポイント同梱の `config.json` からバックボーンが自動判定されます (明示指定時は `--backbone` 引数を使用)。

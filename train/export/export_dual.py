@@ -8,6 +8,8 @@ PyTorch Eager 実行との数値パリティ (Atol <= 1e-4) を検証する。
 
 import argparse
 import logging
+import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +18,7 @@ import onnxruntime as ort
 import torch
 from torch import Tensor
 
+from common.exit_codes import EXIT_SUCCESS
 from contract import (
     CONTRACT_VERSION,
     METADATA_KEY_CONTRACT_VERSION,
@@ -54,7 +57,7 @@ def export_dual_models(
 ) -> tuple[Path, Path]:
     """StateEncoder と QueryEvaluator を 2 つの独立した ONNX グラフとしてエクスポートする。
 
-    内部処理手順:
+    処理の内容は次のとおりである。
     1. 両モデルを評価モード (`eval()`) に設定し勾配追跡を無効化する。
     2. バックボーンのアテンション実装を `eager` に設定して未サポートカーネルを回避する。
     3. `build_dummy_inputs` で、3 つの型と -1 の候補を含む質問側のダミー入力を生成する。
@@ -267,8 +270,15 @@ def export_dual_models(
     return state_onnx_path, query_onnx_path
 
 
-def main() -> None:
-    """コマンドラインから Dual-Sequence モデルのエクスポートを実行する。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """コマンドラインから Dual-Sequence モデルのエクスポートを実行する。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
     parser = argparse.ArgumentParser(
         description="Dual-Sequence (StateEncoder / QueryEvaluator) ONNX エクスポートツール。"
     )
@@ -307,7 +317,7 @@ def main() -> None:
         help="パリティ許容最大絶対誤差。",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.INFO,
         format="[%(asctime)s] [%(levelname)s] %(name)s: %(message)s",
@@ -333,7 +343,8 @@ def main() -> None:
         atol=args.atol,
     )
     logger.info("エクスポートが正常に完了しました。")
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

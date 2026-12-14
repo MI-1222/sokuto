@@ -525,7 +525,7 @@ def test_bundled_eval_sets_flag_their_own_sentences_and_pass_unrelated_text() ->
         "お世話になっております。注文した商品が届かないので、今週中に返金してください。"
     )
     assert leaked is not None
-    assert leaked.entry.source.startswith("noul_sets/")
+    assert leaked.entry.source.startswith("noul/noul_sets/")
     assert checker.check("check_overseas_campaign") is None
     assert (
         checker.check(

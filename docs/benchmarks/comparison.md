@@ -75,7 +75,7 @@ Laya の ECE は、15 等幅ビンで、確信度は最大の確率です。こ�
 
 ### 4.1 問題セット
 
-3 つのセットとも Choice の単一選択で、全実装に同じ項目のファイルを送りました。問題の作り方は [`train/eval/external_sets.py`](../../train/eval/external_sets.py) にあります。
+3 つのセットとも Choice の単一選択で、全実装に同じ項目のファイルを送りました。問題の作り方は [`train/eval/external/external_sets.py`](../../train/eval/external/external_sets.py) にあります。
 
 | ID    | 内容                                                                                                                                                                                                                                              | 問題数 | 候補数 |
 | :---- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -----: | -----: |
@@ -102,7 +102,7 @@ Laya の ECE は、15 等幅ビンで、確信度は最大の確率です。こ�
 - 較正は、smooth ECE (ガウス核の幅 σ = 0.10) と、符号付き較正誤差 (確信度 − 正解の平均。正なら自信過剰、負なら自信不足) を主にします。100〜300 問では、等幅ビンの ECE が上振れしやすいためです。Laya の公称値と比べるときだけ、15 等幅ビンの ECE を使います
 - Brier は、全候補の確率についての多クラスの Brier スコアです
 - 正解率の差は、sokuto Tier 2 を基準にした McNemar 検定 (正確二項検定、両側) で調べ、Holm の方法で補正します
-- 指標の実装は [`train/eval/external_metrics.py`](../../train/eval/external_metrics.py) にあります
+- 指標の実装は [`train/eval/external/external_metrics.py`](../../train/eval/external/external_metrics.py) にあります
 
 ### 4.3 精度と較正
 
@@ -341,37 +341,37 @@ Apple M4 Pro (12 コア)、macOS、AC 電源で測りました。サーバーは
 
 ### 7.1 道具と問題
 
-- 道具: [`train/eval/compare_external.py`](../../train/eval/compare_external.py) (送信、記録、集計、遅延)、[`external_sets.py`](../../train/eval/external_sets.py) (問題)、[`external_metrics.py`](../../train/eval/external_metrics.py) (指標)。測定はコミット `472bae0` で行いました
+- 道具: [`train/eval/external/compare_external.py`](../../train/eval/external/compare_external.py) (送信、記録、集計、遅延)、[`external_sets.py`](../../train/eval/external/external_sets.py) (問題)、[`external_metrics.py`](../../train/eval/external/external_metrics.py) (指標)。測定はコミット `472bae0` で行いました
 - 問題の作成 (`train/` で実行)
 
   ```bash
-  uv run python -m eval.compare_external build --set e1 --output items/e1.jsonl
-  uv run python -m eval.compare_external build --set e1-ja --output items/e1ja.jsonl
-  uv run python -m eval.compare_external build --set e1-ja --variant order --output items/e1ja_order.jsonl
-  uv run python -m eval.compare_external build --set e2 --output items/e2.jsonl
-  uv run python -m eval.compare_external build --set e2 --variant order --output items/e2_order.jsonl
+  uv run python -m eval.external.compare_external build --set e1 --output items/e1.jsonl
+  uv run python -m eval.external.compare_external build --set e1-ja --output items/e1ja.jsonl
+  uv run python -m eval.external.compare_external build --set e1-ja --variant order --output items/e1ja_order.jsonl
+  uv run python -m eval.external.compare_external build --set e2 --output items/e2.jsonl
+  uv run python -m eval.external.compare_external build --set e2 --variant order --output items/e2_order.jsonl
   # 候補のキーの確認 (先頭 30 問、ラベル名のキー)
-  uv run python -m eval.compare_external build --set e2 --key-style label --limit 30 --output items/e2_label30.jsonl
+  uv run python -m eval.external.compare_external build --set e2 --key-style label --limit 30 --output items/e2_label30.jsonl
   ```
 
 - 遅延の 3 つの入力 (第 4.6 節) は、E2 の最初の問題から手で作りました。道具の `build` は作りません
-- 処理量、メモリ、起動の時間 (第 4.7 節、第 4.8 節) は、`compare_external load` ([`external_load.py`](../../train/eval/external_load.py)) で測りました。サーバーを子プロセスとして起動し、負荷をかけてから止めます。`--items` のファイルごとに問題セットの内訳を記録します。`--ports` を付けると、起動のコマンドと `--base-url` の `{port}` を置き換えて、ポートの数だけサーバーを起動し、接続を振り分けます。macOS の物理フットプリントは、`footprint -f bytes -p <PID>` で読みます
+- 処理量、メモリ、起動の時間 (第 4.7 節、第 4.8 節) は、`compare_external load` ([`external_load.py`](../../train/eval/external/external_load.py)) で測りました。サーバーを子プロセスとして起動し、負荷をかけてから止めます。`--items` のファイルごとに問題セットの内訳を記録します。`--ports` を付けると、起動のコマンドと `--base-url` の `{port}` を置き換えて、ポートの数だけサーバーを起動し、接続を振り分けます。macOS の物理フットプリントは、`footprint -f bytes -p <PID>` で読みます
 
   ```bash
-  uv run python -m eval.compare_external load --items items/e2.jsonl items/e1ja.jsonl \
+  uv run python -m eval.external.compare_external load --items items/e2.jsonl items/e1ja.jsonl \
       --long-items items/latency.jsonl --long-item-id lat-long \
       --endpoint sokuto --base-url http://127.0.0.1:18090 --label sokuto-t2-p1t4 --output-dir load/sokuto-t2-p1t4-r1 -- \
       sokuto serve --host 127.0.0.1 --port 18090 --model-dir <モデル> --pool-size 1 --intra-threads 4 \
       --allow-contract-v1 --reference-time 2026-01-01T00:00:00Z
   # Laya を inter-op 1 で、2 つのプロセスに分けて起動する (1 つのプロセスなら --ports を外し、ポートを直接書く)。
-  uv run python -m eval.compare_external load --items items/e2.jsonl items/e1ja.jsonl \
+  uv run python -m eval.external.compare_external load --items items/e2.jsonl items/e1ja.jsonl \
       --long-items items/latency.jsonl --long-item-id lat-long \
       --endpoint laya --model multilingual --base-url 'http://127.0.0.1:{port}' --ports 18091 18092 \
       --label laya-ml-2x4-io1 --output-dir load/laya-ml-2x4-io1-r1 -- \
       env LAYA_HOST=127.0.0.1 'LAYA_PORT={port}' LAYA_MODELS=multilingual LAYA_REVISION=reviewed LAYA_DEVICE=cpu LAYA_THREADS=4 \
       python -c 'import torch; torch.set_num_interop_threads(1); from laya.serve import main; main()'
   # 複数回 (この比較では 6 回ずつ) 測った結果を、構成ごとに中央値・最小・最大にまとめる。
-  uv run python -m eval.compare_external load-summary --results load/*/result.json --output load_summary.json
+  uv run python -m eval.external.compare_external load-summary --results load/*/result.json --output load_summary.json
   ```
 
   既定は、ウォームアップ 30 問 (サーバーごと)、同時接続 1、4、8、長い入力 40 回、待機中のメモリは起動の 3 秒後、負荷後のメモリは 5 秒後です。各回の間は 30 秒あけ、6 回の順序は第 4.7 節のとおりに組みました

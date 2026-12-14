@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 import pytest
 import torch
 
+from calibration import optimizer
 from calibration.config import (
     CalibrationRunConfig,
     matches_bucket_expr,
@@ -579,3 +580,30 @@ def test_accuracy_gating_passes_for_high_accuracy() -> None:
     assert m["is_fallback"] is False
     assert m["temperature"] > 1.0
     assert m["post_calibration"]["ece"] < m["pre_calibration"]["ece"]
+
+
+@pytest.mark.parametrize(
+    ("commit", "dirty", "expected"),
+    [
+        ("abc123", True, ("abc123", True)),
+        ("abc123", False, ("abc123", False)),
+        (None, True, ("unknown", True)),
+        (None, None, ("unknown", False)),
+    ],
+    ids=["dirty", "clean", "commit_unavailable", "unavailable"],
+)
+def test_collect_env_metadata_records_git_state(
+    commit: str | None,
+    dirty: bool | None,
+    expected: tuple[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Git の情報を項目ごとに記録する。取得できない項目は、コミットを `unknown`、変更の有無を False とする。"""
+    monkeypatch.setattr(optimizer, "read_git_commit", lambda: commit)
+    monkeypatch.setattr(optimizer, "read_git_dirty", lambda: dirty)
+    monkeypatch.setattr(optimizer, "describe_device", lambda: "Fake GPU")
+
+    metadata = optimizer.collect_env_metadata(CalibrationRunConfig())
+
+    assert (metadata["git_commit"], metadata["git_dirty"]) == expected
+    assert metadata["device_name"] == "Fake GPU"

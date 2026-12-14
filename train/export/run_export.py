@@ -8,6 +8,7 @@ import argparse
 import json
 import logging
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -19,6 +20,7 @@ from transformers import (
     PreTrainedTokenizerFast,
 )
 
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, EXIT_USAGE
 from contract import TOKEN_OPTION_MARKER
 from export.bundle import create_artifact_bundle
 from export.exporter import DEFAULT_OPSET_VERSION, export_onnx_model
@@ -28,11 +30,12 @@ from models.backbone import (
 )
 from models.decision_head import JevDecisionModel
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] [%(levelname)s] %(name)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
+LOG_FORMAT = "[%(asctime)s] [%(levelname)s] %(name)s: %(message)s"
+"""エクスポートのコマンドが使うログの形式。"""
+
+LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+"""ログの時刻の書式。"""
+
 logger = logging.getLogger("run_export")
 
 
@@ -186,7 +189,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         args (argparse.Namespace): パース済みコマンドライン引数。
 
     Returns:
-        int: 終了コード (0: 成功, 1: 失敗)。
+        int: 終了コード (0: 成功, 1: 失敗, 2: チェックポイントか、指定した較正設定が無い)。
     """
     train_root = Path(__file__).resolve().parent.parent
     project_root = train_root.parent
@@ -212,7 +215,12 @@ def run_pipeline(args: argparse.Namespace) -> int:
         logger.error(
             "有効なチェックポイントが見つかりません。--checkpoint でパスを指定してください。"
         )
-        return 1
+        return EXIT_USAGE
+    if not (checkpoint_dir / "model.pt").is_file():
+        logger.error(
+            "チェックポイントの重みが見つかりません: %s。", checkpoint_dir / "model.pt"
+        )
+        return EXIT_USAGE
 
     logger.info("使用チェックポイント: %s", checkpoint_dir)
 
@@ -220,6 +228,9 @@ def run_pipeline(args: argparse.Namespace) -> int:
     calibration_path: Path | None
     if args.calibration:
         calibration_path = Path(args.calibration)
+        if not calibration_path.is_file():
+            logger.error("較正設定が見つかりません: %s。", calibration_path)
+            return EXIT_USAGE
     else:
         calibration_path = find_latest_calibration(train_root / "runs" / "calibration")
 
@@ -238,7 +249,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         )
     except Exception:
         logger.exception("モデルの復元に失敗しました。")
-        return 1
+        return EXIT_FAILURE
 
     # 4. 出力先ディレクトリの設定
     if args.output_dir:
@@ -258,7 +269,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         )
     except Exception:
         logger.exception("ONNX エクスポートに失敗しました。")
-        return 1
+        return EXIT_FAILURE
 
     # 6. 数値整合性検証と検証ゲート。
     validation_result = None
@@ -289,10 +300,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     failed_cases or "なし",
                     failed_gates or "なし",
                 )
-                return 1
+                return EXIT_FAILURE
         except Exception:
             logger.exception("検証中に例外が発生しました。")
-            return 1
+            return EXIT_FAILURE
     else:
         logger.info("数値整合性検証と検証ゲートをスキップしました。")
 
@@ -310,17 +321,25 @@ def run_pipeline(args: argparse.Namespace) -> int:
         )
     except Exception:
         logger.exception("成果物バンドルの構築に失敗しました。")
-        return 1
+        return EXIT_FAILURE
 
     logger.info("==========================================")
     logger.info("🎉 ONNX エクスポート & バンドル化が完了しました！")
     logger.info("出力成果物ディレクトリ: %s", bundle_path.resolve())
     logger.info("==========================================")
-    return 0
+    return EXIT_SUCCESS
 
 
-def main() -> None:
-    """CLI エントリーポイント関数。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI エントリーポイント関数。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
+    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
     parser = argparse.ArgumentParser(
         description="Jev 決定モデルの ONNX エクスポートおよび配布バンドル生成"
     )
@@ -378,9 +397,9 @@ def main() -> None:
         help="ONNX Runtime による数値整合性検証と検証ゲートをスキップする",
     )
 
-    args = parser.parse_args()
-    sys.exit(run_pipeline(args))
+    args = parser.parse_args(argv)
+    return run_pipeline(args)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

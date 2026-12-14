@@ -97,24 +97,24 @@ def _():
     import torch
     from torch import nn
 
+    from contract import DEFAULT_MASK_VALUE
     from data.schema import QuestionType
-    from training.loss import DEFAULT_MASK_VALUE
-    from training.rlcd_config import RLCDConfig
-    from training.rlcd_loss import (
+    from training.rlcd.rlcd_config import RLCDConfig
+    from training.rlcd.rlcd_loss import (
         RLCDLoss,
         compute_entropy,
         compute_group_advantages,
         compute_masked_kl_divergence,
         sample_perturbed_logits,
     )
-    from training.rlcd_trainer import (
+    from training.rlcd.rlcd_trainer import (
         RLCDTrainer,
     )
-    from training.scoring import (
+    from training.rlcd.scoring import (
         compute_composite_scores,
         get_normalized_probabilities,
     )
-    from training.scoring_config import ScoringConfig
+    from training.rlcd.scoring_config import ScoringConfig
 
     return (
         DEFAULT_MASK_VALUE,

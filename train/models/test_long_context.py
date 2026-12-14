@@ -1,19 +1,16 @@
-"""長系列拡張および Late Chunking 事後プーリング層の単体テスト。
+"""長系列拡張の単体テスト。
 
-YaRN による選択的 RoPE スケーリング (局所窓保護)、Late Chunking プーリング (Mean / Attention)、
-Top-k Cross-Attention、および並列条項 Noul スキャナーの動作・数理的整合性を検証する。
+YaRN による選択的 RoPE スケーリング (局所窓保護) の動作と数理的整合性を検証する。
 """
 
 import math
 
 import torch
+import torch.nn.functional as F
 from transformers import ModernBertConfig, ModernBertModel
 
+from models.decision_head import JevDecisionModel
 from models.long_context import (
-    DEFAULT_MASK_VALUE,
-    LateChunkingPooling,
-    ParallelClauseNoulScanner,
-    TopKChunkCrossAttention,
     YaRNScaledRotaryEmbedding,
     apply_yarn_to_modernbert,
 )
@@ -112,153 +109,49 @@ def test_apply_yarn_to_modernbert_sliding_window_protection() -> None:
     assert model.config.max_position_embeddings == 16384
 
 
-def test_late_chunking_pooling_mean() -> None:
-    """LateChunkingPooling の Mean プーリングの集約計算とマスク生成を検証する。"""
-    hidden_size = 16
-    pooler = LateChunkingPooling(hidden_size=hidden_size, pooling_strategy="mean")
+def test_yarn_applied_model_runs_forward_and_backward() -> None:
+    """YaRN を適用したバックボーンで、決定モデルの順伝播と逆伝播が有限の値で通ることを検証する。
 
-    batch_size = 2
-    seq_len = 50
-    hidden_states = torch.randn(batch_size, seq_len, hidden_size)
+    大域注意層の周波数だけがインプレースで変わり、局所窓層の周波数は変わらないことも確かめる。
+    """
+    config = ModernBertConfig(
+        hidden_size=64,
+        num_attention_heads=4,
+        num_hidden_layers=3,
+        intermediate_size=128,
+        max_position_embeddings=8192,
+        local_attention=128,
+        layer_types=["full_attention", "sliding_attention", "sliding_attention"],
+        rope_parameters={
+            "full_attention": {"rope_theta": 160000.0, "rope_type": "default"},
+            "sliding_attention": {"rope_theta": 10000.0, "rope_type": "default"},
+        },
+    )
+    torch.manual_seed(0)
+    backbone = ModernBertModel(config)
+    model = JevDecisionModel(backbone=backbone, mlp_hidden_size=64)
+    sliding_freq = backbone.rotary_emb.sliding_attention_inv_freq
+    full_freq = backbone.rotary_emb.full_attention_inv_freq
+    assert isinstance(sliding_freq, torch.Tensor)
+    assert isinstance(full_freq, torch.Tensor)
+    orig_sliding_freq = sliding_freq.clone()
+    orig_full_freq = full_freq.clone()
 
-    # サンプル0: 2チャンク, サンプル1: 3チャンク
-    chunk_spans = [
-        [(0, 9), (10, 29)],
-        [(0, 19), (20, 39), (40, 49)],
-    ]
+    apply_yarn_to_modernbert(backbone, target_max_position=16384)
 
-    pooled, chunk_mask = pooler(hidden_states, chunk_spans=chunk_spans)
+    assert torch.equal(sliding_freq, orig_sliding_freq)
+    assert not torch.equal(full_freq, orig_full_freq)
 
-    # 形状の検証: 最大チャンク数は 3
-    assert pooled.shape == (batch_size, 3, hidden_size)
-    assert chunk_mask.shape == (batch_size, 3)
-
-    # マスクの検証
-    assert chunk_mask[0, 0].item() is True
-    assert chunk_mask[0, 1].item() is True
-    assert chunk_mask[0, 2].item() is False  # サンプル0の3番目は無効
-    assert chunk_mask[1, :].all().item() is True  # サンプル1は全3チャンク有効
-
-    # 平均値の手計算一致検証
-    expected_b0_c0 = hidden_states[0, 0:10, :].mean(dim=0)
-    assert torch.allclose(pooled[0, 0], expected_b0_c0, atol=1e-5)
-
-    expected_b1_c2 = hidden_states[1, 40:50, :].mean(dim=0)
-    assert torch.allclose(pooled[1, 2], expected_b1_c2, atol=1e-5)
-
-
-def test_late_chunking_pooling_attention() -> None:
-    """LateChunkingPooling の Attention-Weighted プーリングと逆伝播を検証する。"""
-    hidden_size = 16
-    pooler = LateChunkingPooling(hidden_size=hidden_size, pooling_strategy="attention")
-
-    hidden_states = torch.randn(2, 40, hidden_size, requires_grad=True)
-    chunk_spans = [
-        [(0, 15), (16, 35)],
-        [(5, 25)],
-    ]
-
-    pooled, chunk_mask = pooler(hidden_states, chunk_spans=chunk_spans)
-
-    assert pooled.shape == (2, 2, hidden_size)
-    assert chunk_mask[0, 0].item() is True
-    assert chunk_mask[0, 1].item() is True
-    assert chunk_mask[1, 0].item() is True
-    assert chunk_mask[1, 1].item() is False
-
-    # 勾配の逆伝播を検証
-    loss = pooled.sum()
+    input_ids = torch.randint(10, 1000, (2, 80))
+    attention_mask = torch.ones((2, 80), dtype=torch.long)
+    op_indices = torch.tensor([[10, 20, 30, 40], [15, 25, 35, 45]])
+    op_mask = torch.ones((2, 4), dtype=torch.bool)
+    logits = model(input_ids, attention_mask, op_indices, "choice", op_mask=op_mask)
+    assert isinstance(logits, torch.Tensor)
+    loss = F.cross_entropy(logits, torch.tensor([1, 2]))
     loss.backward()
-    assert hidden_states.grad is not None
-    assert torch.isfinite(hidden_states.grad).all()
 
-
-def test_late_chunking_pooling_tensor_inputs() -> None:
-    """テンソル形式の境界入力に対する LateChunkingPooling の動作を検証する。"""
-    hidden_size = 16
-    pooler = LateChunkingPooling(hidden_size=hidden_size, pooling_strategy="mean")
-
-    hidden_states = torch.randn(2, 30, hidden_size)
-    chunk_starts = torch.tensor([[0, 10], [5, 15]], dtype=torch.long)
-    chunk_ends = torch.tensor([[9, 25], [14, 29]], dtype=torch.long)
-    chunk_mask = torch.tensor([[True, True], [True, False]], dtype=torch.bool)
-
-    pooled, out_mask = pooler(
-        hidden_states=hidden_states,
-        chunk_starts=chunk_starts,
-        chunk_ends=chunk_ends,
-        chunk_mask=chunk_mask,
-    )
-
-    assert pooled.shape == (2, 2, hidden_size)
-    assert torch.equal(out_mask, chunk_mask)
-    expected = hidden_states[0, 0:10, :].mean(dim=0)
-    assert torch.allclose(pooled[0, 0], expected, atol=1e-5)
-
-    # Attention プーリングでのテンソル入力テスト。
-    pooler_attn = LateChunkingPooling(
-        hidden_size=hidden_size, pooling_strategy="attention"
-    )
-    pooled_attn, out_mask_attn = pooler_attn(
-        hidden_states=hidden_states,
-        chunk_starts=chunk_starts,
-        chunk_ends=chunk_ends,
-        chunk_mask=chunk_mask,
-    )
-    assert pooled_attn.shape == (2, 2, hidden_size)
-    assert torch.equal(out_mask_attn, chunk_mask)
-    assert torch.isfinite(pooled_attn).all()
-
-
-def test_top_k_chunk_cross_attention() -> None:
-    """Top-k チャンク交差アテンションの抽出およびアテンション集約を検証する。"""
-    hidden_size = 32
-    top_k = 3
-    num_chunks = 10
-    batch_size = 2
-    query_len = 8
-
-    topk_attn = TopKChunkCrossAttention(
-        hidden_size=hidden_size,
-        top_k=top_k,
-        num_heads=4,
-    )
-
-    query_states = torch.randn(batch_size, query_len, hidden_size)
-    chunk_states = torch.randn(batch_size, num_chunks, hidden_size)
-    chunk_mask = torch.ones(batch_size, num_chunks, dtype=torch.bool)
-    chunk_mask[0, 8:] = False  # サンプル0の末尾2チャンクをマスク
-
-    out = topk_attn(
-        query_states=query_states,
-        chunk_states=chunk_states,
-        chunk_mask=chunk_mask,
-    )
-
-    # 出力形状は質問系列と一致するはず
-    assert out.shape == (batch_size, query_len, hidden_size)
-    assert torch.isfinite(out).all()
-
-
-def test_parallel_clause_noul_scanner() -> None:
-    """全条項並列 Noul スキャナーの一括判定とマスク処理を検証する。"""
-    hidden_size = 32
-    scanner = ParallelClauseNoulScanner(hidden_size=hidden_size)
-
-    batch_size = 2
-    num_chunks = 6
-    chunk_states = torch.randn(batch_size, num_chunks, hidden_size)
-    chunk_mask = torch.ones(batch_size, num_chunks, dtype=torch.bool)
-    chunk_mask[0, 4:] = False  # サンプル0の4番目以降を無効化
-
-    logits, probs = scanner(chunk_states=chunk_states, chunk_mask=chunk_mask)
-
-    assert logits.shape == (batch_size, num_chunks)
-    assert probs.shape == (batch_size, num_chunks)
-    assert (probs >= 0.0).all() and (probs <= 1.0).all()
-
-    # マスク領域の検証: ロジットは DEFAULT_MASK_VALUE、確率は 0.0
-    assert (logits[0, 4:] == DEFAULT_MASK_VALUE).all()
-    assert (probs[0, 4:] == 0.0).all()
-    # 有効領域の確率は正の値であること
-    assert (probs[0, :4] > 0.0).all()
+    assert torch.isfinite(loss)
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads
+    assert all(torch.isfinite(grad).all() for grad in grads)

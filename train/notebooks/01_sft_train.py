@@ -84,8 +84,8 @@ def _():
         DEFAULT_MMBERT_MODEL_ID,
         DEFAULT_MODERNBERT_MODEL_ID,
     )
-    from training.config import SFTConfig
-    from training.trainer import SFTTrainer
+    from training.sft.config import SFTConfig
+    from training.sft.trainer import SFTTrainer
 
     return (
         DEFAULT_BACKBONE_MODEL_ID,

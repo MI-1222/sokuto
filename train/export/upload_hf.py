@@ -2,9 +2,13 @@
 
 import argparse
 import os
+import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from huggingface_hub import HfApi, create_repo
+
+from common.exit_codes import EXIT_SUCCESS, exit_usage_error
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -193,8 +197,17 @@ def upload_tier(tier: str, tag: str | None = None, tag_only: bool = False) -> No
     print(f"[✓] アップロード完了: https://huggingface.co/{repo_id}")
 
 
-def main() -> None:
-    """CLI エントリーポイント."""
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI エントリーポイント.
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+        `--tag` も付けず、選んだ Tier のモデルのディレクトリが全て無い場合は、何も公開せずに 2 で止まる。
+        一部の Tier だけ無い場合は、警告して残りを公開する。
+    """
     parser = argparse.ArgumentParser(
         description="Upload sokuto models to Hugging Face Hub"
     )
@@ -207,12 +220,21 @@ def main() -> None:
         action="store_true",
         help="成果物アップロードを行わず、リリースタグのみを作成する",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.tag_only and not args.tag:
+        parser.error("--tag-only には --tag が必要です。")
 
     tiers = ["tier1", "tier2"] if args.tier == "all" else [args.tier]
+    if not args.tag and not any(
+        Path(str(TIER_CONFIG[t]["local_dir"])).is_dir() for t in tiers
+    ):
+        # タグも付けないのに、公開するものが何も無い場合は、リポジトリを作る前に止める。
+        missing = ", ".join(str(TIER_CONFIG[t]["local_dir"]) for t in tiers)
+        exit_usage_error(f"モデルのディレクトリが見つかりません: {missing}。")
     for t in tiers:
         upload_tier(t, tag=args.tag, tag_only=args.tag_only)
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

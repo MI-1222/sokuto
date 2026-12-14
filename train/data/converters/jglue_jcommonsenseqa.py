@@ -8,9 +8,9 @@ import random
 from collections.abc import Iterator
 from typing import Any
 
-from datasets import Dataset, load_dataset
+from datasets import Dataset
 
-from data.converters.base import BaseDatasetConverter
+from data.converters.jglue import JGlueConverter
 from data.prompt_pool import sample_instruction
 from data.schema import QuestionType, UnifiedSample
 
@@ -18,12 +18,14 @@ JCQA_NUM_CHOICES: int = 5
 JCQA_CHOICE_KEYS: list[str] = [f"choice{i}" for i in range(JCQA_NUM_CHOICES)]
 
 
-class JGlueJCommonsenseQAConverter(BaseDatasetConverter):
+class JGlueJCommonsenseQAConverter(JGlueConverter):
     """JGLUE JCommonsenseQA データセットコンバータ。
 
     Attributes:
         seed (int): 指示文サンプリング等に用いる乱数シード。
     """
+
+    subset = "JCommonsenseQA"
 
     def __init__(self, seed: int = 42) -> None:
         """JGLUE JCommonsenseQA コンバータを初期化する。
@@ -90,33 +92,3 @@ class JGlueJCommonsenseQAConverter(BaseDatasetConverter):
                 target=target_key,
                 metadata=metadata,
             )
-
-    def convert_split(self, split: str) -> Iterator[UnifiedSample]:
-        """Hugging Face から JGLUE JCommonsenseQA をロードして変換する。
-
-        JGLUE 公式の test スプリットには正解ラベルが付与されていないため、
-        test / val 指定時はラベルが存在する validation スプリットを代用する。
-
-        Args:
-            split (str): スプリット名 ('train', 'validation', 'test' 等)。
-
-        Yields:
-            Iterator[UnifiedSample]: 統一サンプル列。
-        """
-        is_fallback = split in ["validation", "val", "test"] and split != "validation"
-        hf_split = "validation" if split in ["validation", "val", "test"] else split
-        metadata_extra: dict[str, str] = {
-            "requested_split": split,
-            "actual_split": hf_split,
-        }
-        if is_fallback:
-            metadata_extra["fallback_reason"] = "test_split_unlabeled"
-
-        ds = load_dataset(
-            "shunk031/JGLUE",
-            data_dir="JCommonsenseQA",
-            revision="refs/convert/parquet",
-            split=hf_split,
-        )
-        assert isinstance(ds, Dataset)
-        yield from self.convert_dataset(ds, split=split, metadata_extra=metadata_extra)

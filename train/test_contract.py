@@ -1,9 +1,9 @@
-"""成果物引き渡し契約の較正設定のテスト。"""
+"""成果物の契約 (`contract.py`) のテスト。"""
 
 import json
 from pathlib import Path
 
-from contract import CalibrationConfig
+from contract import DEFAULT_MASK_VALUE, CalibrationConfig
 
 
 def test_calibration_config_model_info_round_trip(tmp_path: Path) -> None:
@@ -32,3 +32,11 @@ def test_calibration_config_omits_unset_model_info(tmp_path: Path) -> None:
     loaded = CalibrationConfig.load(path)
     assert loaded.contract_version is None
     assert loaded.model_sha256 is None
+
+
+def test_default_mask_value_matches_runtime_expectation() -> None:
+    """無効な候補のロジットに入れる値は -1e4 である。
+
+    書き出したモデルのグラフにも定数として入るため、変えると書き出し済みのモデルと食い違う。
+    """
+    assert DEFAULT_MASK_VALUE == -1e4

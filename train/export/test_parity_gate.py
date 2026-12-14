@@ -14,7 +14,7 @@ import pytest
 import torch
 from transformers import AutoConfig, AutoModel, PreTrainedModel
 
-from eval.metrics import (
+from eval.harness.metrics import (
     compute_choice_metrics,
     compute_noul_metrics,
     compute_score_metrics,
@@ -1122,6 +1122,7 @@ def test_format_quantization_report_lists_groups_and_failures() -> None:
     for name in ("choice", "noul", "score_m3", "score_m5"):
         assert name in text
     assert "不合格" in text
+    assert "結果: 不合格" in text.splitlines()
     choice_row = next(line for line in text.splitlines() if line.startswith("choice\t"))
     columns = choice_row.split("\t")
     assert columns[1] == "20"
@@ -1152,31 +1153,7 @@ def test_main_passes_and_writes_output(
     _write_suite(tmp_path / "fp32", records)
     _write_suite(tmp_path / "int8", records)
     output = tmp_path / "report.txt"
-    main(
-        [
-            str(tmp_path / "fp32"),
-            str(tmp_path / "int8"),
-            "--steps",
-            "first",
-            "second",
-            "--output",
-            str(output),
-        ]
-    )
-    shown = capsys.readouterr().out
-    assert "合格" in shown
-    assert output.read_text(encoding="utf-8").strip() == shown.strip()
-
-
-def test_main_exits_with_one_on_failure(tmp_path: Path) -> None:
-    """不合格なら、結果を保存先に書いてから終了コード 1 で終わることを確かめる。"""
-    records = _confident_mixed_records()
-    quantized = [dict(r) for r in records]
-    quantized[0] = _choice("c0", [0.05, 0.9, 0.05], "c0")
-    _write_suite(tmp_path / "fp32", records)
-    _write_suite(tmp_path / "int8", quantized)
-    output = tmp_path / "report.txt"
-    with pytest.raises(SystemExit) as error:
+    assert (
         main(
             [
                 str(tmp_path / "fp32"),
@@ -1188,26 +1165,57 @@ def test_main_exits_with_one_on_failure(tmp_path: Path) -> None:
                 str(output),
             ]
         )
-    assert error.value.code == 1
+        == 0
+    )
+    shown = capsys.readouterr().out
+    assert "結果: 合格" in shown.splitlines()
+    assert output.read_text(encoding="utf-8").strip() == shown.strip()
+
+
+def test_main_exits_with_one_on_failure(tmp_path: Path) -> None:
+    """不合格なら、結果を保存先に書いてから終了コード 1 で終わることを確かめる。"""
+    records = _confident_mixed_records()
+    quantized = [dict(r) for r in records]
+    quantized[0] = _choice("c0", [0.05, 0.9, 0.05], "c0")
+    _write_suite(tmp_path / "fp32", records)
+    _write_suite(tmp_path / "int8", quantized)
+    output = tmp_path / "report.txt"
+    exit_code = main(
+        [
+            str(tmp_path / "fp32"),
+            str(tmp_path / "int8"),
+            "--steps",
+            "first",
+            "second",
+            "--output",
+            str(output),
+        ]
+    )
+    assert exit_code == 1
     assert "不合格" in output.read_text(encoding="utf-8")
 
 
-def _run_main_and_get_message(fp32: Path, int8: Path, *extra: str) -> str:
-    """2 つの評価 (`first`、`second`) を指定して実行し、止まったときのメッセージを返す。"""
+def _run_main_and_get_message(
+    fp32: Path, int8: Path, *extra: str, code: int = 2
+) -> str:
+    """2 つの評価 (`first`、`second`) を指定して実行し、止まったときのメッセージを返す。
+
+    前提の誤り (記録の欠落など) は終了コード 2、読めない入力と突き合わせの失敗は 1 で止まる。
+    """
     with pytest.raises(SystemExit) as error:
         main([str(fp32), str(int8), "--steps", "first", "second", *extra])
-    assert error.value.code not in (0, None, 1)
-    return str(error.value.code)
+    assert error.value.code == code
+    return str(error.value)
 
 
 def test_main_reports_records_that_cannot_be_matched(tmp_path: Path) -> None:
-    """記録を突き合わせられない場合は、理由を示して止まることを確かめる。"""
+    """記録を突き合わせられない場合は、理由を示して終了コード 1 で止まることを確かめる。"""
     records = _confident_mixed_records()
     quantized = [dict(r) for r in records]
     quantized[0] = dict(quantized[0], candidates=["x", "y", "z"])
     _write_suite(tmp_path / "fp32", records)
     _write_suite(tmp_path / "int8", quantized)
-    message = _run_main_and_get_message(tmp_path / "fp32", tmp_path / "int8")
+    message = _run_main_and_get_message(tmp_path / "fp32", tmp_path / "int8", code=1)
     assert "記録を突き合わせられません" in message
     assert "候補の並びが違います" in message
 
@@ -1282,7 +1290,18 @@ def test_main_accepts_matching_manifests(tmp_path: Path) -> None:
     for name in ("fp32", "int8"):
         _write_suite(tmp_path / name, records)
         _write_manifest(tmp_path / name)
-    main([str(tmp_path / "fp32"), str(tmp_path / "int8"), "--steps", "first", "second"])
+    assert (
+        main(
+            [
+                str(tmp_path / "fp32"),
+                str(tmp_path / "int8"),
+                "--steps",
+                "first",
+                "second",
+            ]
+        )
+        == 0
+    )
 
 
 @pytest.mark.parametrize(
@@ -1314,7 +1333,18 @@ def test_main_checks_previous_runs_of_resumed_suite(
     shown = _run_main_and_get_message(tmp_path / "fp32", tmp_path / "int8")
     assert f"{message}の前回の実行" in shown
     _write_manifest(tmp_path / resumed, previous_runs=[latest])
-    main([str(tmp_path / "fp32"), str(tmp_path / "int8"), "--steps", "first", "second"])
+    assert (
+        main(
+            [
+                str(tmp_path / "fp32"),
+                str(tmp_path / "int8"),
+                "--steps",
+                "first",
+                "second",
+            ]
+        )
+        == 0
+    )
 
 
 def test_main_requires_manifests_on_both_sides(tmp_path: Path) -> None:
@@ -1336,16 +1366,19 @@ def test_main_warns_when_manifests_are_missing(
     for name in ("fp32", "int8"):
         _write_suite(tmp_path / name, records)
     output = tmp_path / "report.txt"
-    main(
-        [
-            str(tmp_path / "fp32"),
-            str(tmp_path / "int8"),
-            "--steps",
-            "first",
-            "second",
-            "--output",
-            str(output),
-        ]
+    assert (
+        main(
+            [
+                str(tmp_path / "fp32"),
+                str(tmp_path / "int8"),
+                "--steps",
+                "first",
+                "second",
+                "--output",
+                str(output),
+            ]
+        )
+        == 0
     )
     note = "suite.json が無いため、モデルと基準時刻の検査を省きました"
     assert note in capsys.readouterr().out
@@ -1391,7 +1424,7 @@ def test_main_reports_malformed_records(tmp_path: Path, case: str) -> None:
         quantized = [dict(r) for r in reference]
     _write_suite(tmp_path / "fp32", reference)
     _write_suite(tmp_path / "int8", quantized)
-    message = _run_main_and_get_message(tmp_path / "fp32", tmp_path / "int8")
+    message = _run_main_and_get_message(tmp_path / "fp32", tmp_path / "int8", code=1)
     assert "記録を突き合わせられません" in message
 
 
@@ -1400,12 +1433,23 @@ def test_main_does_not_require_types_with_given_steps(tmp_path: Path) -> None:
     records = [r for r in _confident_mixed_records() if r["type"] != "noul"]
     for name in ("fp32", "int8"):
         _write_suite(tmp_path / name, records)
-    main([str(tmp_path / "fp32"), str(tmp_path / "int8"), "--steps", "first", "second"])
+    assert (
+        main(
+            [
+                str(tmp_path / "fp32"),
+                str(tmp_path / "int8"),
+                "--steps",
+                "first",
+                "second",
+            ]
+        )
+        == 0
+    )
 
 
 @pytest.mark.parametrize("broken", ["items.jsonl", "records.jsonl", "suite.json"])
 def test_main_reports_unreadable_suite_files(tmp_path: Path, broken: str) -> None:
-    """一式の JSON が壊れている場合は、ファイルの場所を示して止まることを確かめる。"""
+    """一式の JSON が壊れている場合は、ファイルの場所を示して終了コード 1 で止まることを確かめる。"""
     records = _confident_mixed_records()
     for name in ("fp32", "int8"):
         _write_suite(tmp_path / name, records)
@@ -1420,7 +1464,7 @@ def test_main_reports_unreadable_suite_files(tmp_path: Path, broken: str) -> Non
         # 両側の入力を同じに壊す。先に読む FP32 側の場所が示される。
         target = tmp_path / "fp32" / "second" / broken
         target.write_text('{"id": "broken"\n', encoding="utf-8")
-    message = _run_main_and_get_message(tmp_path / "fp32", tmp_path / "int8")
+    message = _run_main_and_get_message(tmp_path / "fp32", tmp_path / "int8", code=1)
     assert "読めません" in message
     assert str(target) in message
 
@@ -1459,8 +1503,8 @@ def test_main_defaults_to_suite_steps_without_counterfactual(tmp_path: Path) -> 
     _write_suite(tmp_path / "int8", records)
     with pytest.raises(SystemExit) as error:
         main([str(tmp_path / "fp32"), str(tmp_path / "int8")])
-    assert error.value.code not in (0, None, 1)
-    message = str(error.value.code)
+    assert error.value.code == 2
+    message = str(error.value)
     first_line = message.splitlines()[0]
     assert first_line.startswith("記録の無い評価があります: ")
     listed = first_line.split(": ", 1)[1].rstrip("。").split(", ")
@@ -1480,7 +1524,6 @@ def test_main_requires_all_types_by_default(
             _write_records(
                 directory, name, [dict(r, id=f"{index}-{r['id']}") for r in records]
             )
-    with pytest.raises(SystemExit) as error:
-        main([str(tmp_path / "fp32"), str(tmp_path / "int8")])
-    assert error.value.code == 1
+    exit_code = main([str(tmp_path / "fp32"), str(tmp_path / "int8")])
+    assert exit_code == 1
     assert "noul の記録がありません" in capsys.readouterr().out

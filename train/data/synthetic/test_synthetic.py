@@ -14,7 +14,7 @@ from data.builders import UnifiedDatasetBuilder
 from data.converters.synthetic import SyntheticDatasetConverter
 from data.formatter import format_prompt, tokenize_sample
 from data.schema import QuestionType, UnifiedSample
-from data.synthetic.client import MockLLMClient, extract_json_object
+from data.synthetic.client import MockLLMClient
 from data.synthetic.config import (
     QualityFilterConfig,
     SyntheticPipelineConfig,
@@ -77,22 +77,8 @@ def test_prompt_templates() -> None:
     assert "is_ambiguous" in val_prompt
 
 
-def test_extract_json_object() -> None:
-    """Markdown コードブロックや前後のテキストから正しく JSON が抽出されることを検証する。"""
-    raw_md = '```json\n{"question_type": "choice", "target": "opt_a"}\n```'
-    parsed = extract_json_object(raw_md)
-    assert parsed["question_type"] == "choice"
-
-    surrounded = '回答はこちらです。\n{"question_type": "noul", "target": "true"}\nご活用ください。'
-    parsed2 = extract_json_object(surrounded)
-    assert parsed2["target"] == "true"
-
-    with pytest.raises(ValueError, match="JSON パースに失敗"):
-        extract_json_object("不正なテキストのみ")
-
-
 def test_deduplicator() -> None:
-    """意味的重複排除エンジンが高類似度テキストを検出し、非類似テキストを通過させることを検証する。"""
+    """文字 n-gram による重複排除エンジンが高類似度テキストを検出し、非類似テキストを通過させることを検証する。"""
     dedup = TextEmbeddingDeduplicator(threshold=0.90)
 
     text_base = "お客様からBluetooth接続が頻繁に切断されるとの問い合わせを受けました。端末の再起動を案内しましたが改善されず、ファームウェアのバージョン確認が必要です。"

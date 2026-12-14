@@ -10,9 +10,8 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from contract import DEFAULT_MASK_VALUE
 from pipeline.self_evolution.config import DistillationConfig
-
-DEFAULT_MASK_VALUE = -1e4
 
 
 def compute_odir_penalty(logits: Tensor, op_mask: Tensor | None = None) -> Tensor:
@@ -49,7 +48,7 @@ def compute_odir_penalty(logits: Tensor, op_mask: Tensor | None = None) -> Tenso
 class SoftKLDivergenceLoss(nn.Module):
     """温度スケーリング付き Kullback-Leibler ダイバージェンス蒸留損失層。
 
-    数理仕様:
+    Mathematical Specification:
     $$\\mathcal{L}_{\\text{KL}} = \\tau^2 \\sum_{k} q_k^\\tau \\left( \\ln q_k^\\tau - \\ln p_k^\\tau \\right)$$
 
     Attributes:
@@ -119,7 +118,7 @@ class RankedProbabilityScoreDistillationLoss(nn.Module):
     教師と生徒の累積分布関数 (CDF) 間の二乗距離を最小化し、
     順序尺度の幾何構造を完全に保持した確率分布蒸留を実現する。
 
-    数理仕様:
+    Mathematical Specification:
     $$P_m = \\sum_{k=1}^m p_k, \\quad Q_m = \\sum_{k=1}^m q_k$$
     $$\\mathcal{L}_{\\text{Score\\_RPS}} = \\frac{1}{K-1} \\sum_{m=1}^{K-1} (P_m - Q_m)^2 + \\lambda_{\\text{ODIR}} \\Omega_{\\text{ODIR}}(z)$$
 

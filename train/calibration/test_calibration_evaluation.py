@@ -1,7 +1,6 @@
 """キャリブレーション信頼性評価の単体・結合テストスイート。
 
-Adaptive ECE、RPS (Ranked Probability Score)、Noul 二値絶対確率較正、
-確信度 0.8 ウィンドウ精度評価、信頼性ダイアグラム描画・画像生成、
+Adaptive ECE、Wilson スコア信頼区間、確信度 0.8 ウィンドウ精度評価、信頼性ダイアグラム描画・画像生成、
 較正の Exit Criteria 自動合否判定、および総合レポート生成を包括的に検証する。
 """
 
@@ -21,10 +20,6 @@ from calibration.diagram import (
 from calibration.evaluator import (
     compute_accuracy_at_confidence,
     compute_adaptive_ece,
-    compute_binary_diagram_data,
-    compute_binary_ece,
-    compute_expected_score_mae,
-    compute_rps,
     compute_wilson_score_interval,
 )
 from calibration.optimizer import (
@@ -78,70 +73,12 @@ def test_compute_adaptive_ece_perfect_and_overconfident() -> None:
     assert adapt_ece_overconf == pytest.approx(0.49, abs=0.02)
 
 
-def test_compute_rps_and_score_mae() -> None:
-    """Score 型の RPS (Ranked Probability Score) および期待スコア MAE の算出精度を検証する。"""
-    # 3 段階評価 (0, 1, 2)
-    # 正解が 0 のとき、予測が [1.0, 0.0, 0.0] なら RPS = 0.0, MAE = 0.0
-    probs_perfect = torch.tensor(
-        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=torch.float32
-    )
-    labels_perfect = torch.tensor([0, 1], dtype=torch.long)
-    op_mask = torch.ones_like(probs_perfect, dtype=torch.bool)
-
-    rps_perfect = compute_rps(probs_perfect, labels_perfect, op_mask)
-    mae_perfect = compute_expected_score_mae(probs_perfect, labels_perfect, op_mask)
-    assert rps_perfect == pytest.approx(0.0, abs=1e-5)
-    assert mae_perfect == pytest.approx(0.0, abs=1e-5)
-
-    # 正解が 0 のとき、予測が [0.0, 0.0, 1.0] (2 段階の完全誤信)
-    probs_wrong = torch.tensor([[0.0, 0.0, 1.0]], dtype=torch.float32)
-    labels_wrong = torch.tensor([0], dtype=torch.long)
-    op_mask_wrong = torch.ones(1, 3, dtype=torch.bool)
-
-    # CDF: P = [0, 0, 1], Y = [1, 1, 1], diff = [1, 1], diff_sq = [1, 1], sum = 2.0 / (3 - 1) = 1.0
-    rps_wrong = compute_rps(probs_wrong, labels_wrong, op_mask_wrong)
-    mae_wrong = compute_expected_score_mae(probs_wrong, labels_wrong, op_mask_wrong)
-    assert rps_wrong == pytest.approx(1.0, abs=1e-4)
-    assert mae_wrong == pytest.approx(2.0, abs=1e-4)
-
-
-def test_wilson_score_interval_and_binary_diagram() -> None:
-    """Wilson スコア信頼区間および Noul 二値信頼性ダイアグラムの統計量を検証する。"""
-    # Wilson 区間の検証: n=100, k=80 (p=0.8)
+def test_wilson_score_interval() -> None:
+    """Wilson スコア信頼区間を検証する。"""
+    # n=100, k=80 (p=0.8)
     lower, upper = compute_wilson_score_interval(80, 100, confidence_level=0.95)
     assert 0.70 <= lower < 0.80
     assert 0.80 < upper <= 0.88
-
-    # Noul 二値ダイアグラムデータの検証
-    n = 20
-    probs = torch.zeros(n, 2)
-    labels = torch.zeros(n, dtype=torch.long)
-    op_mask = torch.ones(n, 2, dtype=torch.bool)
-
-    # P(True) = 0.85 に 10 件配置 (うち 8 件 True=1)
-    probs[:10, 1] = 0.85
-    probs[:10, 0] = 0.15
-    labels[:8] = 1
-
-    # P(True) = 0.15 に 10 件配置 (うち 1 件 True=1)
-    probs[10:, 1] = 0.15
-    probs[10:, 0] = 0.85
-    labels[10] = 1
-
-    diagram = compute_binary_diagram_data(probs, labels, op_mask, num_bins=10)
-    assert len(diagram) == 10
-
-    # 有効ビンの確認
-    valid_bins = [b for b in diagram if b["count"] > 0]
-    assert len(valid_bins) == 2
-
-    bin_high = next(b for b in valid_bins if b["bin_lower"] >= 0.8)
-    assert bin_high["count"] == 10
-    assert bin_high["confidence"] == pytest.approx(0.85, abs=1e-3)
-    assert bin_high["accuracy"] == pytest.approx(0.80, abs=1e-3)
-
-    bin_ece = compute_binary_ece(probs, labels, op_mask, num_bins=10)
-    assert bin_ece >= 0.0
 
 
 def test_compute_accuracy_at_confidence_window() -> None:
@@ -254,11 +191,7 @@ def test_diagram_plotting_headless() -> None:
                 "noul": {
                     "question_type": "noul",
                     "bucket": "noul",
-                    "post_calibration": {
-                        **post_summary,
-                        "binary_reliability_diagram": diagram_data,
-                        "binary_ece": 0.03,
-                    },
+                    "post_calibration": post_summary,
                 },
             },
         }
@@ -266,7 +199,6 @@ def test_diagram_plotting_headless() -> None:
         assert "overall_comparison" in exported
         assert "choice_3-5" in exported
         assert "noul" in exported
-        assert "noul_binary" in exported
         for p in exported.values():
             assert Path(p).exists()
             assert Path(p).stat().st_size > 500
@@ -360,3 +292,67 @@ def test_optimizer_save_run_artifacts_integration() -> None:
         assert (run_path / "calibration_report.json").exists()
         assert (run_path / "calibration_report.md").exists()
         assert (run_path / "plots").is_dir()
+
+
+@pytest.mark.parametrize(
+    ("question_type", "flag"),
+    [
+        ("choice", "choice_criteria_met"),
+        ("score", "score_criteria_met"),
+        ("noul", "noul_criteria_met"),
+    ],
+)
+def test_evaluate_exit_criteria_breaks_down_bucket_ece_by_type(
+    question_type: str, flag: str
+) -> None:
+    """型ごとのバケットの ECE が目標を超えると、その型だけが `primitive_breakdown` で不合格になる。"""
+    summary: dict[str, Any] = {
+        "pre_calibration": {"ece": 0.14, "brier_score": 0.30, "accuracy": 0.88},
+        "post_calibration": {
+            "ece": 0.05,
+            "brier_score": 0.24,
+            "accuracy": 0.88,
+            "accuracy_at_08": {"count": 50, "accuracy": 0.80},
+        },
+        "buckets": {
+            "over": {
+                "question_type": question_type,
+                "post_calibration": {"ece": 0.09},
+            },
+            "under": {
+                "question_type": question_type,
+                "post_calibration": {"ece": 0.08},
+            },
+        },
+    }
+
+    breakdown = evaluate_exit_criteria(summary)["primitive_breakdown"]
+
+    assert breakdown == {
+        "choice_criteria_met": flag != "choice_criteria_met",
+        "score_criteria_met": flag != "score_criteria_met",
+        "noul_criteria_met": flag != "noul_criteria_met",
+    }
+
+
+def test_evaluate_exit_criteria_breakdown_passes_bucket_ece_at_target() -> None:
+    """型ごとのバケットの ECE が目標ちょうどなら、どの型も合格のままである。"""
+    summary: dict[str, Any] = {
+        "pre_calibration": {"ece": 0.14, "brier_score": 0.30, "accuracy": 0.88},
+        "post_calibration": {"ece": 0.05, "brier_score": 0.24, "accuracy": 0.88},
+        "buckets": {
+            question_type: {
+                "question_type": question_type,
+                "post_calibration": {"ece": 0.08},
+            }
+            for question_type in ("choice", "score", "noul")
+        },
+    }
+
+    breakdown = evaluate_exit_criteria(summary)["primitive_breakdown"]
+
+    assert breakdown == {
+        "choice_criteria_met": True,
+        "score_criteria_met": True,
+        "noul_criteria_met": True,
+    }

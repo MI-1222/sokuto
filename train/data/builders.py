@@ -1,13 +1,12 @@
 """データセット一括構築・統合ビルダーモジュール。
 
-複数の公開コーパス (Banking77, CLINC150, MNLI, AG News) のコンバータを統合し、
-マルチタスク学習用の中間データセットを一括生成・結合するパイプラインを提供する。
+複数のコーパス (Banking77、CLINC150、MNLI、JGLUE、合成データなど) のコンバータを統合し、
+マルチタスク学習用のサンプルを、データセット名で選んで順に読み出す。
+合成ネガティブの混入は、呼び出し側が `negative_injector.inject` を呼んで行う。
 """
 
 import logging
 from collections.abc import Iterator
-
-from datasets import Dataset
 
 from data.converters.ag_news import AGNewsConverter
 from data.converters.banking77 import Banking77Converter
@@ -44,7 +43,7 @@ class UnifiedDatasetBuilder:
 
         Args:
             seed (int): 乱数シード。
-            negative_ratio (float): train スプリット結合時に混入する合成ネガティブ比率。
+            negative_ratio (float): `negative_injector` が train スプリットに混入する合成ネガティブ比率。
         """
         self.seed = seed
         self.negative_ratio = negative_ratio
@@ -88,7 +87,7 @@ class UnifiedDatasetBuilder:
 
         Args:
             name (str): コンバータ識別名。
-            converter (BaseDatasetConverter): コンバーラインスタンス。
+            converter (BaseDatasetConverter): コンバータのインスタンス。
         """
         self.converters[name] = converter
 
@@ -137,38 +136,3 @@ class UnifiedDatasetBuilder:
                     e,
                 )
                 raise
-
-    def build_combined_dataset(
-        self,
-        dataset_names: list[str] | None = None,
-        split: str = "train",
-        max_samples_per_dataset: int | None = None,
-        inject_negatives: bool = True,
-    ) -> Dataset:
-        """指定データセット群を走査・変換し、結合された単一の Hugging Face Dataset を構築する。
-
-        train スプリット時は inject_negatives が真であれば合成ネガティブサンプルが混入される。
-
-        Args:
-            dataset_names (list[str] | None): 対象データセット名リスト。
-            split (str): スプリット名。
-            max_samples_per_dataset (int | None): データセットごとの最大取得件数。
-            inject_negatives (bool): 合成ネガティブ混入器を適用するかどうか (デフォルト: True)。
-
-        Returns:
-            Dataset: 全サンプルの辞書列から構成された統合 Dataset。
-        """
-        raw_samples = list(
-            self.stream_samples(
-                dataset_names=dataset_names,
-                split=split,
-                max_samples_per_dataset=max_samples_per_dataset,
-            )
-        )
-
-        if inject_negatives:
-            final_samples = self.negative_injector.inject(raw_samples, split=split)
-        else:
-            final_samples = raw_samples
-
-        return Dataset.from_list([sample.to_dict() for sample in final_samples])

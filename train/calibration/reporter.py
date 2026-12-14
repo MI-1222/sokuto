@@ -74,7 +74,7 @@ def evaluate_exit_criteria(
     acc_diff = abs(post_acc - pre_acc)
     acc_invariant = bool(acc_diff <= 1e-4)
 
-    # プリミティブ別の詳細チェック
+    # プリミティブ別の詳細チェック。
     buckets = eval_summary.get("buckets", {})
     choice_pass = True
     score_pass = True
@@ -88,10 +88,8 @@ def evaluate_exit_criteria(
             choice_pass = False
         elif q_type == "score" and b_ece > ece_target:
             score_pass = False
-        elif q_type == "noul":
-            bin_ece = p_eval.get("binary_ece", b_ece)
-            if bin_ece > ece_target:
-                noul_pass = False
+        elif q_type == "noul" and b_ece > ece_target:
+            noul_pass = False
 
     all_criteria_met = bool(
         ece_pass

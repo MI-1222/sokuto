@@ -6,6 +6,9 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
+DEFAULT_OUTPUT_DIR: Path = Path(__file__).resolve().parent / "output"
+"""生成データの既定の出力先 (`data/synthetic/output/`)。実行したディレクトリによらず、このモジュールの隣を指す。"""
+
 
 @dataclass(frozen=True)
 class PrimitiveRatioConfig:
@@ -48,7 +51,7 @@ class QualityFilterConfig:
         min_state_chars (int): State テキストの最小文字数 (デフォルト: 200)。
         max_state_chars (int): State テキストの最大文字数 (デフォルト: 800)。
         max_criteria_chars (int): 各 Criteria 説明文の最大文字数 (デフォルト: 80)。
-        similarity_threshold (float): 意味的重複排除のコサイン類似度閾値 (デフォルト: 0.92)。
+        similarity_threshold (float): 文字 n-gram による重複排除のコサイン類似度閾値 (デフォルト: 0.92)。
         require_hard_negative (bool): ハードネガティブの混入を必須とするか (デフォルト: True)。
     """
 
@@ -81,9 +84,7 @@ class SyntheticPipelineConfig:
     validator_model: str = "gpt-4o"
     primitive_ratio: PrimitiveRatioConfig = field(default_factory=PrimitiveRatioConfig)
     quality_filter: QualityFilterConfig = field(default_factory=QualityFilterConfig)
-    output_dir: Path = field(
-        default_factory=lambda: Path("train/data/synthetic/output")
-    )
+    output_dir: Path = field(default_factory=lambda: DEFAULT_OUTPUT_DIR)
     total_target_samples: int = 1000
     max_concurrency: int = 5
     request_timeout_seconds: float = 60.0

@@ -8,9 +8,9 @@ import random
 from collections.abc import Iterator
 from typing import Any, Literal
 
-from datasets import Dataset, load_dataset
+from datasets import Dataset
 
-from data.converters.base import BaseDatasetConverter
+from data.converters.jglue import JGlueConverter
 from data.prompt_pool import sample_instruction
 from data.schema import QuestionType, UnifiedSample
 
@@ -23,12 +23,14 @@ MARC_JA_CHOICE_CRITERIA: dict[str, str] = {
 MARC_JA_LABEL_NAMES = ["positive", "negative", "neutral"]
 
 
-class JGlueMarcJaConverter(BaseDatasetConverter):
+class JGlueMarcJaConverter(JGlueConverter):
     """JGLUE MARC-ja データセットコンバータ。
 
     Attributes:
         mode (Literal['choice', 'noul']): 出力する決定プリミティブモード。
     """
+
+    subset = "MARC-ja"
 
     def __init__(
         self,
@@ -120,33 +122,3 @@ class JGlueMarcJaConverter(BaseDatasetConverter):
                     target=label_name,
                     metadata=base_metadata,
                 )
-
-    def convert_split(self, split: str) -> Iterator[UnifiedSample]:
-        """Hugging Face から JGLUE MARC-ja をロードして変換する。
-
-        JGLUE 公式の test スプリットには正解ラベルが付与されていないため、
-        test / val 指定時はラベルが存在する validation スプリットを代用する。
-
-        Args:
-            split (str): スプリット名 ('train', 'validation', 'test' 等)。
-
-        Yields:
-            Iterator[UnifiedSample]: 統一サンプル列。
-        """
-        is_fallback = split in ["validation", "val", "test"] and split != "validation"
-        hf_split = "validation" if split in ["validation", "val", "test"] else split
-        metadata_extra: dict[str, str] = {
-            "requested_split": split,
-            "actual_split": hf_split,
-        }
-        if is_fallback:
-            metadata_extra["fallback_reason"] = "test_split_unlabeled"
-
-        ds = load_dataset(
-            "shunk031/JGLUE",
-            data_dir="MARC-ja",
-            revision="refs/convert/parquet",
-            split=hf_split,
-        )
-        assert isinstance(ds, Dataset)
-        yield from self.convert_dataset(ds, split=split, metadata_extra=metadata_extra)

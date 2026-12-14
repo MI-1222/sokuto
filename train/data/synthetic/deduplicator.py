@@ -1,7 +1,8 @@
-"""意味的重複排除 (Semantic Deduplication) モジュール。
+"""文字 n-gram による重複排除モジュール。
 
-State テキストの埋め込みベクトルを算出し、既存データセットとのコサイン類似度が
-閾値 (デフォルト: 0.92) 以上の重複事例を高速に検出・棄却する。
+State テキストの文字 n-gram (既定は 3) の出現数のベクトルを作る。
+既存データセットとのコサイン類似度が閾値 (デフォルト: 0.92) 以上の重複事例を検出・棄却する。
+埋め込みモデルは使わない。
 """
 
 import math
@@ -9,10 +10,10 @@ from collections import Counter
 
 
 class TextEmbeddingDeduplicator:
-    """文字 n-gram 頻度ベースの高次元 TF-IDF 埋め込みを用いた重複排除エンジン。
+    """文字 n-gram の出現数のベクトルのコサイン類似度で重複を判定する重複排除エンジン。
 
-    外部埋め込みモデルのダウンロード待ちなしに決定論的かつ高速に動作し、
-    文脈の構文的・意味的重複度をコサイン類似度として測定する。
+    外部の埋め込みモデルを使わないため、決定論的かつ高速に動作する。
+    文字の並びの重なりを測るため、言い換えた文 (意味だけが同じ文) は重複と判定しない。
 
     Attributes:
         threshold (float): 重複と判定するコサイン類似度閾値 (デフォルト: 0.92)。
@@ -48,31 +49,6 @@ class TextEmbeddingDeduplicator:
         norm_sq = sum(v * v for v in counter.values())
         norm = math.sqrt(norm_sq) if norm_sq > 0 else 1.0
         return counter, norm
-
-    def compute_similarity(self, text_a: str, text_b: str) -> float:
-        """2つのテキスト間のコサイン類似度を計算する。
-
-        Args:
-            text_a (str): 比較元テキスト。
-            text_b (str): 比較先テキスト。
-
-        Returns:
-            float: 0.0〜1.0 のコサイン類似度。
-        """
-        counter_a, norm_a = self._extract_vector(text_a)
-        counter_b, norm_b = self._extract_vector(text_b)
-
-        dot_product = 0.0
-        if len(counter_a) < len(counter_b):
-            for k, val_a in counter_a.items():
-                if k in counter_b:
-                    dot_product += val_a * counter_b[k]
-        else:
-            for k, val_b in counter_b.items():
-                if k in counter_a:
-                    dot_product += val_b * counter_a[k]
-
-        return dot_product / (norm_a * norm_b)
 
     def is_duplicate(
         self,
@@ -113,7 +89,3 @@ class TextEmbeddingDeduplicator:
             self._index.append((sample_id, counter, norm))
 
         return False, max_sim, most_similar_id
-
-    def clear(self) -> None:
-        """インデックスを初期化する。"""
-        self._index.clear()

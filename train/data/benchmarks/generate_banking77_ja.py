@@ -5,13 +5,16 @@
 発話は手書きのテンプレートである。このスクリプトが確かめるのは、全インテントに発話があることと、大分類に対応することだけで、発話の品質は検証しない。
 """
 
+import argparse
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 # ワークスペースルートを sys.path に追加
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+from common.exit_codes import EXIT_SUCCESS
 from data.hierarchical import HierarchicalMapping
 
 # 全 77 インテントに対応する自然な日本語発話テンプレート (1 クラスあたり 2 発話 = 計 154 件)
@@ -334,8 +337,18 @@ BANKING77_JA_SAMPLES: dict[str, list[str]] = {
 }
 
 
-def main() -> None:
-    """ベンチマーク JSONL ファイルを生成する。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """ベンチマーク JSONL ファイルを生成する。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。引数は取らず、`--help` だけを受け付ける。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
+    argparse.ArgumentParser(
+        description="Banking77-ja のベンチマークの JSONL を、このディレクトリに生成する。"
+    ).parse_args(argv)
     out_dir = Path(__file__).resolve().parent
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / "banking77_ja_test.jsonl"
@@ -378,7 +391,8 @@ def main() -> None:
         f"   - 総サンプル数: {total_samples} 件 (全 {len(mapping.fine_criteria)} クラス網羅)"
     )
     print(f"   - 大分類数: {len(mapping.coarse_categories)} クラスタ")
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

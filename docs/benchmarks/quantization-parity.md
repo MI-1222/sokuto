@@ -212,7 +212,7 @@ Python 環境において、量子化ロジックのユニットテストおよ�
 cd train
 
 # 1. 量子化ユニットテスト(ノード分類、除外判定、動的軸、バンドル生成)の実行
-uv run pytest test_quantize.py -v
+uv run pytest export/test_head_nodes.py export/test_quantize.py -v
 
 # 2. 実モデルの量子化メタデータ(容量、MAE、Top-1 一致率)の確認
 cat ../models/quantized/quantize_metadata.json

@@ -6,12 +6,10 @@ ONNX モデル、トークナイザー、モデル設定、温度較正設定、
 """
 
 import datetime
-import hashlib
 import json
 import logging
 import platform
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -20,8 +18,10 @@ import onnxruntime
 import torch
 from transformers import PreTrainedModel, PreTrainedTokenizerFast
 
+from common.file_hash import file_sha256
+from common.git_state import read_git_state
 from contract import METADATA_KEY_CONTRACT_VERSION, CalibrationConfig
-from export.validator import ValidationResult
+from export.validation_result import ValidationResult
 
 logger = logging.getLogger(__name__)
 
@@ -31,25 +31,12 @@ def get_git_info() -> tuple[str, bool]:
 
     Returns:
         tuple[str, bool]: (コミットハッシュ, 変更有無フラグ)。
+            どちらかを取得できなければ、`unknown` と False。
     """
-    try:
-        commit = (
-            subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL
-            )
-            .decode("utf-8")
-            .strip()
-        )
-        status = (
-            subprocess.check_output(
-                ["git", "status", "--porcelain"], stderr=subprocess.DEVNULL
-            )
-            .decode("utf-8")
-            .strip()
-        )
-        return commit, len(status) > 0
-    except (subprocess.SubprocessError, OSError):
+    commit, dirty = read_git_state()
+    if commit is None or dirty is None:
         return "unknown", False
+    return commit, dirty
 
 
 def write_bundle_calibration(
@@ -84,8 +71,7 @@ def write_bundle_calibration(
                 f"calibration.json は JSON のオブジェクトである必要があります: {source_path}。"
             )
 
-    with open(model_path, "rb") as f:
-        model_sha256 = hashlib.file_digest(f, "sha256").hexdigest()
+    model_sha256 = file_sha256(Path(model_path))
     model = onnx.load(model_path, load_external_data=False)
     contract_version = next(
         (
@@ -117,7 +103,7 @@ def create_artifact_bundle(
 ) -> Path:
     """Rust ランタイム用成果物バンドルを生成する。
 
-    内部処理手順:
+    処理の内容は次のとおりである。
     1. 出力先ディレクトリを作成する。
     2. `model.onnx` を指定ディレクトリに配置する。
     3. トークナイザー設定 (`tokenizer.json`, `tokenizer_config.json` 等) を出力する。

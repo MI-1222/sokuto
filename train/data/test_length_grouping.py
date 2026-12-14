@@ -15,6 +15,7 @@ import torch
 from accelerate.data_loader import BatchSamplerShard
 from torch.utils.data import DataLoader, Dataset
 
+from data import length_grouping as length_grouping_module
 from data.formatter import tokenize_sample
 from data.length_grouping import (
     DEFAULT_LENGTH_GROUP_CHUNK_MULTIPLIER,
@@ -815,3 +816,24 @@ def test_compute_token_lengths_rejects_unfittable_sample(
     sample = _choice_sample(0, "短い。", ["配送の遅延" * 30, "カードの解約" * 30])
     with pytest.raises(ValueError, match="max_length"):
         compute_token_lengths([sample], tokenizer, op_token_id, max_length=16)
+
+
+def test_batch_order_seed_is_offset_from_sampler_seed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """バッチの順序の乱数は、型のサンプラーと分けるため、シードを 7,919 だけずらして作る。"""
+    calls: list[tuple[object, ...]] = []
+    real_epoch_seed = length_grouping_module.epoch_seed
+
+    def spy(*args: int) -> int:
+        calls.append(args)
+        return real_epoch_seed(*args)
+
+    sampler, lengths, _ = _type_sampler_and_lengths(seed=5)
+    batch_sampler = LengthGroupedBatchSampler(sampler, lengths, batch_size=8, seed=11)
+    batch_sampler.set_epoch(3)
+    monkeypatch.setattr(length_grouping_module, "epoch_seed", spy)
+
+    list(batch_sampler)
+
+    assert (11, 3, 7_919) in calls

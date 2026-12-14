@@ -36,6 +36,7 @@ import numpy as np
 import onnxruntime as ort
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
+from common.exit_codes import EXIT_SUCCESS, exit_usage_error
 from contract import (
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
@@ -958,8 +959,15 @@ def generate_all_fixtures(
     }
 
 
-def main() -> None:
-    """メイン実行関数。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """メイン実行関数。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
     parser = argparse.ArgumentParser(
         description="E2E パリティのフィクスチャを生成する。"
     )
@@ -975,7 +983,12 @@ def main() -> None:
         default=DEFAULT_OUTPUT_PATH,
         help="フィクスチャの出力先。",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+
+    for file_name in ("model.onnx", "tokenizer.json"):
+        required = args.model_dir / file_name
+        if not required.is_file():
+            exit_usage_error(f"モデルファイルが見つかりません: {required}。")
 
     print("[INFO] ゴールデンフィクスチャの生成を開始します...")
     fixtures = generate_all_fixtures(args.model_dir.resolve())
@@ -987,7 +1000,8 @@ def main() -> None:
     print(
         f"[SUCCESS] {len(fixtures['cases'])} 件のフィクスチャを保存しました: {args.output}"
     )
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

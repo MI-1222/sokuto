@@ -23,10 +23,12 @@ import copy
 import itertools
 import json
 import shutil
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
 from export.behavior_gate import FP32_BUNDLE_DIR_NAME, INT8_BUNDLE_DIR_NAME
 from export.generate_parity_fixtures import generate_all_fixtures
 from export.type_switch_task import (
@@ -335,8 +337,12 @@ def _write_json(path: Path, value: Any) -> None:
     )
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """フィクスチャを作る。作れない場合は終了コード 1 で終わる。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """フィクスチャを作る。入力が足りない場合は終了コード 2、作ったモデルが検査に不合格の場合は 1 で終わる。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
     parser = argparse.ArgumentParser(
         description="behavior_gate の出力から、Rust の契約 v2 の結合テストに使うフィクスチャを作る。"
     )
@@ -355,11 +361,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
     try:
         paths = create_contract_fixtures(args.gate_dir, args.output_dir)
-    except (FileNotFoundError, FileExistsError, ValueError) as error:
-        raise SystemExit(f"フィクスチャの作成に失敗しました: {error}") from error
+    except (FileNotFoundError, FileExistsError) as error:
+        exit_usage_error(f"フィクスチャの作成に失敗しました: {error}")
+    except ValueError as error:
+        # 作ったモデルの検査の不合格は、引数の誤りではなく失敗として扱う。
+        print(f"エラー: フィクスチャの作成に失敗しました: {error}", file=sys.stderr)
+        return EXIT_FAILURE
     for path in paths:
         print(f"フィクスチャを保存しました: {path}")
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

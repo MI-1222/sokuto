@@ -10,6 +10,7 @@ from itertools import pairwise
 
 import pytest
 
+from data import type_sampler as type_sampler_module
 from data.type_sampler import (
     DEFAULT_TYPE_SAMPLING_ALPHA,
     TypeTemperatureSampler,
@@ -363,3 +364,23 @@ def test_sampler_rejects_invalid_alpha(alpha: float) -> None:
     """不正な α は、構築の時点で `ValueError` にすることを確かめる。"""
     with pytest.raises(ValueError, match="alpha"):
         TypeTemperatureSampler(["choice"], alpha=alpha)
+
+
+def test_sampler_seeds_generator_with_epoch_seed_without_offset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """抽出の乱数は、サンプラーのシードとエポックから、ずらす量 0 で作る。"""
+    calls: list[tuple[tuple[int, ...], dict[str, int]]] = []
+    real_epoch_seed = type_sampler_module.epoch_seed
+
+    def spy(*args: int, **kwargs: int) -> int:
+        calls.append((args, kwargs))
+        return real_epoch_seed(*args, **kwargs)
+
+    monkeypatch.setattr(type_sampler_module, "epoch_seed", spy)
+    sampler = TypeTemperatureSampler(["choice", "noul"], alpha=1.0, seed=7)
+    sampler.set_epoch(4)
+
+    list(sampler)
+
+    assert calls == [((7, 4), {})]

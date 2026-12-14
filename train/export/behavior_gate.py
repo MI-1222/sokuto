@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import math
+import sys
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,6 +50,8 @@ import onnxruntime as ort
 import torch
 from transformers import PreTrainedTokenizerFast
 
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
+from common.verdict import format_verdict
 from contract import (
     TENSOR_ATTENTION_MASK,
     TENSOR_INPUT_IDS,
@@ -60,15 +63,19 @@ from contract import (
 from data.dataset import jev_collate_fn
 from data.formatter import tokenize_sample
 from data.schema import QuestionType, UnifiedSample
-from eval.bench_adversarial import QueryFn, http_query_fn
-from eval.collect_model_outputs import EvalItem, collect_outputs
-from eval.diagnostic_suite import ReferenceTimeSettings, managed_server
+from eval.harness.collect_model_outputs import EvalItem, collect_outputs
+from eval.harness.query import QueryFn, http_query_fn
+from eval.harness.server import ReferenceTimeSettings, managed_server
 from export.bundle import create_artifact_bundle
 from export.exporter import export_onnx_model
 from export.graph_audit import audit_exported_graph, audit_quantized_graph
 from export.parity_gate import DEFAULT_MIXED_BATCHES, build_mixed_type_batch
 from export.quantize import QuantizedModel, quantize_onnx_model
-from export.sequence_padding import PADDING_TOKEN_ID, SEQUENCE_LENGTH_MULTIPLE
+from export.sequence_padding import (
+    PADDING_TOKEN_ID,
+    SEQUENCE_LENGTH_MULTIPLE,
+    padded_sequence_length,
+)
 from export.type_switch_task import (
     OverfitSettings,
     build_tiny_decision_model,
@@ -244,7 +251,7 @@ def _pad_batch(
 def _single_row(batch: Mapping[str, np.ndarray], row: int) -> dict[str, np.ndarray]:
     """1 行を取り出し、その行の長さ (4 の倍数に切り上げ) と候補数まで詰めたバッチを返す。"""
     length = int(np.flatnonzero(batch[TENSOR_ATTENTION_MASK][row])[-1]) + 1
-    seq_len = length + -length % SEQUENCE_LENGTH_MULTIPLE
+    seq_len = padded_sequence_length(length)
     num_options = int(np.flatnonzero(batch[TENSOR_OP_INDICES][row] != -1)[-1]) + 1
     selected = slice(row, row + 1)
     return {
@@ -578,7 +585,8 @@ def collect_type_switch_logits(
                 dtype=np.int64,
             ),
         }
-        aligned = _pad_batch(batch, extra_seq=-first.numel() % SEQUENCE_LENGTH_MULTIPLE)
+        length = first.numel()
+        aligned = _pad_batch(batch, extra_seq=padded_sequence_length(length) - length)
         logits = _evaluate_logits(run, aligned)
         results += [
             logits[row, : item["op_indices"].numel()].copy()
@@ -735,11 +743,6 @@ def judge_type_switch(
     )
 
 
-def _verdict(passed: bool) -> str:
-    """合否の表示を返す。"""
-    return "合格" if passed else "不合格"
-
-
 def audit_graphs(
     model: JevDecisionModel, fp32_path: Path | str, quantized: QuantizedModel
 ) -> tuple[bool, list[str]]:
@@ -775,7 +778,7 @@ def audit_graphs(
     }
     lines: list[str] = []
     for name, violations in audits.items():
-        lines.append(f"audit/{name}: {_verdict(not violations)}")
+        lines.append(f"audit/{name}: {format_verdict(not violations)}")
         lines += [f"  - {violation}" for violation in violations]
     return not any(audits.values()), lines
 
@@ -794,7 +797,7 @@ def _run_gate(
     model = build_tiny_decision_model(vocab_size=len(tokenizer), seed=seed)
     overfit = overfit_type_switch(model, tokenizer, samples, OverfitSettings(seed=seed))
     summary = (
-        f"overfit: {_verdict(overfit.converged)} (ステップ {overfit.steps}、"
+        f"overfit: {format_verdict(overfit.converged)} (ステップ {overfit.steps}、"
         f"正解率 {overfit.accuracy:.4f}、正解の確率の最小 {overfit.min_correct_probability:.4f})"
     )
     lines = [summary]
@@ -813,7 +816,7 @@ def _run_gate(
     # INT8 化が 0 件のモデルは FP32 と同じ計算になり、量子化後の振る舞いを確かめたことにならない。
     passed = bool(quantized.quantized_nodes)
     lines.append(
-        f"quantize: {_verdict(passed)} (INT8 化したノード {len(quantized.quantized_nodes)})"
+        f"quantize: {format_verdict(passed)} (INT8 化したノード {len(quantized.quantized_nodes)})"
     )
     audit_passed, audit_lines = audit_graphs(model, fp32, quantized)
     passed = passed and audit_passed
@@ -842,7 +845,7 @@ def _run_gate(
             passed = passed and (report.passed or report_only)
             note = " (合否に使わない)" if report_only else ""
             lines.append(
-                f"{check_name}/{engine}: {_verdict(report.passed)} "
+                f"{check_name}/{engine}: {format_verdict(report.passed)} "
                 f"(比較 {report.num_comparisons} 行、最大差 {report.max_abs_error:.3e}){note}"
             )
             lines += [f"  - {failure}" for failure in report.failures]
@@ -890,7 +893,7 @@ def _run_gate(
             f"基準との最大差 {engine_report.max_abs_error:.3e}{note}、"
             f"型で判定が変わる State {engine_report.type_dependent_states}"
         )
-    lines.append(f"type_switch: {_verdict(type_switch.passed)}")
+    lines.append(f"type_switch: {format_verdict(type_switch.passed)}")
     lines += [f"  - {failure}" for failure in type_switch.failures]
     if server_bin is None:
         lines.append("注意: Rust のサーバーは未確認 (--skip-server)。")
@@ -928,30 +931,35 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """人工タスクを過学習させて書き出し、監査と 3 つの確認を実行する。不合格なら終了コード 1 で終わる。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """人工タスクを過学習させて書き出し、監査と 3 つの確認を実行する。不合格なら終了コード 1 で終わる。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
     args = _parse_args(argv)
     output_dir: Path = args.output_dir
     if output_dir.exists() and (not output_dir.is_dir() or any(output_dir.iterdir())):
-        raise SystemExit(f"出力先が空ではありません: {output_dir}。")
+        exit_usage_error(f"出力先が空ではありません: {output_dir}。")
     # `./sokuto` の指定は文字列にすると `sokuto` になり、`PATH` から探されるため、絶対パスにする。
     server_bin: Path | None = (
         None if args.server_bin is None else args.server_bin.resolve()
     )
     if server_bin is not None and not server_bin.is_file():
-        raise SystemExit(f"サーバーの実行ファイルがありません: {server_bin}。")
+        exit_usage_error(f"サーバーの実行ファイルがありません: {server_bin}。")
     output_dir.mkdir(parents=True, exist_ok=True)
 
     passed, lines = _run_gate(
         output_dir, server_bin, args.port, args.seed, args.report_only_int8_padding
     )
-    lines.append(f"総合判定: {_verdict(passed)}")
+    lines.append(f"総合判定: {format_verdict(passed)}")
     report = "\n".join(lines) + "\n"
     (output_dir / "report.txt").write_text(report, encoding="utf-8")
     print(report, end="")
     if not passed:
-        raise SystemExit(1)
+        return EXIT_FAILURE
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

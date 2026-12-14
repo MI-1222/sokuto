@@ -67,7 +67,7 @@ classDiagram
 
 > [!NOTE]
 > 配布中の Tier 1 / Tier 2 は、JGLUE の 4 種 (`jglue_marc_ja`、`jglue_jnli`、`jglue_jsts`、`jglue_jcommonsenseqa`) だけで学習しています。
-> `train/training/config.py` の `dataset_names` の既定も、この 4 種です。
+> `train/training/sft/config.py` の `dataset_names` の既定も、この 4 種です。
 > `banking77`、`clinc150`、`sst5`、`mnli_*`、`ag_news` は英語のコーパスで、配布モデルの学習には使っていません。
 > `synthetic_*` を指定しても、`synthetic_all.jsonl` が無い場合は、警告を出して 0 件として扱います。
 
@@ -102,7 +102,7 @@ flowchart LR
 1. **一意性(Unambiguity)**: 正解候補がただ 1 つに定まり、他の候補が明確に棄却可能か。
 2. **根拠十分性(Sufficient Grounding)**: `state` のテキスト情報のみから結論が論理的に導出できるか。
 3. **契約整合性(Contract Validity)**: `UnifiedSample` の検証を通るか。Choice は正解が候補に含まれること、Noul は正解が `true` / `false` であること、Score は段階数が 2〜10 で、段階のキーが 0 から始まる昇順連番であることを確かめます。Choice の候補数(契約では 1〜255)は、この検証では検査しません。
-4. **意味的重複排除(Semantic Deduplication)**: 既存サンプルと高類似度(Jaccard / 埋め込みコサイン距離)のサンプルを自動破棄。
+4. **文字 n-gram による重複排除**: 既存サンプルと、`state` の文字 3-gram の出現数のコサイン類似度が閾値(既定は 0.92)以上のサンプルを自動破棄。文字の重なりだけで判定するため、表現を大きく変えた文は、意味が同じでも重複と判定しません。
 
 ### 3.3 合成データの生成コマンド
 
@@ -221,6 +221,8 @@ class CustomCorpConverter(BaseDatasetConverter):
 
 `train/data/builders.py` の `__init__` メソッドに自作コンバータを登録するか、
 `register_converter` メソッドを使用します。
+`run_sft`などのコマンドは内部で新しいビルダーを作るため、コマンドの`--dataset-names`で選ぶには方法 A が必要です。
+方法 B は、ノートブックなどでビルダーを自分で作って使う場合だけに効きます。
 
 ```python
 from data.converters.custom_corp import CustomCorpConverter
@@ -228,7 +230,7 @@ from data.converters.custom_corp import CustomCorpConverter
 # 方法 A: train/data/builders.py の UnifiedDatasetBuilder.__init__ に追加
 self.converters["corp_triage"] = CustomCorpConverter(seed=seed)
 
-# 方法 B: ビルダーインスタンスに対して動的に登録
+# 方法 B: 自分で作ったビルダーインスタンスに対して動的に登録
 builder.register_converter("corp_triage", CustomCorpConverter(seed=42))
 ```
 

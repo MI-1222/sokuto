@@ -1,6 +1,6 @@
 //! # 不確実性・確信度数理のパリティテスト (`uncertainty_parity.rs`)
 //!
-//! Rust 実装 (`math.rs`) と Python 実装 (`contract.py` / `evaluator.py`) の
+//! Rust 実装 (`math.rs`) と Python 実装 (`train/contract.py`) の
 //! 数値計算パリティ（絶対誤差 Atol <= 1e-6）および特異点・境界値の整合性を検証する。
 
 use sokuto_core::math::{composite_confidence, normalized_entropy, top_margin};

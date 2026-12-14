@@ -55,7 +55,7 @@ class LongContextOODInjector:
     全体のサンプル数に対し、OOD(該当なし)サンプルの比率が
     目標範囲(12.5%〜15.0%)に収まるよう決定論的計算と注入を行う。
 
-    数理仕様:
+    Mathematical Specification:
         $$N_{\\text{ood}} = \\mathrm{round}\\left(N_{\\text{in-domain}} \\times \\frac{r_{\\text{target}}}{1.0 - r_{\\text{target}}}\\right)$$
         $$r_{\\text{actual}} = \\frac{N_{\\text{ood}}}{N_{\\text{in-domain}} + N_{\\text{ood}}} \\approx 12.5\\% \\sim 15.0\\%$$
     """

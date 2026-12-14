@@ -26,7 +26,7 @@ AI システムが自律的に業務判断を下す現場において、
 
 モデルの事前学習済みバックボーン
 (Tier 1: `sbintuitions/modernbert-ja-130m`、Tier 2: `sbintuitions/modernbert-ja-310m`)
-に対する指示学習(SFT)では、次の JGLUE の 4 種だけを使っています ([`train/data/builders.py`](../../train/data/builders.py), [`train/training/config.py`](../../train/training/config.py))。
+に対する指示学習(SFT)では、次の JGLUE の 4 種だけを使っています ([`train/data/builders.py`](../../train/data/builders.py), [`train/training/sft/config.py`](../../train/training/sft/config.py))。
 Tier 2 の配布モデルの元と推定される学習ランでは、訓練サンプルが 21,764 件、検証サンプルが 10,010 件でした
 (検証は JNLI 2,434 + JSTS 1,457 + JCommonsenseQA 1,119 + MARC-ja 5,000)。
 
@@ -69,7 +69,7 @@ JGLUE の 4 種以外 (MASSIVE、Banking77-ja、JSQuAD など) は学習に使�
 2. **動的ランダムシャッフル (`train/data/formatter.py`)**:
    - 提示順序バイアスを減らすため、Choice 型の Criteria 候補順序を訓練バッチ生成ごとにランダムシャッフルし、正解インデックスを追跡更新します(※順序自体が意味を持つ Score 型および真偽二値の Noul 型はシャッフルを無効化)。
 3. **データバランシング**:
-   - 各データセットの最大取得件数を `max_samples_per_dataset = 5000` に揃えてマルチタスク結合を行います([`train/training/config.py`](../../train/training/config.py))。
+   - 各データセットの最大取得件数を `max_samples_per_dataset = 5000` に揃えてマルチタスク結合を行います([`train/training/sft/config.py`](../../train/training/sft/config.py))。
 
 ---
 
@@ -77,7 +77,7 @@ JGLUE の 4 種以外 (MASSIVE、Banking77-ja、JSQuAD など) は学習に使�
 
 #### 診断用評価 (サーバー経由)
 
-- Banking77-ja の発話から、正解 1 件と不正解の候補を混ぜた Choice の質問を作り、説明文の有無と識別子の種類を変えた 5 つの条件で測ります ([`train/eval/choice_diagnostic.py`](../../train/eval/choice_diagnostic.py))
+- Banking77-ja の発話から、正解 1 件と不正解の候補を混ぜた Choice の質問を作り、説明文の有無と識別子の種類を変えた 5 つの条件で測ります ([`train/eval/choice/choice_diagnostic.py`](../../train/eval/choice/choice_diagnostic.py))
   - `full`: 識別子は意図名で、説明文がすべて有る。基準
   - `none`: 識別子は意図名で、説明文がすべて無い
   - `half`: 候補の半数の説明文が無い
@@ -90,7 +90,7 @@ JGLUE の 4 種以外 (MASSIVE、Banking77-ja、JSQuAD など) は学習に使�
 #### 直接推論と学習時の検証
 
 - JGLUE の公式 `validation` スプリットを使います。公式の `test` スプリットには正解ラベルが付いていません
-- 検証では合成ネガティブを混入せず (`inject_negatives = False`)、元のタスクの Top-1 正解率と平均絶対誤差 (MAE) を出します
+- 検証では合成ネガティブを混入せず、元のタスクの Top-1 正解率と平均絶対誤差 (MAE) を出します
 - 学習時の検証は、**専用のヘッドで計算した値**です。配布モデルは、Tier 2 では Choice のヘッドで Score と Noul も計算するため (Tier 1 は全型で共通のヘッド)、学習時の値とは一致しません
 
 ---
@@ -181,7 +181,7 @@ $$\text{ECE} = \sum_{m=1}^{M} \frac{|B_m|}{N} \left| \text{acc}(B_m) - \text{con
 
 このリポジトリには、ECE の定義が複数あります。互いに比べられません。
 
-- 診断用評価 (このページの値): 等頻度ビンの Adaptive ECE ([`train/eval/metrics.py`](../../train/eval/metrics.py))
+- 診断用評価 (このページの値): 等頻度ビンの Adaptive ECE ([`train/eval/harness/metrics.py`](../../train/eval/harness/metrics.py))
 - 較正の最適化 (`train/calibration/optimizer.py`): バケットごとの ECE の、件数による加重平均
 - 学習ループと RLCD: それぞれ別の集計
 
@@ -239,7 +239,7 @@ Python 開発環境 (`train/`) において、
 # 仮想環境のアクティベート
 cd train
 
-# 1. 確率較正メトリクス (ECE, Brier, RPS, ウィルソン信頼区間) の検証
+# 1. 確率較正メトリクス (ECE, Brier, ウィルソン信頼区間) の検証
 uv run pytest calibration/test_calibration_evaluation.py -v
 
 # 2. 正則化温度スケーリングと過信暴走抑止の検証
@@ -249,8 +249,8 @@ uv run pytest calibration/test_calibration.py -v -k "ece or metrics or regulariz
 uv run pytest models/test_decision_head.py -v -k "permutation_equivariance"
 
 # 4. 厳密適格スコアリング規則 (RLCD) 損失関数の数学的整合性検証
-uv run pytest training/test_scoring.py -v
+uv run pytest training/rlcd/test_scoring.py -v
 ```
 
 配布モデルの診断用評価は、`sokuto serve` を起動して `train/eval/` のモジュールを実行します
-(例: `uv run python -m eval.choice_diagnostic --base-url http://127.0.0.1:18080 --output-dir <出力先>`)。
+(例: `uv run python -m eval.choice.choice_diagnostic --base-url http://127.0.0.1:18080 --output-dir <出力先>`)。

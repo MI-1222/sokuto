@@ -1,37 +1,5 @@
-"""ONNX エクスポート & 検証パッケージ。
+"""ONNX の書き出しと検証。
 
-Rust 本番推論ランタイム向けの ONNX グラフエクスポート、
-数値パリティ検証、および成果物バンドル生成機能を提供する。
+Rust のランタイムが読む ONNX と付属ファイルの書き出し、INT8 量子化、
+PyTorch と ONNX の数値の一致の検証、グラフの監査、配布バンドルの作成を行う。
 """
-
-from export.bundle import create_artifact_bundle
-from export.export_dual import (
-    DEFAULT_DUAL_OPSET_VERSION,
-    export_dual_models,
-)
-from export.exporter import (
-    DEFAULT_OPSET_VERSION,
-    export_onnx_model,
-)
-from export.validator import (
-    DEFAULT_ATOL,
-    DEFAULT_MSE_TOL,
-    DEFAULT_RTOL,
-    TestCaseResult,
-    ValidationResult,
-    validate_onnx_parity,
-)
-
-__all__ = [
-    "DEFAULT_ATOL",
-    "DEFAULT_DUAL_OPSET_VERSION",
-    "DEFAULT_MSE_TOL",
-    "DEFAULT_OPSET_VERSION",
-    "DEFAULT_RTOL",
-    "TestCaseResult",
-    "ValidationResult",
-    "create_artifact_bundle",
-    "export_dual_models",
-    "export_onnx_model",
-    "validate_onnx_parity",
-]

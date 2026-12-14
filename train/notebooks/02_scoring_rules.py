@@ -96,9 +96,9 @@ def _():
     from data.builders import UnifiedDatasetBuilder
     from models.backbone import prepare_backbone_and_tokenizer
     from models.decision_head import JevDecisionModel
-    from training.scoring import ProperScoringEvaluator
-    from training.scoring_config import ScoringConfig
-    from training.trainer import SFTDataset, sft_collate_fn
+    from training.rlcd.scoring import ProperScoringEvaluator
+    from training.rlcd.scoring_config import ScoringConfig
+    from training.sft.sft_data import SFTDataset, sft_collate_fn
 
     # 既存 SFT チェックポイントの探索
     sft_runs_dir = train_root / "runs" / "sft"

@@ -6,7 +6,7 @@
       生ロジット、確率、Noul の確率、Score の期待値を比べる。差が上限以下であることを求める。
       上限は、生ロジットが FP32 で 1e-4、動的 INT8 で 1e-3、確率などの値が 1e-5 である。
       動的 INT8 かどうかは、`model.onnx` のグラフが量子化の演算を含むかで決める。
-    - 同じサーバーで `eval.batch_drift` を実行し、バッチの組み方で値がずれないことを確かめる。
+    - 同じサーバーで `eval.robustness.batch_drift` を実行し、バッチの組み方で値がずれないことを確かめる。
       その基準には、バッチの組み方による `route` と OOD 判定の反転も含む。
 
 期待値の生成とサーバーの推論は、同じ機械で実行する。INT8 の計算は CPU の命令セットでカーネルが変わるため、
@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,11 +47,13 @@ import httpx
 import onnx
 from google.protobuf.message import DecodeError
 
-from eval.batch_drift import BatchDriftReport, format_reports, run_drift_test
-from eval.batch_drift_cases import build_drift_items
-from eval.bench_adversarial import QueryFn, http_query_fn
-from eval.collect_model_outputs import DEFAULT_TIMEOUT_SEC
-from eval.diagnostic_suite import ReferenceTimeSettings, managed_server
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
+from common.verdict import format_verdict
+from eval.harness.collect_model_outputs import DEFAULT_TIMEOUT_SEC
+from eval.harness.query import QueryFn, http_query_fn
+from eval.harness.server import ReferenceTimeSettings, managed_server
+from eval.robustness.batch_drift import BatchDriftReport, format_reports, run_drift_test
+from eval.robustness.batch_drift_cases import build_drift_items
 from export.generate_parity_fixtures import generate_all_fixtures
 from export.graph_audit import QUANTIZATION_OP_TYPES
 
@@ -410,11 +413,6 @@ def verify_server(
     return ModelGateReport(model_dir, comparison, tuple(drift)), responses
 
 
-def _verdict(passed: bool) -> str:
-    """合否の表示を返す。"""
-    return "合格" if passed else "不合格"
-
-
 def format_report(reports: Sequence[ModelGateReport]) -> str:
     """モデルごとの照合結果を、表示と保存に使う文章に整形する。
 
@@ -431,7 +429,7 @@ def format_report(reports: Sequence[ModelGateReport]) -> str:
         comparison = report.comparison
         if comparison is not None:
             lines.append(
-                f"フィクスチャの照合: {_verdict(comparison.passed)} "
+                f"フィクスチャの照合: {format_verdict(comparison.passed)} "
                 f"(ケース {comparison.num_cases}、回答 {comparison.num_answers}、"
                 f"ロジットの最大差 {comparison.max_logit_diff:.3e} "
                 f"(上限 {comparison.max_logit_error:.1e})、"
@@ -442,10 +440,10 @@ def format_report(reports: Sequence[ModelGateReport]) -> str:
         if report.drift:
             lines.append("バッチ間のずれ:")
             lines.append(format_reports(report.drift))
-        lines.append(f"判定: {_verdict(report.passed)}")
+        lines.append(f"判定: {format_verdict(report.passed)}")
         lines.append("")
     passed = bool(reports) and all(report.passed for report in reports)
-    lines.append(f"総合判定: {_verdict(passed)}")
+    lines.append(f"総合判定: {format_verdict(passed)}")
     return "\n".join(lines)
 
 
@@ -541,8 +539,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """モデルごとに期待値の生成、サーバーとの照合、ずれの測定を実行する。不合格があれば終了コード 1 で終わる。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    """モデルごとに期待値の生成、サーバーとの照合、ずれの測定を実行する。不合格があれば終了コード 1 で終わる。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
     args = _parse_args(argv)
     for limit in (
         args.max_logit_error,
@@ -550,16 +552,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         args.max_value_error,
     ):
         if not _is_valid_limit(limit):
-            raise SystemExit(
+            exit_usage_error(
                 f"上限は 0 以上の有限値を指定する必要があります: {limit}。"
             )
     output_dir: Path = args.output_dir
     if output_dir.exists() and (not output_dir.is_dir() or any(output_dir.iterdir())):
-        raise SystemExit(f"出力先が空ではありません: {output_dir}。")
+        exit_usage_error(f"出力先が空ではありません: {output_dir}。")
     # `./sokuto` の指定は文字列にすると `sokuto` になり、`PATH` から探されるため、絶対パスにする。
     server_bin: Path = args.server_bin.resolve()
     if not server_bin.is_file():
-        raise SystemExit(f"サーバーの実行ファイルがありません: {server_bin}。")
+        exit_usage_error(f"サーバーの実行ファイルがありません: {server_bin}。")
     output_dir.mkdir(parents=True, exist_ok=True)
 
     model_dirs = [path.resolve() for path in args.model_dirs]
@@ -585,8 +587,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     print(format_report(reports))
     if not all(report.passed for report in reports):
-        raise SystemExit(1)
+        return EXIT_FAILURE
+    return EXIT_SUCCESS
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

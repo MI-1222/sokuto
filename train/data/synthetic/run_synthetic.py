@@ -8,15 +8,20 @@ import argparse
 import asyncio
 import logging
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
 from data.synthetic.client import BaseLLMClient, HttpLLMClient, MockLLMClient
-from data.synthetic.config import SyntheticPipelineConfig
+from data.synthetic.config import DEFAULT_OUTPUT_DIR, SyntheticPipelineConfig
 from data.synthetic.pipeline import SyntheticPipeline
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """コマンドライン引数を解析する。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
 
     Returns:
         argparse.Namespace: パースされた引数。
@@ -33,8 +38,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output-dir",
         type=str,
-        default="train/data/synthetic/output",
-        help="JSONL 出力先ディレクトリ (デフォルト: train/data/synthetic/output)。",
+        default=str(DEFAULT_OUTPUT_DIR),
+        help="JSONL 出力先ディレクトリ (デフォルト: `train/data/synthetic/output`)。",
     )
     parser.add_argument(
         "--mock",
@@ -65,19 +70,23 @@ def parse_args() -> argparse.Namespace:
         default="gpt-4o",
         help="クロスバリデーション用モデル名 (デフォルト: gpt-4o)。",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 logger = logging.getLogger(__name__)
 
 
-async def main_async() -> int:
+async def main_async(argv: Sequence[str] | None = None) -> int:
     """非同期メイン実行ルーチン。
 
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
     Returns:
-        int: 終了コード (0: 成功, 1: 異常終了)。
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は失敗、2 は引数や前提の誤り。
+        試行したのに通過したサンプルが 0 件の場合は失敗 (1) とし、`--mock` が無く API キーが無い場合は 2 で止まる。
     """
-    args = parse_args()
+    args = parse_args(argv)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -114,6 +123,11 @@ async def main_async() -> int:
             model_name=config.validator_model,
             max_concurrency=config.max_concurrency,
         )
+        if not gen_client.api_key:
+            exit_usage_error(
+                "APIキーが設定されていません。ANTHROPIC_API_KEY または OPENAI_API_KEY を設定するか、"
+                "--mock オプションを指定してください。"
+            )
 
     pipeline = SyntheticPipeline(
         config=config,
@@ -130,14 +144,23 @@ async def main_async() -> int:
         stats.score_count,
         stats.noul_count,
     )
-    return 0
+    if stats.total_attempted > 0 and stats.total_passed == 0:
+        logger.error("通過したサンプルが 0 件のため、失敗として終了します。")
+        return EXIT_FAILURE
+    return EXIT_SUCCESS
 
 
-def main() -> None:
-    """CLI エントリーポイント関数。"""
-    exit_code = asyncio.run(main_async())
-    sys.exit(exit_code)
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI エントリーポイント関数。
+
+    Args:
+        argv (Sequence[str] | None): コマンドライン引数。省略すると `sys.argv[1:]` を読む。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
+    return asyncio.run(main_async(argv))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

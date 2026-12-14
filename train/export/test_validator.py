@@ -1,14 +1,14 @@
-"""エクスポートの検証 (数値の一致と検証ゲート) をまとめて実行する処理のテスト。
+"""エクスポートの検証 (`export/validator.py`) のテスト。
 
 層を減らしたランダム初期化の小さなモデルを書き出し、グラフを 1 箇所ずつ壊して、
 壊した箇所に対応するゲートが不合格になることを確かめる。
+型が混ざったバッチを、数値の一致の検証が受け渡すことも確かめる。
 """
 
 import json
 from collections.abc import Mapping
 from pathlib import Path
-from types import ModuleType
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import onnx
@@ -16,9 +16,10 @@ import onnxruntime as ort
 import pytest
 import torch
 from onnx import helper
+from transformers import PreTrainedTokenizerFast
 
 from contract import TENSOR_ATTENTION_MASK, TENSOR_LOGITS
-from export import behavior_gate, parity_gate, validator
+from export import parity_gate, validator
 from export.behavior_gate import BehaviorCheckReport, LogitsRunner
 from export.exporter import export_onnx_model
 from export.parity_gate import (
@@ -27,12 +28,16 @@ from export.parity_gate import (
     build_mixed_type_batch,
 )
 from export.type_switch_task import build_tiny_decision_model
+from export.validation_result import ValidationResult
 from export.validator import (
-    ValidationResult,
     run_export_gates,
     validate_export,
+    validate_onnx_parity,
 )
-from models.decision_head import JevDecisionModel
+from models.decision_head import (
+    FiLMTypedDecisionHead,
+    JevDecisionModel,
+)
 
 VOCAB_SIZE = 64
 """テスト用のモデルの語彙数。"""
@@ -208,7 +213,7 @@ def test_validate_export_runs_behavior_checks_on_the_exported_graph(
             failures=("代用の失敗。",),
         )
 
-    monkeypatch.setattr(behavior_gate, function_name, failing_check)
+    monkeypatch.setattr(validator, function_name, failing_check)
 
     result = validate_export(model, onnx_path, seed=7)
 
@@ -232,10 +237,9 @@ def test_validate_export_runs_behavior_checks_on_the_exported_graph(
 
 
 @pytest.mark.parametrize(
-    ("module", "function_name", "failing_report", "gate_name"),
+    ("function_name", "failing_report", "gate_name"),
     [
         (
-            parity_gate,
             "run_torch_onnx_parity",
             TorchOnnxParityReport(
                 num_batches=1,
@@ -248,7 +252,6 @@ def test_validate_export_runs_behavior_checks_on_the_exported_graph(
             "torch_onnx_parity",
         ),
         (
-            behavior_gate,
             "check_permutation_equivariance",
             BehaviorCheckReport(
                 num_comparisons=1,
@@ -259,7 +262,6 @@ def test_validate_export_runs_behavior_checks_on_the_exported_graph(
             "permutation",
         ),
         (
-            behavior_gate,
             "check_padding_invariance",
             BehaviorCheckReport(
                 num_comparisons=1,
@@ -273,7 +275,6 @@ def test_validate_export_runs_behavior_checks_on_the_exported_graph(
     ids=["torch_onnx_parity", "permutation", "padding"],
 )
 def test_validate_export_fails_when_only_one_gate_fails(
-    module: ModuleType,
     function_name: str,
     failing_report: object,
     gate_name: str,
@@ -285,7 +286,7 @@ def test_validate_export_fails_when_only_one_gate_fails(
 
     監査だけが不合格になる場合は、`test_validate_export_fails_when_audit_finds_a_violation` で扱う。
     """
-    monkeypatch.setattr(module, function_name, lambda *_, **__: failing_report)
+    monkeypatch.setattr(validator, function_name, lambda *_, **__: failing_report)
 
     result = validate_export(model, onnx_path)
 
@@ -331,7 +332,7 @@ def test_validate_export_forwards_the_seed_to_every_comparison(
         return original_parity(*args, **kwargs)
 
     monkeypatch.setattr(validator, "validate_onnx_parity", recording_matrix)
-    monkeypatch.setattr(parity_gate, "run_torch_onnx_parity", recording_parity)
+    monkeypatch.setattr(validator, "run_torch_onnx_parity", recording_parity)
 
     validate_export(model, onnx_path, seed=7)
 
@@ -346,3 +347,41 @@ def test_run_export_gates_requires_an_existing_file(
         FileNotFoundError, match=r"ONNX ファイルが見つかりません: .*missing\.onnx"
     ):
         run_export_gates(model, tmp_path / "missing.onnx")
+
+
+def test_parity_validation_feeds_mixed_question_types(
+    lightweight_model_and_tokenizer: tuple[JevDecisionModel, PreTrainedTokenizerFast],
+    tmp_path: Path,
+) -> None:
+    """パリティ検証が、3 つの型を混ぜた同じ型の番号を PyTorch と ORT に渡すことを検証する。
+
+    0 で初期化した FiLM のままでは、ORT に違う番号を渡しても出力が一致するため、乱数にする。
+    """
+    model, _ = lightweight_model_and_tokenizer
+    assert isinstance(model.decision_head, FiLMTypedDecisionHead)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        model.decision_head.type_film.weight.normal_(std=0.5)
+    onnx_file = tmp_path / "model.onnx"
+    export_onnx_model(model=model, output_path=onnx_file)
+
+    received: list[torch.Tensor] = []
+
+    def record_question_type(module: torch.nn.Module, args: tuple[object, ...]) -> None:
+        received.append(cast(torch.Tensor, args[3]))
+
+    handle = model.register_forward_pre_hook(record_question_type)
+    try:
+        val_result = validate_onnx_parity(
+            model=model,
+            onnx_path=onnx_file,
+            test_cases=[("混在バッチ", 3, 32, 2), ("単一質問", 1, 32, 2)],
+        )
+    finally:
+        handle.remove()
+
+    assert val_result.passed is True
+    assert [t.shape for t in received] == [(3,), (1,)]
+    assert sorted(received[0].tolist()) == [0, 1, 2]
+    # 件数が 1 のケースも、先頭のケースと違う型から始まる。
+    assert received[1].tolist() == [1]

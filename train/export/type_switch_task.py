@@ -26,7 +26,7 @@ from data.formatter import tokenize_sample
 from data.schema import QuestionType, UnifiedSample
 from export.sequence_padding import PADDING_TOKEN_ID
 from models.decision_head import FILM_PARAMETER_NAME, JevDecisionModel
-from training.loss import JevMultiTaskLoss
+from training.losses.loss import JevMultiTaskLoss
 
 TYPE_SWITCH_ATTRIBUTES: tuple[tuple[str, tuple[str, str]], ...] = (
     ("色", ("赤", "青")),

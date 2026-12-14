@@ -1,0 +1,679 @@
+"""Choice の診断用評価 (識別子と説明文の条件を変えた評価) のコマンドのモジュール。
+
+Banking77-ja の発話から作った Choice の質問 (`eval.choice.choice_items`) を送り、
+説明文の有無と候補識別子の種類を変えた条件ごとに、正解率と較正を比べる。
+
+条件、候補の選び方、受け皿の意図、空欄の候補の書き方は、`eval.choice.choice_items` の説明を参照。
+
+`half` の集計は、正解の説明文が空だった質問と、有った質問に分ける。
+空欄の候補は選ばれにくく、分けないと偏りが平均に埋もれるためである。
+
+候補の順序を入れ替える診断 (`--permutations`) は、同じ質問の候補を並べ替え、
+候補ごとの確率がどれだけ動くかを測る。説明文と識別子の対応は変えず、並びだけを変える。
+
+較正誤差は、`eval.harness.metrics.adaptive_ece` の等頻度ビンで求める。
+等幅ビンで求めた過去の測定値とは、同じ入力でも値が一致しない。
+
+使い方は次のとおり。
+    ```bash
+    target/release/sokuto serve --port 18080 --model-dir models/modernbert-310m-int8 --allow-contract-v1
+    uv run python -m eval.choice.choice_diagnostic --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_diagnostic
+    uv run python -m eval.choice.choice_diagnostic --candidate-counts 8 16 32 --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_candidate_counts
+    uv run python -m eval.choice.choice_diagnostic --permutations 3 --conditions full none --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_permutation
+    uv run python -m eval.choice.choice_diagnostic --key-styles snake_case camel_case ja_short abbrev sequential --conditions none half --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_key_styles
+    uv run python -m eval.choice.choice_diagnostic --blank-style split --conditions none half --base-url http://127.0.0.1:18080 --output-dir runs/eval/choice_blank_split
+    ```
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import random
+import sys
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from common.exit_codes import EXIT_SUCCESS, exit_usage_error
+from common.verdict import format_verdict
+from eval.choice.choice_items import (
+    BLANK_STYLES,
+    CONDITIONS,
+    DEFAULT_BLANK_STYLE,
+    DEFAULT_NUM_CANDIDATES,
+    DEFAULT_SAMPLES_PATH,
+    DEFAULT_SEEDS,
+    add_include_catch_all_argument,
+    build_diagnostic_items,
+    load_samples,
+)
+from eval.choice.choice_keysets import (
+    DEFAULT_KEY_STYLE,
+    KEY_STYLES,
+)
+from eval.harness.collect_model_outputs import (
+    DEFAULT_BASE_URL,
+    DEFAULT_TIMEOUT_SEC,
+    EvalItem,
+)
+from eval.harness.diagnostic_common import collect_with_progress, save_outputs
+from eval.harness.metrics import adaptive_ece
+from eval.harness.query import QueryFn, http_query_fn
+
+SWEEP_CANDIDATE_COUNTS: tuple[int, ...] = (8, 16, 32)
+"""候補数 K を変えた評価で使う候補数。`choice_items.SYMBOLS` の個数以下にする。"""
+
+
+PERMUTATION_TOLERANCE = 0.0065
+"""候補の順序を入れ替えたときの、確率の変動の平均の許容値 (確率の差の絶対値で 0.65%)。"""
+
+DEFAULT_NUM_PERMUTATIONS = 3
+"""元の並びに加えて試す、入れ替えた並びの数の既定値。"""
+
+
+@dataclass(frozen=True)
+class ConditionSummary:
+    """1 つの条件の集計結果。
+
+    Attributes:
+        condition (str): 条件名。
+        count (int): 集計に使った質問数。推論に失敗した質問は含まない。
+        failed (int): 推論に失敗した質問数。
+        accuracy (float): 正解率。
+        mean_confidence (float): 選んだ候補の確率の平均。
+        ece (float): 選んだ候補の確率を確信度とした、等頻度ビンの ECE。
+        routes (dict[str, int]): ゲーティングの `route` ごとの件数。
+        count_gold_empty (int | None): 正解の説明文が空欄だった質問数。`half` 以外では `None`。
+        accuracy_gold_empty (float | None): 正解の説明文が空欄だった質問の正解率。該当が無ければ `None`。
+        count_gold_filled (int | None): 正解の説明文が有った質問数。`half` 以外では `None`。
+        accuracy_gold_filled (float | None): 正解の説明文が有った質問の正解率。該当が無ければ `None`。
+    """
+
+    condition: str
+    count: int
+    failed: int
+    accuracy: float
+    mean_confidence: float
+    ece: float
+    routes: dict[str, int]
+    count_gold_empty: int | None = None
+    accuracy_gold_empty: float | None = None
+    count_gold_filled: int | None = None
+    accuracy_gold_filled: float | None = None
+
+
+def _accuracy(records: Sequence[dict[str, Any]]) -> float | None:
+    """記録の正解率を返す。記録が無ければ `None`。"""
+    if not records:
+        return None
+    return sum(r["selected"] == r["label"] for r in records) / len(records)
+
+
+def summarize_condition(
+    condition: str, records: Sequence[dict[str, Any]]
+) -> ConditionSummary:
+    """1 つの条件の記録を集計する。
+
+    Args:
+        condition (str): 条件名。
+        records (Sequence[dict[str, Any]]): `collect_outputs` の記録。
+            `status` が `ok` 以外の記録は、`failed` に数えて他の集計から外す。
+
+    Returns:
+        ConditionSummary: 集計結果。
+
+    Raises:
+        ValueError: 推論に成功した記録が 1 件も無い場合。
+    """
+    succeeded = [r for r in records if r["status"] == "ok"]
+    if not succeeded:
+        sample_detail = next(
+            (r.get("detail") for r in records if r.get("detail")), None
+        )
+        suffix = f" (失敗例: {sample_detail})" if sample_detail else ""
+        raise ValueError(
+            f"条件 {condition} に、推論に成功した記録がありません{suffix}。"
+        )
+    confidences = [max(r["probabilities"]) for r in succeeded]
+    outcomes = [int(r["selected"] == r["label"]) for r in succeeded]
+    accuracy = _accuracy(succeeded)
+    assert accuracy is not None
+    summary = ConditionSummary(
+        condition=condition,
+        count=len(succeeded),
+        failed=len(records) - len(succeeded),
+        accuracy=accuracy,
+        mean_confidence=sum(confidences) / len(confidences),
+        ece=adaptive_ece(confidences, outcomes),
+        routes=dict(Counter(r["route"] for r in succeeded)),
+    )
+    if condition != "half":
+        return summary
+    empty = [r for r in succeeded if r["meta"]["gold_empty"]]
+    filled = [r for r in succeeded if not r["meta"]["gold_empty"]]
+    return replace(
+        summary,
+        count_gold_empty=len(empty),
+        accuracy_gold_empty=_accuracy(empty),
+        count_gold_filled=len(filled),
+        accuracy_gold_filled=_accuracy(filled),
+    )
+
+
+def summarize_records(
+    records: Sequence[dict[str, Any]],
+) -> dict[str, ConditionSummary]:
+    """記録を条件ごとに集計する。
+
+    Args:
+        records (Sequence[dict[str, Any]]): `meta["condition"]` を持つ記録。
+
+    Returns:
+        dict[str, ConditionSummary]: 条件名から集計結果への対応。`CONDITIONS` の順に並べる。
+            記録の無い条件は含めない。
+
+    Raises:
+        ValueError: 複数の `key_style` か候補数が混在している場合と、
+            候補数を持つ記録と持たない記録が混在している場合。
+    """
+    counts = {
+        r["meta"]["num_candidates"]
+        for r in records
+        if r.get("meta") and "num_candidates" in r["meta"]
+    }
+    has_count = sum(
+        1 for r in records if r.get("meta") and "num_candidates" in r["meta"]
+    )
+    if counts and has_count != len(records):
+        raise ValueError("候補数を持つ記録と持たない記録が混在しています。")
+    if len(counts) > 1:
+        raise ValueError(
+            "複数の候補数が混在しています。group_by_candidate_count を使用してください。"
+        )
+    styles = {
+        r["meta"]["key_style"]
+        for r in records
+        if r.get("meta") and "key_style" in r["meta"]
+    }
+    if len(styles) > 1:
+        raise ValueError(
+            "複数の key_style が混在しています。summarize_by_key_style を使用してください。"
+        )
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        grouped.setdefault(record["meta"]["condition"], []).append(record)
+    return {
+        condition: summarize_condition(condition, grouped[condition])
+        for condition in CONDITIONS
+        if condition in grouped
+    }
+
+
+def summarize_by_key_style(
+    records: Sequence[dict[str, Any]],
+) -> dict[str, dict[str, ConditionSummary]]:
+    """記録を識別子形式と条件ごとに集計する。
+
+    Args:
+        records (Sequence[dict[str, Any]]): `meta["condition"]` を持つ記録。
+            `meta["key_style"]` が無い記録は `DEFAULT_KEY_STYLE` として扱う。
+
+    Returns:
+        dict[str, dict[str, ConditionSummary]]: 識別子形式名から条件別集計への対応。
+            `KEY_STYLES` の順に並べ、記録の無い形式は含めない。
+    """
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        style = record.get("meta", {}).get("key_style", DEFAULT_KEY_STYLE)
+        grouped.setdefault(style, []).append(record)
+    ordered_styles = [style for style in KEY_STYLES if style in grouped]
+    ordered_styles.extend(style for style in grouped if style not in KEY_STYLES)
+    return {style: summarize_records(grouped[style]) for style in ordered_styles}
+
+
+def group_by_candidate_count(
+    records: Sequence[dict[str, Any]],
+) -> dict[int, list[dict[str, Any]]]:
+    """記録を候補数 K ごとに分ける。集計は、分けた記録ごとに行う。
+
+    Args:
+        records (Sequence[dict[str, Any]]): `meta["num_candidates"]` を持つ記録。
+
+    Returns:
+        dict[int, list[dict[str, Any]]]: 候補数から記録への対応。候補数の昇順に並べる。
+
+    Raises:
+        ValueError: `meta["num_candidates"]` が無い記録がある場合。
+    """
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for record in records:
+        meta = record.get("meta") or {}
+        if "num_candidates" not in meta:
+            raise ValueError("記録に meta['num_candidates'] がありません。")
+        grouped.setdefault(meta["num_candidates"], []).append(record)
+    return dict(sorted(grouped.items()))
+
+
+@dataclass(frozen=True)
+class PermutationSummary:
+    """候補の順序を入れ替えたときの確率の変動の集計結果。
+
+    変動は、同じ候補について、元の並びの確率と入れ替えた並びの確率の差の絶対値である。
+    入れ替えた並び同士は比べない。
+
+    Attributes:
+        count_questions (int): 集計に使った質問数 (元の並びと、入れ替えた並びがすべて成功した質問)。
+        failed_questions (int): 推論の失敗または記録の不足で、集計から外した質問数。
+        tolerance (float): 許容する変動。
+        mean_delta (float): 全質問、全候補、全入れ替えにわたる変動の平均。合否の判定に使う。
+        max_delta (float): 変動の最大。
+        within_threshold_rate (float): 質問内の変動の最大が許容値以下だった質問の割合。
+        argmax_flip_rate (float): 並びによって選んだ候補が変わった質問の割合。
+        accuracy_range (float): 並びの種類ごとの正解率の、最大と最小の差。
+        passed (bool): 変動の平均が許容値以下か。
+    """
+
+    count_questions: int
+    failed_questions: int
+    tolerance: float
+    mean_delta: float
+    max_delta: float
+    within_threshold_rate: float
+    argmax_flip_rate: float
+    accuracy_range: float
+    passed: bool
+
+
+def build_permutation_items(
+    items: Sequence[EvalItem], num_permutations: int = DEFAULT_NUM_PERMUTATIONS
+) -> list[EvalItem]:
+    """質問ごとに、候補の並びだけを変えた質問を作る。
+
+    説明文と識別子の対応、State、正解は変えない。
+    並びは `item_id` から決まり、同じ入力なら同じ並びになる。
+    作る並びは互いに異なり、元の並びとも異なる。
+
+    Args:
+        items (Sequence[EvalItem]): 元の質問。`question["criteria"]` に 2 候補以上を持つ。
+        num_permutations (int): 質問ごとに作る並びの数。1 以上。
+
+    Returns:
+        list[EvalItem]: 入れ替えた質問。`item_id` は `perm<番号>-<元の item_id>` で、番号は 1 から始まる。
+            `meta` には元の `meta` に加えて `base_id` (元の `item_id`) と `permutation_index` を入れる。
+
+    Raises:
+        ValueError: `num_permutations` が 1 未満、候補が 2 件未満、作れる並びの数を超える、
+            または元の質問の `item_id` が重複している場合。
+    """
+    if num_permutations < 1:
+        raise ValueError(
+            f"num_permutations は 1 以上にする必要があります: {num_permutations}。"
+        )
+    duplicated = [
+        i for i, n in Counter(item.item_id for item in items).items() if n > 1
+    ]
+    if duplicated:
+        raise ValueError(f"元の質問の item_id が重複しています: {duplicated}。")
+    permuted: list[EvalItem] = []
+    for item in items:
+        criteria: dict[str, Any] = item.question["criteria"]
+        keys = list(criteria)
+        if len(keys) < 2:
+            raise ValueError(
+                f"候補が 2 件未満の質問は並べ替えられません: {item.item_id}。"
+            )
+        if math.factorial(len(keys)) - 1 < num_permutations:
+            raise ValueError(
+                f"{len(keys)} 候補では、元と異なる並びを {num_permutations} 通りは作れず並べ替えられません: "
+                f"{item.item_id}。"
+            )
+        rng = random.Random(f"permutation-{item.item_id}")
+        seen = {tuple(keys)}
+        orders: list[list[str]] = []
+        while len(orders) < num_permutations:
+            order = list(keys)
+            rng.shuffle(order)
+            if tuple(order) in seen:
+                continue
+            seen.add(tuple(order))
+            orders.append(order)
+        for number, order in enumerate(orders, start=1):
+            permuted.append(
+                EvalItem(
+                    item_id=f"perm{number}-{item.item_id}",
+                    state=item.state,
+                    question={
+                        **item.question,
+                        "criteria": {key: criteria[key] for key in order},
+                    },
+                    label=item.label,
+                    meta={
+                        **item.meta,
+                        "base_id": item.item_id,
+                        "permutation_index": number,
+                    },
+                )
+            )
+    return permuted
+
+
+def summarize_permutation(
+    records: Sequence[dict[str, Any]], tolerance: float = PERMUTATION_TOLERANCE
+) -> PermutationSummary:
+    """元の並びと入れ替えた並びの記録を、質問ごとに突き合わせて集計する。
+
+    Args:
+        records (Sequence[dict[str, Any]]): `meta["base_id"]` と `meta["permutation_index"]` を持つ記録。
+            元の並びの記録は、`permutation_index` を 0 とする。
+        tolerance (float): 許容する変動。
+
+    Returns:
+        PermutationSummary: 集計結果。元の並びと入れ替えた並びの記録が揃わない質問、
+            または推論に失敗した記録を含む質問は、集計から外して `failed_questions` に数える。
+
+    Raises:
+        ValueError: 集計できる質問が 1 件も無い場合、並べ替えの情報 (`base_id`、`permutation_index`) が無い記録がある場合、
+            同じ質問に元の並びの記録が複数ある場合、または同じ質問の記録の間で候補の集合が一致しない場合。
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        meta = record.get("meta") or {}
+        if "base_id" not in meta or "permutation_index" not in meta:
+            raise ValueError(
+                "記録に meta['base_id'] と meta['permutation_index'] がありません。"
+            )
+        groups.setdefault(meta["base_id"], []).append(record)
+
+    deltas: list[float] = []
+    question_max_deltas: list[float] = []
+    flips: list[bool] = []
+    outcomes_by_index: dict[int, list[bool]] = {}
+    failed = 0
+    for base_id, group in groups.items():
+        originals = [r for r in group if r["meta"]["permutation_index"] == 0]
+        if len(originals) > 1:
+            raise ValueError(f"質問 {base_id} に元の並びの記録が複数あります。")
+        original = originals[0] if originals else None
+        if (
+            original is None
+            or len(group) < 2
+            or any(r["status"] != "ok" for r in group)
+        ):
+            failed += 1
+            continue
+        original_probabilities = dict(
+            zip(original["candidates"], original["probabilities"], strict=True)
+        )
+        question_deltas: list[float] = []
+        for record in group:
+            if set(record["candidates"]) != set(original_probabilities):
+                raise ValueError(
+                    f"質問 {base_id} の記録の間で候補の集合が一致しません。"
+                )
+            if record is original:
+                continue
+            question_deltas.extend(
+                abs(probability - original_probabilities[name])
+                for name, probability in zip(
+                    record["candidates"], record["probabilities"], strict=True
+                )
+            )
+        deltas.extend(question_deltas)
+        question_max_deltas.append(max(question_deltas))
+        flips.append(len({r["selected"] for r in group}) > 1)
+        for record in group:
+            outcomes_by_index.setdefault(
+                record["meta"]["permutation_index"], []
+            ).append(record["selected"] == record["label"])
+
+    if not question_max_deltas:
+        raise ValueError("並べ替えの比較ができる質問がありません。")
+    accuracies = [sum(v) / len(v) for v in outcomes_by_index.values()]
+    count = len(question_max_deltas)
+    mean_delta = sum(deltas) / len(deltas)
+    return PermutationSummary(
+        count_questions=count,
+        failed_questions=failed,
+        tolerance=tolerance,
+        mean_delta=mean_delta,
+        max_delta=max(question_max_deltas),
+        within_threshold_rate=sum(d <= tolerance for d in question_max_deltas) / count,
+        argmax_flip_rate=sum(flips) / count,
+        accuracy_range=max(accuracies) - min(accuracies),
+        passed=mean_delta <= tolerance,
+    )
+
+
+def run_permutation_diagnostic(
+    query: QueryFn,
+    samples: Sequence[Mapping[str, Any]],
+    descriptions: Mapping[str, str],
+    seeds: Sequence[int] = DEFAULT_SEEDS,
+    conditions: Sequence[str] = CONDITIONS,
+    num_candidates: int | Sequence[int] = DEFAULT_NUM_CANDIDATES,
+    num_permutations: int = DEFAULT_NUM_PERMUTATIONS,
+    *,
+    key_styles: Sequence[str] | None = None,
+    blank_style: str = DEFAULT_BLANK_STYLE,
+    tolerance: float = PERMUTATION_TOLERANCE,
+) -> tuple[list[EvalItem], list[dict[str, Any]], PermutationSummary]:
+    """元の並びと入れ替えた並びの質問を作り、推論して、確率の変動を集計する。
+
+    Args:
+        query (QueryFn): 推論呼び出し関数。
+        samples (Sequence[Mapping[str, Any]]): 発話。
+        descriptions (Mapping[str, str]): 意図名から説明文への対応。
+        seeds (Sequence[int]): 候補の選び方を変えるシード。
+        conditions (Sequence[str]): 測る条件。
+        num_candidates (int | Sequence[int]): 候補数 (正解を含む)。
+        num_permutations (int): 質問ごとに試す、入れ替えた並びの数。
+        key_styles (Sequence[str] | None): 評価する識別子形式の並び。
+        blank_style (str): 空欄の候補の書き方。元の並びと入れ替えた並びの両方に適用する。
+        tolerance (float): 許容する変動。
+
+    Returns:
+        tuple: 評価項目 (元の並びと入れ替えた並び)、記録、集計。
+    """
+    base_items = [
+        replace(
+            item, meta={**item.meta, "base_id": item.item_id, "permutation_index": 0}
+        )
+        for item in build_diagnostic_items(
+            samples,
+            descriptions,
+            seeds,
+            conditions,
+            num_candidates,
+            key_styles=key_styles,
+            blank_style=blank_style,
+        )
+    ]
+    items = [*base_items, *build_permutation_items(base_items, num_permutations)]
+    records = collect_with_progress(query, items)
+    return items, records, summarize_permutation(records, tolerance)
+
+
+def format_permutation_summary(summary: PermutationSummary) -> str:
+    """順序入れ替えの集計結果を、項目ごとの行に整形する。"""
+    verdict = format_verdict(summary.passed)
+    return "\n".join(
+        [
+            f"質問数 {summary.count_questions} (集計から外した質問 {summary.failed_questions})",
+            (
+                f"確率の変動の平均 {summary.mean_delta * 100:.3f}%"
+                f" (許容 {summary.tolerance * 100:.2f}%: {verdict})、"
+                f"最大 {summary.max_delta * 100:.3f}%"
+            ),
+            f"変動の最大が許容内の質問の割合 {_format_rate(summary.within_threshold_rate)}",
+            f"選んだ候補が変わった質問の割合 {_format_rate(summary.argmax_flip_rate)}",
+            f"並びごとの正解率の差 {summary.accuracy_range * 100:.2f}pt",
+        ]
+    )
+
+
+def format_key_style_summaries(
+    summaries_by_style: Mapping[str, Mapping[str, ConditionSummary]],
+) -> str:
+    """識別子形式ごとの集計結果を、形式見出し付きで表に整形する。"""
+    return "\n\n".join(
+        f"[{style}]\n{format_summaries(summaries)}"
+        for style, summaries in summaries_by_style.items()
+    )
+
+
+def _format_rate(value: float | None) -> str:
+    """割合を百分率の文字列にする。値が無ければ `-`。"""
+    return "-" if value is None else f"{value * 100:.1f}%"
+
+
+def format_summaries(summaries: Mapping[str, ConditionSummary]) -> str:
+    """集計結果を、条件ごとの 1 行に整形する。`half` は、正解の空欄別の行を続ける。"""
+    lines = ["条件           件数  失敗  正解率  平均確率    ECE"]
+    for summary in summaries.values():
+        lines.append(
+            f"{summary.condition:<12} {summary.count:>6} {summary.failed:>5} "
+            f"{_format_rate(summary.accuracy):>7} {_format_rate(summary.mean_confidence):>8} "
+            f"{_format_rate(summary.ece):>7}"
+        )
+        if summary.count_gold_empty is not None:
+            lines.append(
+                f"  正解の説明文が空   {summary.count_gold_empty:>6} "
+                f"{_format_rate(summary.accuracy_gold_empty):>7}"
+            )
+            lines.append(
+                f"  正解の説明文が有る {summary.count_gold_filled:>6} "
+                f"{_format_rate(summary.accuracy_gold_filled):>7}"
+            )
+    return "\n".join(lines)
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """コマンドライン引数を解析する。"""
+    parser = argparse.ArgumentParser(
+        description="Choice の説明文と識別子の条件を変えた診断用評価を実行する。"
+    )
+    parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
+    parser.add_argument("--samples", type=Path, default=DEFAULT_SAMPLES_PATH)
+    add_include_catch_all_argument(parser)
+    parser.add_argument("--seeds", type=int, nargs="+", default=list(DEFAULT_SEEDS))
+    parser.add_argument(
+        "--conditions", nargs="+", choices=CONDITIONS, default=list(CONDITIONS)
+    )
+    parser.add_argument(
+        "--key-styles",
+        nargs="+",
+        choices=KEY_STYLES,
+        default=None,
+        help="並列キーセットの識別子形式。省略時は基準の snake_case のみを評価する。",
+    )
+    parser.add_argument(
+        "--blank-style",
+        choices=BLANK_STYLES,
+        default=DEFAULT_BLANK_STYLE,
+        help="説明文が空の候補の書き方。identifier は空欄のまま、split は語に区切った識別子、"
+        "placeholder は識別子と定型文を送る。",
+    )
+    parser.add_argument("--num-candidates", type=int, default=DEFAULT_NUM_CANDIDATES)
+    parser.add_argument(
+        "--candidate-counts",
+        type=int,
+        nargs="+",
+        default=None,
+        help="候補数 K を変えて評価する (例: 8 16 32)。指定時は --num-candidates を無視する。",
+    )
+    parser.add_argument(
+        "--permutations",
+        type=int,
+        default=None,
+        help="候補の順序を入れ替えた並びの数。指定時は、元の並びと比べた確率の変動を測る。",
+    )
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC)
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="評価項目 (items.jsonl)、記録 (records.jsonl)、集計 (summary.json) の保存先。省略時は保存しない。",
+    )
+    return parser.parse_args(argv)
+
+
+def _summarize_for_report(
+    records: Sequence[dict[str, Any]], key_styles: Sequence[str] | None
+) -> tuple[str, dict[str, Any]]:
+    """記録を集計し、表示用の文字列と `summary.json` 用の辞書を返す。"""
+    if key_styles is None:
+        summaries = summarize_records(records)
+        return format_summaries(summaries), {
+            name: asdict(s) for name, s in summaries.items()
+        }
+    summaries_by_style = summarize_by_key_style(records)
+    return format_key_style_summaries(summaries_by_style), {
+        style: {name: asdict(s) for name, s in summaries.items()}
+        for style, summaries in summaries_by_style.items()
+    }
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """評価を実行し、条件ごとの集計を表示する。
+
+    Returns:
+        int: 終了コード (`common.exit_codes`)。0 は成功、1 は不合格か失敗、2 は引数や前提の誤り。
+    """
+    args = parse_args(argv)
+    if args.output_dir is not None and args.output_dir.exists():
+        exit_usage_error(f"保存先が既に存在します: {args.output_dir}。")
+    if not args.samples.is_file():
+        exit_usage_error(f"発話の JSONL が見つかりません: {args.samples}。")
+    samples, descriptions = load_samples(
+        args.samples, include_catch_all=args.include_catch_all
+    )
+    query = http_query_fn(args.base_url, args.timeout)
+    if args.permutations is not None:
+        items, records, permutation_summary = run_permutation_diagnostic(
+            query,
+            samples,
+            descriptions,
+            args.seeds,
+            args.conditions,
+            args.num_candidates
+            if args.candidate_counts is None
+            else args.candidate_counts,
+            args.permutations,
+            key_styles=args.key_styles,
+            blank_style=args.blank_style,
+        )
+        print(format_permutation_summary(permutation_summary))
+        if args.output_dir is not None:
+            save_outputs(args.output_dir, items, records, asdict(permutation_summary))
+        return EXIT_SUCCESS
+    items = build_diagnostic_items(
+        samples,
+        descriptions,
+        args.seeds,
+        args.conditions,
+        args.num_candidates if args.candidate_counts is None else args.candidate_counts,
+        key_styles=args.key_styles,
+        blank_style=args.blank_style,
+    )
+    records = collect_with_progress(query, items)
+    if args.candidate_counts is None:
+        text, summary_payload = _summarize_for_report(records, args.key_styles)
+        print(text)
+    else:
+        sections: list[str] = []
+        summary_payload = {}
+        for count, group in group_by_candidate_count(records).items():
+            text, payload = _summarize_for_report(group, args.key_styles)
+            sections.append(f"[K={count}]\n{text}")
+            summary_payload[f"K={count}"] = payload
+        print("\n\n".join(sections))
+    if args.output_dir is not None:
+        save_outputs(args.output_dir, items, records, summary_payload)
+    return EXIT_SUCCESS
+
+
+if __name__ == "__main__":
+    sys.exit(main())

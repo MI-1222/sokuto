@@ -16,6 +16,7 @@ from export.generate_parity_fixtures import (
     EncodedQuestion,
     build_request_batch,
     generate_all_fixtures,
+    main,
     run_inference_for_request,
     server_chunk_limit,
 )
@@ -582,3 +583,21 @@ def test_all_fixtures_reject_empty_scenarios(
 
     with pytest.raises(ValueError, match="ケースがありません"):
         generate_all_fixtures(tmp_path, scenarios=[])
+
+
+@pytest.mark.parametrize("missing", ["model.onnx", "tokenizer.json"])
+def test_main_exits_with_code_2_when_model_file_is_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], missing: str
+) -> None:
+    """モデルかトークナイザーが無い場合は、出力を作らずに、終了コード 2 で終了する。"""
+    for name in ("model.onnx", "tokenizer.json"):
+        if name != missing:
+            (tmp_path / name).write_bytes(b"")
+    output = tmp_path / "out" / "fixtures.json"
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--model-dir", str(tmp_path), "--output", str(output)])
+
+    assert exit_info.value.code == 2
+    assert missing in capsys.readouterr().err
+    assert not output.parent.exists()

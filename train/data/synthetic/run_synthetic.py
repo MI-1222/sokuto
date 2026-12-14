@@ -13,7 +13,7 @@ from pathlib import Path
 
 from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
 from data.synthetic.client import BaseLLMClient, HttpLLMClient, MockLLMClient
-from data.synthetic.config import SyntheticPipelineConfig
+from data.synthetic.config import DEFAULT_OUTPUT_DIR, SyntheticPipelineConfig
 from data.synthetic.pipeline import SyntheticPipeline
 
 
@@ -38,8 +38,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--output-dir",
         type=str,
-        default="train/data/synthetic/output",
-        help="JSONL 出力先ディレクトリ (デフォルト: train/data/synthetic/output)。",
+        default=str(DEFAULT_OUTPUT_DIR),
+        help="JSONL 出力先ディレクトリ (デフォルト: `train/data/synthetic/output`)。",
     )
     parser.add_argument(
         "--mock",

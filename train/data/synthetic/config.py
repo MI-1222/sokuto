@@ -6,6 +6,9 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
+DEFAULT_OUTPUT_DIR: Path = Path(__file__).resolve().parent / "output"
+"""生成データの既定の出力先 (`data/synthetic/output/`)。実行したディレクトリによらず、このモジュールの隣を指す。"""
+
 
 @dataclass(frozen=True)
 class PrimitiveRatioConfig:
@@ -81,9 +84,7 @@ class SyntheticPipelineConfig:
     validator_model: str = "gpt-4o"
     primitive_ratio: PrimitiveRatioConfig = field(default_factory=PrimitiveRatioConfig)
     quality_filter: QualityFilterConfig = field(default_factory=QualityFilterConfig)
-    output_dir: Path = field(
-        default_factory=lambda: Path("train/data/synthetic/output")
-    )
+    output_dir: Path = field(default_factory=lambda: DEFAULT_OUTPUT_DIR)
     total_target_samples: int = 1000
     max_concurrency: int = 5
     request_timeout_seconds: float = 60.0

@@ -7,6 +7,7 @@ import pytest
 
 from data.synthetic import run_synthetic
 from data.synthetic.client import MockLLMClient
+from data.synthetic.config import SyntheticPipelineConfig
 from data.synthetic.pipeline import PipelineStatistics
 
 
@@ -112,3 +113,17 @@ def test_main_exits_with_usage_error_without_api_key_or_mock(
 
     assert raised.value.code == 2
     assert created == []
+
+
+def test_default_output_dir_does_not_depend_on_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """出力先の既定値は、実行したディレクトリによらず、`data/synthetic/output/` を指す。"""
+    monkeypatch.chdir(tmp_path)
+
+    args = run_synthetic.parse_args([])
+
+    expected = Path(run_synthetic.__file__).resolve().parent / "output"
+    assert Path(args.output_dir) == expected
+    assert expected.parts[-4:] == ("train", "data", "synthetic", "output")
+    assert SyntheticPipelineConfig().output_dir == expected

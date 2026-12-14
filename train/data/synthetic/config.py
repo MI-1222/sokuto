@@ -51,7 +51,7 @@ class QualityFilterConfig:
         min_state_chars (int): State テキストの最小文字数 (デフォルト: 200)。
         max_state_chars (int): State テキストの最大文字数 (デフォルト: 800)。
         max_criteria_chars (int): 各 Criteria 説明文の最大文字数 (デフォルト: 80)。
-        similarity_threshold (float): 意味的重複排除のコサイン類似度閾値 (デフォルト: 0.92)。
+        similarity_threshold (float): 文字 n-gram による重複排除のコサイン類似度閾値 (デフォルト: 0.92)。
         require_hard_negative (bool): ハードネガティブの混入を必須とするか (デフォルト: True)。
     """
 

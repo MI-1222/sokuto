@@ -78,7 +78,7 @@ def test_prompt_templates() -> None:
 
 
 def test_deduplicator() -> None:
-    """意味的重複排除エンジンが高類似度テキストを検出し、非類似テキストを通過させることを検証する。"""
+    """文字 n-gram による重複排除エンジンが高類似度テキストを検出し、非類似テキストを通過させることを検証する。"""
     dedup = TextEmbeddingDeduplicator(threshold=0.90)
 
     text_base = "お客様からBluetooth接続が頻繁に切断されるとの問い合わせを受けました。端末の再起動を案内しましたが改善されず、ファームウェアのバージョン確認が必要です。"

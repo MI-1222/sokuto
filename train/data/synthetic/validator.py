@@ -1,6 +1,6 @@
 """3段階品質ゲート (構文検証、重複排除、デュアルLLMクロス検証) モジュール。
 
-生成データのスキーマ適合性、意味的多様性、およびゼロショット解答一致性を
+生成データのスキーマ適合性、文字列の重複の少なさ、およびゼロショット解答一致性を、
 厳格にスクリーニングし、高品質なサンプルのみを抽出する。
 """
 
@@ -42,7 +42,7 @@ class SyntheticQualityGate:
 
     Attributes:
         config (QualityFilterConfig): 品質設定。
-        deduplicator (TextEmbeddingDeduplicator): 意味的重複排除エンジン。
+        deduplicator (TextEmbeddingDeduplicator): 文字 n-gram による重複排除エンジン。
         validator_client (BaseLLMClient): クロス検証用LLMクライアント。
     """
 
@@ -146,7 +146,7 @@ class SyntheticQualityGate:
         self,
         sample: UnifiedSample,
     ) -> tuple[bool, float, str | None]:
-        """第2ゲート: 意味的重複排除を検証する。
+        """第2ゲート: 文字 n-gram による重複排除を検証する。
 
         Args:
             sample (UnifiedSample): 検証対象サンプル。
@@ -242,15 +242,15 @@ class SyntheticQualityGate:
                 failure_reason=err1,
             )
 
-        # ゲート2: 意味的重複排除
+        # ゲート2: 文字 n-gram による重複排除
         is_dup, max_sim, dup_id = self.validate_gate2_deduplication(sample)
         if is_dup:
             return None, ValidationResult(
                 is_valid=False,
                 gate_failed="gate2_dedup",
                 failure_reason=(
-                    f"既存サンプル '{dup_id}' との意味的コサイン類似度 ({max_sim:.4f}) が "
-                    f"閾値 ({self.config.similarity_threshold}) を超過しました。"
+                    f"既存サンプル '{dup_id}' との文字 n-gram のコサイン類似度 ({max_sim:.4f}) が "
+                    f"閾値 ({self.config.similarity_threshold}) 以上です。"
                 ),
                 metrics={"similarity": max_sim, "duplicate_with": dup_id},
             )

@@ -1,6 +1,6 @@
 """数理的複合損失エンジンモジュール。
 
-可変候補数に対応するバッチにおいて、Choice (Label Smoothing + Focal),
+可変候補数に対応するバッチにおいて、Choice (Cross Entropy。Label Smoothing と Focal は任意),
 Score (正規化 RPS、または EMD / Wasserstein 順序尺度損失),
 Noul (2 候補の softmax の CE、または ASL),
 および補助対照損失 (InfoNCE) を統合し、幾何構造に合致した動的損失計算と
@@ -61,7 +61,7 @@ class TypeLosses:
 class JevMultiTaskLoss(nn.Module):
     """Jev アーキテクチャ用 数理的複合損失エンジン。
 
-    Choice (動的平滑化 + Focal), Score (RPS / EMD), Noul (BCE / ASL),
+    Choice (Cross Entropy。Label Smoothing と Focal は任意), Score (RPS / EMD), Noul (BCE / ASL),
     および補助対照損失 (InfoNCE) を統合し、異種タスク混在バッチに対して
     サンプル単位で幾何損失を動的ディスパッチして集約する。
 

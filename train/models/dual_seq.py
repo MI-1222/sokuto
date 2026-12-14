@@ -139,8 +139,8 @@ class CrossAttentionBlock(nn.Module):
         scores = torch.matmul(q, k.transpose(-2, -1)) * scale
 
         if key_mask is not None:
-            # key_mask: 1 is valid, 0 is invalid
-            # shape: [B, 1, 1, L_s]
+            # key_mask: 1 が有効、0 が無効。
+            # invalid_mask の形状: [B, 1, 1, L_s]。
             invalid_mask = (key_mask == 0).unsqueeze(1).unsqueeze(2)
             scores = scores.masked_fill(invalid_mask, DEFAULT_MASK_VALUE)
 

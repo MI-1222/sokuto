@@ -115,3 +115,13 @@ def test_rust_result_text_follows_cargo_test_result(
     from calibration.verify_model_criteria import rust_result_text
 
     assert rust_result_text(passed) == expected
+
+
+def test_verify_model_criteria_requires_checkpoint_dir() -> None:
+    """評価対象のチェックポイントを省いた場合は、引数の誤りとして、終了コード 2 で止まる。"""
+    from calibration.verify_model_criteria import parse_args
+
+    with pytest.raises(SystemExit) as raised:
+        parse_args([])
+
+    assert raised.value.code == 2

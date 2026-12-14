@@ -1,6 +1,6 @@
 """学習済みモデルの Exit Criteria 一括自動評価スクリプト。
 
-SFT / RLCD で訓練された最新の JevDecisionModel を読み込み、
+SFT / RLCD で訓練された JevDecisionModel を、`--checkpoint-dir` で指定したチェックポイントから読み込み、
 検証データセット (10,010 件) 全体に対して Exit Criteria の 7 項目を一括評価・判定する。
 """
 
@@ -38,7 +38,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--checkpoint-dir",
         type=str,
-        default="train/runs/sft/sft_20260923_144747_modernbert-ja-130m/best_checkpoint",
+        required=True,
         help="評価対象チェックポイントディレクトリパス。",
     )
     parser.add_argument(
@@ -115,17 +115,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     device = trainer.accelerator.device
     model.to(device)
 
-    # 1. 検証データセット評価 (Choice 精度, Score MAE, 位置バイアス)
+    # 1. 検証データセット評価 (Choice 精度, Score MAE, 位置バイアス)。
     print("1/3 検証データセット評価中...")
     _, val_loader, _ = trainer.prepare_data()
     metrics = trainer.evaluate(model=model, val_loader=val_loader)
     pos_metrics = trainer.evaluate_position_bias(model=model, max_samples=200)
 
-    # 2. キャリブレーション評価 (ECE, 確信度 0.8 精度, Brier Score)
+    # 2. キャリブレーション評価 (ECE, 確信度 0.8 精度, Brier Score)。
     print("2/3 キャリブレーション信頼性評価中...")
-    calib_config = CalibrationRunConfig(
-        output_dir="train/runs/calibration/exit_criteria_eval", num_bins=10
-    )
+    calib_config = CalibrationRunConfig(num_bins=10)
     optimizer = TemperatureOptimizer(config=calib_config)
     cache = optimizer.collect_logits(model=model, dataloader=val_loader, device=device)
     _calib_contract, eval_summary = optimizer.calibrate(cache)
@@ -145,7 +143,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     pos_delta = pos_metrics.get("position_bias_max_delta", 1.0)
     pos_mean = pos_metrics.get("position_bias_mean_delta", 1.0)
 
-    # 3. Rust 結合テスト実行 (ワークスペースルートで実行)
+    # 3. Rust 結合テスト実行 (ワークスペースルートで実行)。
     print("3/3 ガードレール結合テスト実行中...")
     workspace_root = Path.cwd()
     rust_res = subprocess.run(

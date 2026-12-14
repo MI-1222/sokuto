@@ -189,7 +189,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         args (argparse.Namespace): パース済みコマンドライン引数。
 
     Returns:
-        int: 終了コード (0: 成功, 1: 失敗, 2: チェックポイントが無い)。
+        int: 終了コード (0: 成功, 1: 失敗, 2: チェックポイントか、指定した較正設定が無い)。
     """
     train_root = Path(__file__).resolve().parent.parent
     project_root = train_root.parent
@@ -228,6 +228,9 @@ def run_pipeline(args: argparse.Namespace) -> int:
     calibration_path: Path | None
     if args.calibration:
         calibration_path = Path(args.calibration)
+        if not calibration_path.is_file():
+            logger.error("較正設定が見つかりません: %s。", calibration_path)
+            return EXIT_USAGE
     else:
         calibration_path = find_latest_calibration(train_root / "runs" / "calibration")
 

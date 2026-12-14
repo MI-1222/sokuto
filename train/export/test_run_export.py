@@ -280,3 +280,25 @@ def test_main_returns_usage_error_for_checkpoint_without_weights(
 
     assert code == 2
     assert not output_dir.exists()
+
+
+def test_main_returns_usage_error_for_missing_calibration(tmp_path: Path) -> None:
+    """指定した較正設定のファイルが無い場合は、終了コード 2 を返し、既定の較正で書き出さない。"""
+    checkpoint = tmp_path / "ckpt"
+    checkpoint.mkdir()
+    (checkpoint / "model.pt").write_bytes(b"")
+    output_dir = tmp_path / "out"
+
+    code = run_export.main(
+        [
+            "--checkpoint",
+            str(checkpoint),
+            "--calibration",
+            str(tmp_path / "missing.json"),
+            "--output-dir",
+            str(output_dir),
+        ]
+    )
+
+    assert code == 2
+    assert not output_dir.exists()

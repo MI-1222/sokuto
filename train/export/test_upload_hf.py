@@ -235,3 +235,55 @@ def test_main_rejects_tag_only_without_tag(monkeypatch: pytest.MonkeyPatch) -> N
 
     assert raised.value.code == 2
     assert calls == []
+
+
+def test_main_rejects_missing_model_directories_without_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """選んだ Tier のモデルのディレクトリが全て無く、`--tag` も無い場合は、何も公開せずに終了コード 2 で止まる。"""
+    calls: list[object] = []
+    monkeypatch.setattr(
+        upload_hf, "upload_tier", lambda *args, **kwargs: calls.append(args)
+    )
+    for tier in ("tier1", "tier2"):
+        monkeypatch.setitem(upload_hf.TIER_CONFIG[tier], "local_dir", tmp_path / tier)
+
+    for argv in (["--tier", "tier1"], ["--tier", "all"], ["--tag", ""]):
+        with pytest.raises(
+            SystemExit, match="モデルのディレクトリが見つかりません"
+        ) as raised:
+            upload_hf.main(argv)
+        assert raised.value.code == 2
+    assert calls == []
+
+
+def test_main_continues_when_only_some_model_directories_are_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一部の Tier のディレクトリだけが無い場合は、止めずに、全ての Tier を処理へ渡す。"""
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(
+        upload_hf, "upload_tier", lambda *args, **kwargs: calls.append(args)
+    )
+    (tmp_path / "tier2").mkdir()
+    monkeypatch.setitem(upload_hf.TIER_CONFIG["tier1"], "local_dir", tmp_path / "none")
+    monkeypatch.setitem(upload_hf.TIER_CONFIG["tier2"], "local_dir", tmp_path / "tier2")
+
+    assert upload_hf.main([]) == 0
+    assert calls == [("tier1",), ("tier2",)]
+
+
+def test_upload_creates_only_tag_when_model_directory_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ディレクトリが無く `--tag` がある場合は、ファイルを公開せず、タグだけを作る。"""
+    hub = FakeHub()
+    tagged: list[object] = []
+    monkeypatch.setattr(hub, "create_tag", lambda **kwargs: tagged.append(kwargs))
+    monkeypatch.setattr(upload_hf, "HfApi", lambda **_: hub)
+    monkeypatch.setattr(upload_hf, "create_repo", lambda **_: None)
+    monkeypatch.setitem(upload_hf.TIER_CONFIG["tier1"], "local_dir", tmp_path / "none")
+
+    assert upload_hf.main(["--tier", "tier1", "--tag", "v0.0.0"]) == 0
+    assert hub.files == {}
+    assert len(tagged) == 1

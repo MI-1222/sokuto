@@ -11,9 +11,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from common.exit_codes import (
-    EXIT_SUCCESS,
-)
+from common.exit_codes import EXIT_FAILURE, EXIT_SUCCESS, exit_usage_error
 from data.synthetic.client import BaseLLMClient, HttpLLMClient, MockLLMClient
 from data.synthetic.config import SyntheticPipelineConfig
 from data.synthetic.pipeline import SyntheticPipeline
@@ -86,6 +84,7 @@ async def main_async(argv: Sequence[str] | None = None) -> int:
 
     Returns:
         int: 終了コード (`common.exit_codes`)。0 は成功、1 は失敗、2 は引数や前提の誤り。
+        試行したのに通過したサンプルが 0 件の場合は失敗 (1) とし、`--mock` が無く API キーが無い場合は 2 で止まる。
     """
     args = parse_args(argv)
     logging.basicConfig(
@@ -124,6 +123,11 @@ async def main_async(argv: Sequence[str] | None = None) -> int:
             model_name=config.validator_model,
             max_concurrency=config.max_concurrency,
         )
+        if not gen_client.api_key:
+            exit_usage_error(
+                "APIキーが設定されていません。ANTHROPIC_API_KEY または OPENAI_API_KEY を設定するか、"
+                "--mock オプションを指定してください。"
+            )
 
     pipeline = SyntheticPipeline(
         config=config,
@@ -140,6 +144,9 @@ async def main_async(argv: Sequence[str] | None = None) -> int:
         stats.score_count,
         stats.noul_count,
     )
+    if stats.total_attempted > 0 and stats.total_passed == 0:
+        logger.error("通過したサンプルが 0 件のため、失敗として終了します。")
+        return EXIT_FAILURE
     return EXIT_SUCCESS
 
 

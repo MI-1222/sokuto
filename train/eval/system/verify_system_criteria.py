@@ -192,7 +192,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--no-simulated",
         dest="simulated",
         action="store_false",
-        help="実モデル (ONNX/Runtime) 推論モード (モデルファイル必須のリリース検証用)。",
+        help="実測モード。反事実対照テストは、`--server-url` のサーバーへ送って測る。多クラス分類は、まだモデルを呼ばない。",
     )
     parser.add_argument(
         "--server-url",
@@ -202,12 +202,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "反事実対照テストの実測に使う sokuto-server の URL (例: http://localhost:3000)。"
             "`--no-simulated` で `--subsystem` が `all` か `dag` のときに必須。"
         ),
-    )
-    parser.add_argument(
-        "--model-path",
-        type=str,
-        default=None,
-        help="実モデル推論評価時のモデルチェックポイントまたは ONNX ファイルパス。",
     )
     return parser.parse_args(argv)
 

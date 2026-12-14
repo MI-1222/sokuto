@@ -58,6 +58,9 @@ from models.decision_head import (
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_MODEL_DIR: Path = _TRAIN_DIR.parent / "models" / "default"
+"""`--model-dir` の既定値。実行したディレクトリによらず、リポジトリのルートの `models/default/` を指す (`export.run_export` の出力先と同じ)。"""
+
 CHECKPOINT_FILE_NAME: str = "model.pt"
 """チェックポイントのディレクトリに置く、重みのファイル名。"""
 
@@ -819,14 +822,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--model-dir",
         type=str,
-        default="models/default",
-        help="元モデルファイル群が存在するディレクトリパス。",
+        default=str(DEFAULT_MODEL_DIR),
+        help="元モデルファイル群が存在するディレクトリパス (デフォルト: リポジトリのルートの `models/default`)。",
     )
     parser.add_argument(
         "--output-dir",
         type=str,
-        default="models/quantized",
-        help="量子化後成果物バンドルの出力先ディレクトリパス。",
+        required=True,
+        help="量子化後成果物バンドルの出力先ディレクトリパス。既存の成果物を上書きしないよう、必ず指定する。",
     )
     parser.add_argument(
         "--checkpoint",

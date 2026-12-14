@@ -1129,7 +1129,8 @@ def test_main_exits_with_code_1_when_only_parity_fails(
     (tmp_path / "tokenizer.json").write_bytes(b"")
     (tmp_path / "model.pt").write_bytes(b"")
 
-    assert main(["--model-dir", str(tmp_path), "--checkpoint", str(tmp_path)]) == 1
+    argv = ["--model-dir", str(tmp_path), "--checkpoint", str(tmp_path)]
+    assert main([*argv, "--output-dir", str(tmp_path / "out")]) == 1
 
 
 def test_create_quantized_bundle_rejects_model_when_parity_fails(
@@ -1293,3 +1294,57 @@ def test_create_quantized_bundle_rejects_model_when_parity_raises(
 
     assert not (out_dir / "model.onnx").exists()
     assert (out_dir / "model.onnx.rejected").is_file()
+
+
+def test_default_model_dir_points_to_repository_root_models() -> None:
+    """既定の入力は、実行したディレクトリによらず、リポジトリのルートの `models/default` を指す。"""
+    from export import quantize
+
+    root = Path(quantize.__file__).resolve().parent.parent.parent
+    assert quantize.DEFAULT_MODEL_DIR == root / "models" / "default"
+    assert (root / "Cargo.toml").is_file()
+
+
+def test_main_requires_output_dir(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--output-dir` を省いた場合は、既存の成果物を上書きしないよう、引数の誤りとして終了コード 2 で止まる。"""
+    checkpoint = tmp_path / "ckpt"
+    checkpoint.mkdir()
+
+    with pytest.raises(SystemExit) as raised:
+        main(["--checkpoint", str(checkpoint)])
+
+    assert raised.value.code == 2
+    assert "--output-dir" in capsys.readouterr().err
+
+
+def test_main_uses_default_model_dir_when_not_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--model-dir` を省くと、モジュールの既定の入力を使う。"""
+    from export import quantize
+
+    model_dir = tmp_path / "default"
+    model_dir.mkdir()
+    (model_dir / "model.onnx").write_bytes(b"")
+    (model_dir / "tokenizer.json").write_bytes(b"")
+    checkpoint = tmp_path / "ckpt"
+    checkpoint.mkdir()
+    (checkpoint / "model.pt").write_bytes(b"")
+    captured: dict[str, object] = {}
+
+    def stop(**kwargs: object) -> None:
+        captured.update(kwargs)
+        raise RuntimeError("量子化の処理は、実行しない。")
+
+    monkeypatch.setattr(quantize, "DEFAULT_MODEL_DIR", model_dir)
+    monkeypatch.setattr(quantize, "create_quantized_bundle", stop)
+
+    code = quantize.main(
+        ["--checkpoint", str(checkpoint), "--output-dir", str(tmp_path / "out")]
+    )
+
+    assert code == 1
+    assert captured["source_model_dir"] == str(model_dir)
+    assert captured["output_bundle_dir"] == str(tmp_path / "out")

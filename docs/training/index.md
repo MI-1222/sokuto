@@ -65,7 +65,9 @@ train/
 ├── uv.lock                     # 再現性を担保する厳密なロックファイル
 ├── contract.py                 # Python ↔ Rust ランタイム成果物引き渡し契約
 ├── main.py                     # SFT 学習の統一エントリーポイント
+├── common/                     # 複数の工程が使う、工程に依存しない処理 (Git の情報、乱数のシード、終了コードなど)
 ├── data/                       # データローダー・変換器・合成パイプライン
+│   ├── benchmarks/             # ベンチマークのデータと、その生成コマンド
 │   ├── converters/             # JGLUE / OSS コーパス変換器
 │   ├── synthetic/              # 合成データ生成パイプライン (生成済みのデータは同梱しない)
 │   ├── builders.py             # 統一データセットビルダー
@@ -93,12 +95,17 @@ train/
 │   ├── evaluator.py            # ECE・Brier・信頼性ダイアグラム評価
 │   ├── verify_model_criteria.py # 検証データでの合否判定の一括評価 CLI (calibration.json は出力しない)
 │   └── run_eval.py             # 保存済みのメトリクスから、図とレポートを生成する CLI
-└── export/                     # ONNX 出力・量子化
-    ├── exporter.py             # ONNX 動的軸エクスポート
-    ├── quantize.py             # Head FP32 保護ハイブリッド動的 INT8 量子化
-    ├── validator.py            # PyTorch ↔ ONNX の形状の検証と、検証ゲート
-    ├── bundle.py               # Rust 配布バンドルパッケージャ
-    └── run_export.py           # FP32 の ONNX エクスポートとバンドル生成 CLI (量子化は export.quantize)
+├── export/                     # ONNX 出力・量子化
+│   ├── exporter.py             # ONNX 動的軸エクスポート
+│   ├── quantize.py             # Head FP32 保護ハイブリッド動的 INT8 量子化
+│   ├── validator.py            # PyTorch ↔ ONNX の形状の検証と、検証ゲート
+│   ├── bundle.py               # Rust 配布バンドルパッケージャ
+│   └── run_export.py           # FP32 の ONNX エクスポートとバンドル生成 CLI (量子化は export.quantize)
+├── eval/                       # 配布モデルの評価 (Choice・Score・Noul・OOD の診断用評価など)
+├── pipeline/                   # 運用で使うパイプライン (CoT の自己進化蒸留)
+├── notebooks/                  # marimo のノートブック
+├── testing/                    # テストで共有する補助関数と軽い部品
+└── runs/                       # 学習と評価の出力先 (git の管理外)
 ```
 
 ---

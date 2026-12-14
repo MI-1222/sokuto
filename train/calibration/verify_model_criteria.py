@@ -50,6 +50,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def rust_result_text(passed: bool) -> str:
+    """Rust のガードレールのテストの結果を、判定の表の値の欄に出す文にする。
+
+    Args:
+        passed (bool): `cargo test` が成功したか。
+
+    Returns:
+        str: 成功なら「通過」、失敗なら「失敗」を含む文。
+    """
+    return "Rust ガードレールテスト通過" if passed else "Rust ガードレールテスト失敗"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """一括評価メイン関数。
 
@@ -189,12 +201,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
         (
             "6. 記号プレフィックスロバスト化",
-            "Rust ガードレールテスト通過",
+            rust_result_text(rust_passed),
             rust_passed,
         ),
         (
             "7. Noul 簡潔言明自動補正",
-            "Rust ガードレールテスト通過",
+            rust_result_text(rust_passed),
             rust_passed,
         ),
     ]

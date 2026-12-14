@@ -102,3 +102,16 @@ def test_verify_model_criteria_exits_with_usage_error_without_weights(
         main(["--checkpoint-dir", str(tmp_path)])
 
     assert raised.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("passed", "expected"),
+    [(True, "Rust ガードレールテスト通過"), (False, "Rust ガードレールテスト失敗")],
+)
+def test_rust_result_text_follows_cargo_test_result(
+    passed: bool, expected: str
+) -> None:
+    """判定の表の値の欄は、`cargo test` の結果に合わせて「通過」と「失敗」を切り替える。"""
+    from calibration.verify_model_criteria import rust_result_text
+
+    assert rust_result_text(passed) == expected
